@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """ui_ai.py 的离线测试。复用 selftest_console 的 Checker 与相对路径常量。"""
+import re
 import subprocess
 import sys
 import time
@@ -174,11 +175,48 @@ def test_home() -> int:
     return c.report()
 
 
+def test_chat() -> int:
+    c = Checker()
+    print(BAR); print("⑤ 聊天契约（只指路、不编答案）"); print(BAR)
+    ids = {a["id"] for a in ui_ai.ACTIONS}
+    for q, want in (("生成一份报告", "report"), ("看看电池数据", "data"),
+                    ("哪些通道在跑", "live"), ("上次的报告在哪", "reports")):
+        r = ui_ai.chat_reply(q)
+        c.ok(isinstance(r, dict) and set(r) >= {"text", "actions"},
+             f"「{q}」返回 {{text, actions}}")
+        c.ok(want in [a["id"] for a in r["actions"]], f"「{q}」指向 {want}")
+        c.ok({a["id"] for a in r["actions"]} <= ids, f"「{q}」的动作都在登记表里")
+        c.ok(set(r["actions"][0]) == {"id", "title", "desc", "href"},
+             f"「{q}」动作字段齐全（id/title/desc/href）")
+    r0 = ui_ai.chat_reply("")
+    c.ok(len(r0["actions"]) == len(ui_ai.ACTIONS), "空输入 → 给出全部动作")
+    for q in ("生成一份报告", "电池状态好不好", "随便聊聊", "", "   ", "asdf123"):
+        t = ui_ai.chat_reply(q)["text"]
+        c.ok(re.search(r"\d", t) is None,
+             f"★「{q}」的回话里没有任何数字（结构上不可能编数据结论）", t)
+        c.ok(t and len(t) < 120, f"「{q}」回话是一句话，不是一篇文章")
+    return c.report()
+
+
+def test_chat_wired() -> int:
+    """首页输入框必须真的接上 /ai/chat，且 Task 3 的过渡实现已被换掉。"""
+    c = Checker()
+    home = ui_ai.render_ai_home(DATA, SHARE).decode("utf-8")
+    print(BAR); print("⑥ 首页输入框接上聊天"); print(BAR)
+    c.ok("fetch('/ai/chat?q='" in home, "★ 输入框真的去调 /ai/chat")
+    c.ok("（问答接口由后面的任务接上）" not in home,
+         "★ Task 3 的过渡文案已经消失（不许把过渡态忘在原地）")
+    c.ok("d.actions" in home or "actions" in home, "回话里的动作会被渲染成可点的东西")
+    c.ok("encodeURIComponent" in home, "参数做了 URL 编码")
+    return c.report()
+
+
 if __name__ == "__main__":
     # ★ 夹具由本文件自己造：selftest_console.py 的 make_fake_data / make_fake_share 会写
     #   _console_test_data 与 _console_test_share。不自己造的话，在干净检出上单独跑本文件
     #   会因为"一个数据集都没有"而假红（盒子上的 glob 顺序恰好排在 selftest_console 后面才没露馅）。
     make_fake_data()
     make_fake_share()
-    rc = test_shell() | test_modules() | test_routes() | test_home()
+    rc = (test_shell() | test_modules() | test_routes() | test_home()
+          | test_chat() | test_chat_wired())
     raise SystemExit(rc)

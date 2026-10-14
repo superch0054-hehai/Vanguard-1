@@ -954,6 +954,10 @@ class Handler(BaseHTTPRequestHandler):
             self._show_dataset(q.get("channel", ""), q.get("testid", ""))
         elif path == "/ai":
             self._send(ui_ai.render_ai_home(self.data_dir, self.share_dir))
+        elif path == "/ai/chat":
+            # ★ 聊天的唯一出口：契约与话术都在 ui_ai.chat_reply()，这里只转发。
+            #   将来把它换成 agent 调用时，本路由与前端都不用动。
+            self._json(ui_ai.chat_reply(q.get("q", "")))
         elif path == "/report/status":
             self._json(report_status(self.data_dir, self.share_dir, int(q.get("since") or 0)))
         elif path == "/report/file":

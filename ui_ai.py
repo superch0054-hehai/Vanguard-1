@@ -11,7 +11,7 @@
   （否则 console 以 __main__ 运行时会被重复导入成两份，见计划"文件结构"一节）。
 
 ★ 文件结构（从上到下，改哪块找哪块）：
-  ① 依赖注入     ② 内容常量（界面上"说什么"全在这）   ③ 模块表
+  ① 依赖注入     ② 内容常量 + 聊天契约（"说什么"全在这）   ③ 模块表
   ④ 外壳样式与外壳 HTML   ⑤ 通用 helper
   ⑥ 各页样式（每页一段）  ⑦ 页面函数（每页一个，连成一片）
   这样后面加进度页 / 报告页时，各自往 ⑥⑦ 各加一段即可，不会再撞成一锅。
@@ -39,7 +39,7 @@ def _c():
 
 
 # ============================================================================
-# ② 内容常量：界面上"说什么"全集中在这一块（改一处即全改）
+# ② 内容常量与聊天契约：界面上"说什么"全集中在这一块（改一处即全改）
 # ============================================================================
 BRAND = "河海电池智能分析平台"
 SUB = "从测试数据到分析报告，一次点完"
@@ -72,6 +72,54 @@ MODULE_BY_MARK = {
     "── ⑤ 渲染": "渲染报告",
     "── ③ 验收闸门": "验收 · 成品自检",
 }
+
+
+# ---------------------------------------------------------------------------
+# 聊天契约（★ 整套设计里最重要的"缝"）
+#
+#   返回结构固定：{"text": 一段话, "actions": [{"id","title","desc","href"}, …]}
+#   今天 = 关键词指路（**不做任何数据判断**，所以回话里一个数字都没有）；
+#   将来把这个函数换成 agent 调用即可 —— 只要还返回这个结构，
+#   ui_ai 之外（含所有前端 JS）一行都不用改。
+# ---------------------------------------------------------------------------
+_CHAT_HINT = ("我只能做这几件事（都是真能做的）：生成 SOH 分析报告、看电池数据、"
+              "看进行中的测试、找历史报告。点一个试试。")
+_CHAT_SAY = {
+    "report": "好，我先带你确认四个通道，然后开始跑分析。",
+    "data": "带你看已采集的数据：逐圈曲线、容量与库伦效率都在里面。",
+    "live": "带你看正在跑的通道：拉到第几行、最近更新什么时候。",
+    "reports": "带你看已经出过的报告，可以打开也可以下载。",
+}
+# 先到先得：命中就指路，命中多个按这个顺序取第一个。
+# ★ reports 必须排在 report 之前：「上次的报告在哪」同时含「报告」（report 的关键词）
+#   和「上次」（reports 的关键词），先问"以前出过的报告"该归 reports，
+#   不能因为一个「报告」二字就被答成"现在去生成"。
+_RULES = (("reports", ("下载", "历史", "上次", "之前", "最新")),
+          ("report", ("报告", "分析", "生成", "出报告")),
+          ("data", ("数据", "曲线", "容量", "效率", "查看")),
+          ("live", ("在跑", "进行中", "进度", "测试")))
+
+
+def _action_of(aid: str) -> dict:
+    """从登记表里取一条动作、脱成纯数据（只留契约里的四个字段）。"""
+    a = next((x for x in ACTIONS if x["id"] == aid), None)
+    if a is None:
+        raise ValueError(f"登记表里没有 id={aid!r} 的动作")
+    return {"id": a["id"], "title": a["title"], "desc": a["desc"], "href": a["href"]}
+
+
+def chat_reply(text: str) -> dict:
+    """★ 契约：{"text": str, "actions": [{id,title,desc,href} …]}（见上面那块注释）。
+
+    今天只做"关键词指路"：命中哪个动作就把话说向它、并把那条动作交出去；
+    一个字都没命中（含空输入）就把全部动作摆出来当菜单。
+    **这里绝不算任何数据** —— 回话里连一个阿拉伯数字都不会有（测试钉死这条）。
+    """
+    q = (text or "").strip()
+    for aid, keys in _RULES:
+        if any(k in q for k in keys):
+            return {"text": _CHAT_SAY[aid], "actions": [_action_of(aid)]}
+    return {"text": _CHAT_HINT, "actions": [_action_of(a["id"]) for a in ACTIONS]}
 
 
 # ============================================================================
@@ -221,6 +269,12 @@ HOME_CSS = """
 .aibtn{margin-top:12px;background:var(--accent);color:#fff;border:0;border-radius:9px;
        padding:8px;font:inherit;font-size:13px;font-weight:600;cursor:pointer}
 .aimsg{text-align:center;color:var(--mut);font-size:13px;margin-top:10px;min-height:1.2em}
+/* ---- 输入框聊天的回话（.aido 动作按钮 / .aians 回话文字）---- */
+.aians{font-size:14px;color:var(--fg);min-height:1.4em;margin-top:8px}
+.aido{display:flex;gap:8px;flex-wrap:wrap;justify-content:center;margin-top:10px}
+.aibtn2{border:1px solid var(--accent);border-radius:8px;padding:6px 12px;
+        font-size:13px;text-decoration:none}
+.aibtn2:hover{background:var(--tint)}
 @media (max-width:640px){.aicards{grid-template-columns:1fr}}
 /* 深色下首页专属覆盖（整页底色在外壳 ④，这里只改卡片/输入框/按钮） */
 @media (prefers-color-scheme:dark){
@@ -278,20 +332,51 @@ def _card_body(a: dict, primary: bool) -> str:
 def home_js() -> str:
     """首页的一点点交互。
 
-    ★ aiPick() 现在是**空实现** —— 选通道浮层与 POST /ai/run 在下一个任务接上。
-      同一轮实现内、还没上盒子，所以不会有人点到一个"假装能用"的按钮；
-      下个任务会把它换成真正打开浮层。
-    ★ aiAsk() 里那句"（问答接口由后面的任务接上）"是**过渡**：Task 4 会把它换成
-      fetch('/ai/chat?q=…')。这里先只把输入回显到 #aimsg，别装作能问答。
+    ★ aiAsk() 真的去调 GET /ai/chat（Task 4 接上）—— 契约只在 ui_ai.chat_reply()，
+      前端只认 {"text", "actions"} 这个结构：回话按帧逐字吐、动作渲染成可点链接。
+      界面**不猜也不编**（本地不做任何判断），答什么全由服务端给。
+    ★ aiPick() 还是**空实现** —— 选通道浮层与 POST /ai/run 由 Task 5 接上；
+      别删：首页主卡那个「开始分析」按钮的 onclick 还指着它。
 
     ⚠ 将来要往这段 <script> 里插任何**动态值**（通道名、用户输入等）**必须走
       json.dumps(...) 再嵌入，绝不能 f-string 直接拼** —— 否则就是 XSS。
     """
     return """
-function aiPick(){ /* 选通道浮层由下一个任务接上（POST /ai/run 还没通） */ }
+function aiPick(){ /* 选通道浮层由 Task 5 接上（POST /ai/run 还没通） */ }
+function aiEsc(s){
+  return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;')
+                  .replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+}
+var AIA_T = null, AIA_PEND = '';
+var AIA_REDUCED = !!(window.matchMedia
+      && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
 function aiAsk(){
-  var q = document.getElementById('aigq').value;
-  document.getElementById('aimsg').textContent = q ? ('（问答接口由后面的任务接上）' + q) : '';
+  var el = document.getElementById('aigq'), m = document.getElementById('aimsg');
+  var q = (el.value || '').trim();
+  if (!q) return;
+  m.innerHTML = "<div class='aido' id='aido'></div><div class='aians' id='aians'>…</div>";
+  fetch('/ai/chat?q=' + encodeURIComponent(q))
+    .then(function(r){ return r.json(); })
+    .then(function(d){ aiSay(d); })
+    .catch(function(e){ document.getElementById('aians').textContent = '问不了：' + e; });
+}
+function aiSay(d){
+  var box = document.getElementById('aians');
+  var acts = (d.actions || []).map(function(a){
+    return "<a class='aibtn2' href='" + aiEsc(a.href) + "'>" + aiEsc(a.title) + "</a>";
+  }).join('');
+  document.getElementById('aido').innerHTML = acts;
+  var txt = d.text || '';
+  if (AIA_REDUCED){ box.textContent = txt; return; }
+  AIA_PEND = txt; box.textContent = '';
+  AIA_T = setInterval(aiType, 24);
+}
+function aiType(){
+  var box = document.getElementById('aians');
+  var n = Math.max(1, Math.ceil(AIA_PEND.length / 24));
+  box.textContent += AIA_PEND.slice(0, n);
+  AIA_PEND = AIA_PEND.slice(n);
+  if (!AIA_PEND){ clearInterval(AIA_T); AIA_T = null; }
 }
 """
 
