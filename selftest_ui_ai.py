@@ -108,10 +108,11 @@ def test_home() -> int:
     c = Checker()
     home = ui_ai.render_ai_home(DATA, SHARE).decode("utf-8")
     print(BAR); print("④ 对话式首页"); print(BAR)
-    c.ok("<h1>" in home and ui_ai.BRAND in home, "有大标题（平台名）")
+    c.ok(f"<h1>{ui_ai.BRAND}</h1>" in home, "★ 大标题里就是平台名（不是别处碰巧有）")
     c.ok(ui_ai.SUB in home, "有一句平台定位")
     c.ok("id='aigq'" in home and "请输入您的问题或指令" in home, "有输入框 + 提示语")
-    c.ok("id='aisend'" in home, "有发送按钮")
+    c.ok("id='aisend'" in home and "➤" in home and "border-radius:50%" in home,
+         "发送按钮在（圆形 + ➤）")
     c.ok("快捷操作" in home, "有「快捷操作」区")
     for a in ui_ai.ACTIONS:
         c.ok(a["title"] in home, f"卡片「{a['title']}」在首页")
@@ -124,8 +125,16 @@ def test_home() -> int:
     c.ok(home.count("aicard'") == len(ui_ai.ACTIONS) - 1, "★ 三张小卡")
     c.ok("开始分析" in home, "主卡有「开始分析」按钮")
     c.ok("#0f1720" not in home, "★ 首页没有黑底")
-    c.ok("<svg" in home, "卡片用的是线性 SVG 图标")
-    c.ok("prefers-color-scheme" in home, "有深色模式适配")
+    c.ok("stroke='currentColor'" in home and "aiico" in home,
+         "★ 线性 SVG 图标（stroke 走 currentColor）+ 圆角方形浅底 .aiico")
+    c.ok("border-radius:8px" in home, "图标底是圆角方形（不是圆点）")
+    # ⚠ 一定要在 <body> 之后取值：CSS 在 <head>，而选择器名里就有 .aihero/.aiqtip，
+    #   在整页上 index() 会先命中 CSS，顺序断言永远不可能成立（踩过一次）。
+    _body = home[home.index("<body"):]
+    _idx = [_body.index(x) for x in ("aihero", "id='aigq'", "aiqtip", "快捷操作",
+                                     "class='aicardmain'")]
+    c.ok(_idx == sorted(_idx),
+         "★ 页面顺序：大标题 → 输入框 → 提示 → 快捷操作 → 卡片", str(_idx))
     _dark = home.split("@media (prefers-color-scheme:dark)")[-1]
     c.ok("--bg:" in _dark and "--ink:" in _dark,
          "★ 深色模式给了整页底色与标题墨色（否则标题在白底上变白、看不见）")
