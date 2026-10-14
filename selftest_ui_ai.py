@@ -180,7 +180,8 @@ def test_chat() -> int:
     print(BAR); print("⑤ 聊天契约（只指路、不编答案）"); print(BAR)
     ids = {a["id"] for a in ui_ai.ACTIONS}
     for q, want in (("生成一份报告", "report"), ("看看电池数据", "data"),
-                    ("哪些通道在跑", "live"), ("上次的报告在哪", "reports")):
+                    ("哪些通道在跑", "live"), ("上次的报告在哪", "reports"),
+                    ("最新的数据怎么样", "data")):   # ★ 歧义用例：不许被「报告」抢走
         r = ui_ai.chat_reply(q)
         c.ok(isinstance(r, dict) and set(r) >= {"text", "actions"},
              f"「{q}」返回 {{text, actions}}")
