@@ -13,6 +13,32 @@ from selftest_console import (Checker, DATA, SHARE, free_port, get,
 BAR = "=" * 66
 
 
+def _dark_blocks(css: str) -> str:
+    """取出所有 `@media (prefers-color-scheme:dark){…}` 的**块内**内容（大括号配对）。
+
+    ★ 必须收进块内再断言：以前是从标记之后一直扫到整段尾部（含 <body>），
+      那样子样 `--bg`/`--ink` 就算被挪到 media 块外也照样绿。
+    """
+    marker = "@media (prefers-color-scheme:dark)"
+    out, i = [], 0
+    while True:
+        k = css.find(marker, i)
+        if k < 0:
+            return "".join(out)
+        j = k + len(marker)          # 指向 '{'
+        depth = 0
+        while j < len(css):
+            if css[j] == "{":
+                depth += 1
+            elif css[j] == "}":
+                depth -= 1
+                if depth == 0:
+                    break
+            j += 1
+        out.append(css[k + len(marker) + 1:j])
+        i = j + 1
+
+
 def start_server(port: int):
     return subprocess.Popen(
         [sys.executable, "console.py", "--data-dir", str(DATA),
@@ -52,6 +78,11 @@ def test_shell() -> int:
     finally:
         ui_ai._C = saved
     c.ok(ui_ai._esc("<b>&'") == "&lt;b&gt;&amp;&#x27;", "★ _esc 转义 < & '")
+    # ★ extra_css 真的生效：页面专属 CSS 被拼到外壳样式之后带上
+    _probe = ui_ai.shell(DATA, "t", "/ai", "<p>x</p>",
+                         extra_css="<style>.zz-probe{color:red}</style>").decode("utf-8")
+    c.ok(".zz-probe{color:red}" in _probe and "</html>" in _probe,
+         "★ shell(extra_css=…) 真的把页面专属 CSS 带上了")
     return c.report()
 
 
@@ -119,10 +150,10 @@ def test_home() -> int:
         c.ok(f"data-action='{a['id']}'" in home, f"卡片带 data-action='{a['id']}'")
     c.ok(home.count("data-action=") == len(ui_ai.ACTIONS),
          f"卡片数 == ACTIONS 条数（{len(ui_ai.ACTIONS)}）")
-    # 主卡的断言必须带引号收口：CSS 里也有 5 处 `.aicardmain` 选择器，
-    # 直接数裸串会恒 >1（小卡那条用 "aicard'" 收口，同理）。
+    # 计数必须带引号收口：CSS 里也有 `.aicardmain`/`.aicard` 选择器，
+    # 直接数裸串会恒 >1（所以一律数 `class='…'`）。
     c.ok(home.count("class='aicardmain'") == 1, "★ 主卡只有一张（一大三小）")
-    c.ok(home.count("aicard'") == len(ui_ai.ACTIONS) - 1, "★ 三张小卡")
+    c.ok(home.count("class='aicard'") == len(ui_ai.ACTIONS) - 1, "★ 三张小卡")
     c.ok("开始分析" in home, "主卡有「开始分析」按钮")
     c.ok("#0f1720" not in home, "★ 首页没有黑底")
     c.ok("stroke='currentColor'" in home and "aiico" in home,
@@ -135,7 +166,7 @@ def test_home() -> int:
                                      "class='aicardmain'")]
     c.ok(_idx == sorted(_idx),
          "★ 页面顺序：大标题 → 输入框 → 提示 → 快捷操作 → 卡片", str(_idx))
-    _dark = home.split("@media (prefers-color-scheme:dark)")[-1]
+    _dark = _dark_blocks(home)
     c.ok("--bg:" in _dark and "--ink:" in _dark,
          "★ 深色模式给了整页底色与标题墨色（否则标题在白底上变白、看不见）")
     c.ok(home.count("#0b2d45") == 1,
