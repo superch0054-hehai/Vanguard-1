@@ -3,6 +3,7 @@
 """ui_ai.py 的离线测试。复用 selftest_console 的 Checker 与相对路径常量。"""
 import json
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -71,49 +72,48 @@ def wait_up(base: str) -> bool:
 # 放一个同名脚本，只 echo 出真实的阶段标记就退出 —— 于是：
 #   · 起任务、状态机、阶段推进、日志轮询、取消 —— 全都能真测；
 #   · 一次都不会 ssh、不会调模型、不会覆盖报告产物。
-# ⚠ 标记串必须与 console.REPORT_STAGES 对得上（否则阶段推进测不出来）。
+# ⚠ 标记串必须与 console.REPORT_STAGES 对得上（否则阶段推进测不出来）——
+#   所以标记**直接从 console.REPORT_STAGES 生成**，不再手抄第三份副本（抄三份必漂移）。
 # ---------------------------------------------------------------------------
 # ★ 哨兵：假脚本**被执行过**才会 touch 出这个文件。放在夹具目录里（不放仓库根），
 #   用来直接回答"这次非法请求到底有没有把进程起起来" —— 光看状态是看不出来的
 #   （假脚本毫秒级跑完，真起了也会很快变成 done，那种断言等于没测）。
 SENTINEL = (SHARE / "换通道出报告.sh.ran").resolve()
 
-_FAKE_ENTRY = [
-    "#!/bin/sh",
-    "echo '✓ 运行环境自检通过（脚本 · 行尾符 · 依赖）'",
-    "echo '✓ 报告工程已同步并核对一致（模板 · 校验器 · 提示词）'",
-    "echo '── ① 重建任务包 ──'",
-    "echo '  本次对比：长循环实验样 vs 长循环对比样（通道 10-1 / 10-2）'",
-    "echo '── ① 程序段按最新数据重填 ──'",
-    "echo '── ② AI 撰写判断类章节（共 21 段）──'",
-    "echo '  ✍ 本地大模型撰写 20 段判断正文 · 提示词 2.5 万字'",
-    "echo '  ✓ 20 段逐一落盘并即时校验'",
-    "echo '── ③④ 校验 ──'",
-    "echo '  ✅ 全文校验通过：37/37 段（硬性 0 · 告警 0）'",
-    "echo '── ⑤ 渲染 ──'",
-    "echo '  ✓ 报告渲染完成：SOH分析报告_10-1_vs_10-2_vs_10-3_vs_10-4.html'",
-    "echo '── ③ 验收闸门 ──'",
-    "echo '  ✓ 占位 0 · 硬性不合格 0'",
-    f"touch '{SENTINEL}'",          # ★ 被执行过才存在的哨兵；没执行就一定没有
-    "exit 0",
-]
 
+def add_fake_entry(delay: float = 0.0) -> None:
+    """写假入口脚本。delay>0 时**分段 sleep**，让任务撑住够久（Task 9「跑到一半取消」要用）。
 
-def add_fake_entry() -> None:
-    """把假入口脚本放进假共享目录（被 report_start 找到并执行）。"""
+    ★ 分段而不是一次 sleep：这样中间会持续吐阶段标记，进度能真推进。
+    """
+    SHARE.mkdir(parents=True, exist_ok=True)
     SENTINEL.unlink(missing_ok=True)      # 每次都从"没跑过"干净开始
-    (SHARE / "换通道出报告.sh").write_text("\n".join(_FAKE_ENTRY) + "\n", encoding="utf-8")
+    marks = [m for m, _ in console.REPORT_STAGES]
+    lines = ["#!/bin/sh", f"touch '{SENTINEL}'"]     # ★ 脚本一开头就留痕（Task 9 靠它）
+    step = (delay / max(1, len(marks))) if delay else 0.0
+    for mk in marks:
+        lines.append(f"echo '{mk}'")
+        if step:
+            lines.append(f"sleep {step:.2f}")
+    lines.append("exit 0")
+    (SHARE / "换通道出报告.sh").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+# report_paths() = data_dir.parent / "logs" —— 从 DATA 推，别再依赖"CWD 恰好在仓库根"
+# （start_server 传的是绝对 --data-dir，相对路径 logs/… 只在 CWD 巧合时才指同一个文件）。
+_LOGS = DATA.resolve().parent
 
 
 def _clear_report_state() -> None:
-    """清掉仓库根的 logs/ —— report_paths = data_dir.parent/"logs"。
+    """清掉报告任务的 logs/。
 
     ★ 不清的话，上一次跑剩的 state（done）会让"没起进程"这类断言**先天为真**；
       而假脚本毫秒级跑完，真起了也会立刻变 done —— 一样测不出来。
     ★ 带重试：刚判完 done 时子进程可能还攥着日志（Windows 会 PermissionError）。
       重试用尽也只是留着文件继续跑 —— 让断言红，不要让整套测试崩。
     """
-    for p in (Path("logs/报告生成.log"), Path("logs/报告生成.json")):
+    for name in ("报告生成.log", "报告生成.json"):
+        p = _LOGS / "logs" / name
         for _ in range(20):
             if not p.exists():
                 break
@@ -340,8 +340,40 @@ def test_pick_panel() -> int:
     c.ok("id='aimask' style='display:none'" in home, "★ 浮层默认收起（不挡首页）")
     c.ok("fetch('/ai/run?" in home and "method:'POST'" in home, "★ 确认后真的 POST /ai/run")
     c.ok("四个通道必须各不相同" in home, "前端有「不许重复」提示")
-    c.ok("aiOpen()" in home, "★ 主卡按钮接到打开浮层（不再是空实现）")
+    c.ok("暂无数据，无法开始" not in home, "★ 有数据时不显示「暂无数据」")
+    # ★ 别用裸 "aiOpen()" —— `function aiOpen()` 的定义里也有这串，等于恒真。
+    #   要钉的是"主卡按钮真的接到打开浮层"这条**接线**。
+    c.ok("onclick='aiPick()'" in home and "function aiPick()" in home,
+         "★ 主卡按钮接线在（onclick='aiPick()' + 函数真存在）")
+    c.ok(re.search(r"function aiPick\(\)\s*\{\s*aiOpen\(\)", home) is not None,
+         "★ aiPick() 的函数体里确实调了 aiOpen()（钉住接线本身）")
     c.ok("由 Task 5 接上" not in home, "★ Task 3/4 留下的过渡注释已消失")
+    return c.report()
+
+
+def test_pick_panel_empty() -> int:
+    """数据为空时：主卡按钮必须是 disabled 的，且不许出现浮层（否则点下去抛 TypeError）。"""
+    c = Checker(); print(BAR); print("⑩ 没有数据时的选通道浮层"); print(BAR)
+    empty = Path("_console_test_empty")
+    if empty.exists():
+        shutil.rmtree(empty)
+    empty.mkdir(parents=True)
+    try:
+        home = ui_ai.render_ai_home(empty, SHARE).decode("utf-8")
+        c.ok("暂无数据，无法开始" in home, "★ 主卡按钮变成 disabled 的那句实话")
+        c.ok("class='aibtn' disabled" in home, "按钮真的 disabled（精确属性串）")
+        # ⚠ 不能断言裸 "开始分析" —— 那个 disabled 按钮的 title 里就写着"…无法开始分析"。
+        #   要钉的是**按钮标签**（也就是那个会调 aiPick() 的可点按钮）不存在。
+        c.ok(">开始分析</button>" not in home and "onclick='aiPick()'" not in home,
+             "★ 没有任何可点的「开始分析」按钮（死按钮不存在）")
+        c.ok("id='aimask'" not in home, "没有通道就不渲染浮层（少一块 DOM）")
+        # ⚠ 不能断言裸 "if (!m)" —— aiStart() 里也有一个同样的守卫，那样等于没测 aiOpen。
+        #   把 aiOpen 的函数体切出来再查（`\n}` 收口：内层大括号都是缩进的）。
+        _aiopen = re.search(r"function aiOpen\(\)\s*\{(.*?)\n\}", home, re.S)
+        c.ok(_aiopen is not None and "if (!m)" in _aiopen.group(1),
+             "★ aiOpen() 的函数体里有 null 兜底（别处再调也不会抛 TypeError）")
+    finally:
+        shutil.rmtree(empty, ignore_errors=True)
     return c.report()
 
 
@@ -431,5 +463,5 @@ if __name__ == "__main__":
     make_fake_share()
     rc = (test_shell() | test_modules() | test_routes() | test_home()
           | test_chat_contract() | test_chat_routing() | test_chat_wired()
-          | test_pick_panel() | test_run_start())
+          | test_pick_panel() | test_pick_panel_empty() | test_run_start())
     raise SystemExit(rc)

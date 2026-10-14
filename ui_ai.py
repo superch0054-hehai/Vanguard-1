@@ -346,23 +346,32 @@ def _icon(action_id: str) -> str:
             f"stroke-linejoin='round' aria-hidden='true'>{p}</svg>")
 
 
-def _card_body(a: dict, primary: bool) -> str:
+def _card_body(a: dict, primary: bool, can_run: bool = True) -> str:
     """一张快捷操作卡。primary=True 是那张"一大三小"里的大卡。
 
     ★ 卡片一律从 ACTIONS 生成（标题/说明只有一处出处）；
       data-action 让测试能精确断言"哪四条动作被渲染出来了"。
+    ★ can_run=False（没有任何可选通道）时主卡按钮渲染成 **disabled** 并说实话 ——
+      否则按钮点下去 aiOpen() 找不到浮层、当场静默抛 TypeError（那正是"盒子上还没采到数据"的真实路径）。
     """
     cls = "aicardmain" if primary else "aicard"
     head = (f"<div class='aicardh'><span class='aiico'>{_icon(a['id'])}</span>"
             f"<b>{_esc(a['title'])}</b></div>")
     body = f"<div class='aicardd'>{_esc(a['desc'])}</div>"
-    btn = ("<button class='aibtn' type='button' onclick='aiPick()'>开始分析</button>"
-           if primary else "")
+    btn = ""
+    if primary:
+        if can_run:
+            btn = "<button type='button' class='aibtn' onclick='aiPick()'>开始分析</button>"
+        else:
+            btn = ("<button type='button' class='aibtn' disabled "
+                   "title='还没有采集到任何数据，无法开始分析'"
+                   ">暂无数据，无法开始</button>")
     return f"<div class='{cls}' data-action='{_esc(a['id'])}'>{head}{body}{btn}</div>"
 
 
 # 每个角色下拉的默认通道（与 console.ROLE_DEFAULTS 同一口径：对① 长循环 10-1/10-2，
-# 对② 倍率 10-3/10-4）。只当"预填值"用 —— 数据里没有这个通道时该下拉不预选。
+# 对② 倍率 10-3/10-4）。数据里没有这个通道时不加 selected —— 浏览器会回落显示第一项，
+# 于是四个下拉**可能默认重复**；两道闸（前端去重 + 服务端去重）会拦住它。
 DEFAULT_PICK = {"a": "10-1", "b": "10-2", "c": "10-3", "d": "10-4"}
 _ROLE_LABEL = {"a": "长循环 · 实验样", "b": "长循环 · 对比样",
                "c": "倍率 · 实验样", "d": "倍率 · 对比样"}
@@ -415,12 +424,19 @@ def home_js() -> str:
     """
     return """
 function aiPick(){ aiOpen(); }
-function aiOpen(){ document.getElementById('aimask').style.display = 'flex'; }
-function aiClose(){ document.getElementById('aimask').style.display = 'none'; }
+function aiOpen(){
+  var m = document.getElementById('aimask');
+  if (!m){ var t = document.getElementById('aimsg');
+           if (t) t.textContent = '还没有采集到任何数据，无法开始分析。'; return; }
+  m.style.display = 'flex';
+}
+function aiClose(){ var m = document.getElementById('aimask'); if (m) m.style.display = 'none'; }
 function aiStart(){
   var q = {}, roles = ['a','b','c','d'];
-  roles.forEach(function(k){ q[k] = document.getElementById('pick_' + k).value; });
+  roles.forEach(function(k){ var s = document.getElementById('pick_' + k);
+                             q[k] = s ? s.value : ''; });
   var m = document.getElementById('aimsg2'), all = roles.map(function(k){ return q[k]; });
+  if (!m) return;                       /* 浮层不在（没有数据）就不该走到这 */
   if (all.some(function(x){ return !x; })){ m.textContent = '四个通道都要选'; return; }
   if (new Set(all).size !== 4){ m.textContent = '四个通道必须各不相同'; return; }
   m.textContent = '正在开始…';
@@ -490,6 +506,9 @@ def render_ai_home(root: Path, share_dir) -> bytes:
         raise ValueError("ACTIONS 里没有任何一条标 primary=True：首页需要那张大卡，"
                          "请先在 ②内容常量 里指定")
     smalls = [a for a in ACTIONS if not a.get("primary")]
+    # ★ 浮层有没有内容 == 有没有可选通道 == 能不能开跑。算一次、两处共用
+    #   （不能再"卡片按钮无条件可点、浮层却可能是空串" —— 点下去会静默抛 TypeError）。
+    _panel = pick_panel(root)
     body = (
         f"<div class='aihero'><h1>{_esc(BRAND)}</h1>"
         f"<p class='sub'>{_esc(SUB)}</p></div>"
@@ -498,11 +517,11 @@ def render_ai_home(root: Path, share_dir) -> bytes:
         f"<button id='aisend' type='button' title='发送' onclick='aiAsk()'>➤</button></div>"
         f"<div class='aiqtip'>提示：可以输入“生成 SOH 分析报告”、“查看电池数据”…</div>"
         f"<div class='aisec-t'>快捷操作</div>"
-        f"<div class='aicards'>{_card_body(primary, True)}"
+        f"<div class='aicards'>{_card_body(primary, True, bool(_panel))}"
         f"<div class='aiside3'>{''.join(_card_body(a, False) for a in smalls)}</div>"
         f"</div>"
         f"<div class='aimsg' id='aimsg'></div>"
-        f"{pick_panel(root)}"
+        f"{_panel}"
         f"<script>{home_js()}</script>")
     return shell(root, BRAND, "/ai", body, extra_css=HOME_CSS)
 

@@ -1364,14 +1364,20 @@ def report_start(data_dir: Path, share_dir: Path | None, ch_a: str, ch_b: str,
     if not script.exists():
         return False, f"找不到 {script}"
     # ★ 服务端不许信任前端：空通道会让入口脚本带着空参数跑（起一个注定失败的任务）。
-    #   注意保持老调用方式可用：a/b 必填，c/d **要么都给要么都不给**（两通道流程仍然合法）。
+    #   注意保持老调用方式可用：前两个必填，第三/四个 **要么都给要么都不给**（两通道流程仍然合法）。
+    #   文案面向用户，不出现 a/b/c/d 这类内部参数名。
     if not ch_a or not ch_b:
-        return False, "至少要给前两个通道（a、b），否则任务会带着空参数跑。"
+        return False, "至少要先选定两个通道（长循环那一对的实验样与对比样）。"
     if bool(ch_c) != bool(ch_d):
-        return False, "第三/四个通道要么都给、要么都不给（现在是只给了一个）。"
+        return False, "倍率那一对的两个通道要么都选、要么都不选（现在只选了一个）。"
     _given = [x for x in (ch_a, ch_b, ch_c, ch_d) if x]
     if len(set(_given)) != len(_given):
-        return False, "四个通道不能重复（同一个通道不能既是实验样又是对比样）。"
+        return False, "四个通道不能重复：同一个通道不能既是实验样又是对比样。"
+    # TODO（本轮有意未做）：还没校验"通道在不在 manifest 里"。现在只要有 4 个不重复的
+    #   非空字符串就放行，于是 a=不存在的通道 也会起一个注定失败的任务。
+    #   该补：起进程前用 load_manifest(data_dir) 取真实通道集合（short_channel），
+    #   逐个校验 _given ⊆ 该集合，不在就 return False 并点名是哪个通道；
+    #   另需挡掉 10 1 这类带空格/分隔符的注入式输入（按 \s 和 & 拒绝或先 normalize）。
     st = report_state(data_dir)
     if st.get("state") == "running":
         return False, (f"已经有一个报告任务在跑（{st.get('ch_a')} vs {st.get('ch_b')}，"
