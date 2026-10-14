@@ -931,6 +931,22 @@ class Handler(BaseHTTPRequestHandler):
         self._send(json.dumps(obj, ensure_ascii=False, indent=2).encode("utf-8"),
                    code, "application/json; charset=utf-8")
 
+    def _serve_ai_figure(self, name: str):
+        """只发图目录底下的 .svg（白名单 / 防穿越全在 ui_ai.figure_rel 里）。
+
+        ★ 越权名字一律 404 —— 这里**绝不**自己去拼路径，只认 figure_rel 解析出来的那个文件。
+        """
+        p = ui_ai.figure_rel(self.share_dir, name)
+        if p is None:
+            self._send(page("没找到", "<h1>没有这张图</h1>"), 404)
+            return
+        try:
+            data = p.read_bytes()
+        except OSError:
+            self._send(page("读不了", "<h1>读不了这张图</h1>"), 404)
+            return
+        self._send(data, 200, "image/svg+xml; charset=utf-8")
+
     def do_GET(self):
         u = urlparse(self.path)
         path, q = u.path, {}
@@ -962,6 +978,12 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/ai/run":
             # ★ 只读页面：进度页骨架（Task 6 填内容）。**起任务**是 POST 那条。
             self._send(ui_ai.render_ai_run(self.data_dir, self.share_dir, q))
+        elif path == "/ai/fig":
+            # ★ 转发报告图（只读，白名单在 ui_ai.figure_rel：只能读 图/ 底下的 .svg）。
+            self._serve_ai_figure(q.get("name", ""))
+        elif path == "/ai/figs":
+            # ★ 当前有哪些图 —— 前端运行时来问（页面加载时 图/ 目录可能还是空的）。
+            self._json({"names": ui_ai.figure_names(self.share_dir)})
         elif path == "/report/status":
             self._json(report_status(self.data_dir, self.share_dir, int(q.get("since") or 0)))
         elif path == "/report/file":

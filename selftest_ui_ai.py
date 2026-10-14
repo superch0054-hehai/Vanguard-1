@@ -9,12 +9,13 @@ import sys
 import tempfile
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
 import console
 import ui_ai
-from selftest_console import (Checker, DATA, SHARE, free_port, get,
+from selftest_console import (Checker, DATA, SHARE, free_port, get, get_full,
                               make_fake_data, make_fake_share)
 
 BAR = "=" * 66
@@ -590,10 +591,72 @@ def test_metrics_in_page() -> int:
     out2 = page.split("id='out2'")[-1].split("</section>")[0]
     c.ok("data-cell=" in out2, "★ 指标表装在「数据解析 · 计算指标」那一段（out2）里")
     c.ok("hidden" in out2, "★ 一开始是藏着的（跑到那一步才显示）")
+    c.ok("<div class='aifigs' id='aifigs'></div>" in out2,
+         "★ 图区容器也在 out2 里（一开始是空的，图由 JS 逐个补）")
+    c.ok("class='aifigs'" not in page.split("id='out2'")[0].split("<body")[-1],
+         "★ 图区只在第 2 段，别的段里没有")
     c.ok("id='aimet'" in page, "表有自己的 id 便于 JS 显示")
     c.ok("aimet" in page.split("<script>")[-1], "★ JS 里真的会显示它（不是死代码）")
     c.ok("st.stage >= 1" in page or "stage >= 1" in page,
          "★ 显示条件是「跑到第 2 个模块之后」")
+    return c.report()
+
+
+# ---------------------------------------------------------------------------
+# ⑰ 报告图：白名单 / 防穿越 / 逐个出现（★ 本任务的验收重点在"防穿越"）
+# ---------------------------------------------------------------------------
+def add_figures() -> None:
+    """造 6 张假图（真产物的名字与位置：<共享目录>/报告任务/图/*.svg）。"""
+    fig = SHARE / "报告任务" / "图"
+    fig.mkdir(parents=True, exist_ok=True)
+    for n in ("对比_长循环", "对比_倍率", "对比_首效VQ", "对比_平均电压",
+              "dQdV_长循环实验样", "dQdV_长循环对比样"):
+        (fig / f"{n}.svg").write_text(
+            "<svg xmlns='http://www.w3.org/2000/svg' width='10' height='10'/>", encoding="utf-8")
+
+
+def test_figures() -> int:
+    """★ 报告图：/ai/figs 列名、/ai/fig 转发、**目录穿越一律 404**。
+
+    ⚠ get_full() 的签名是 (status, headers, body) —— 不是 (status, body, headers)，
+      取值时别把两个接反（接反了 ctype.get 会当场 AttributeError）。
+    """
+    c = Checker(); add_figures()
+    port = free_port(); base = f"http://127.0.0.1:{port}"
+    proc = start_server(port)
+    try:
+        if not wait_up(base):
+            c.ok(False, "服务起不来"); return c.report()
+        print(BAR); print("⑰ 报告图：白名单 / 防穿越 / 逐个出现"); print(BAR)
+        names = ui_ai.figure_names(SHARE)
+        c.ok(len(names) == 6, f"认得出 6 张图（实际 {len(names)}）", str(names))
+        c.ok(sorted(names) == names, "名字排过序（出现顺序稳定）")
+        # ① 合法名字能取到
+        code, hdrs, body = get_full(base + "/ai/fig?name=" + urllib.parse.quote(names[0]))
+        c.ok(code == 200 and "svg" in body, "★ 合法图名 → 200 + svg", str(code))
+        c.ok("svg" in (hdrs.get("Content-Type") or ""), "★ 响应的 Content-Type 是 svg",
+             str(hdrs.get("Content-Type")))
+        # ② 列表接口
+        code2, js2 = get(base + "/ai/figs")
+        c.ok(code2 == 200 and sorted(json.loads(js2).get("names") or []) == sorted(names),
+             "★ /ai/figs 返回当前图名列表", js2[:120])
+        # ③ 目录穿越：一律拒绝（★ 这是本任务的验收重点，逐条真跑）
+        bad = ["../../console.py", "../console.py", "..%2F..%2Fconsole.py", "/etc/passwd",
+               "x.svg/../y", "..", ".", "", "  ", "对比_长循环/../../console.py",
+               "C:/Windows/win.ini", "对比_长循环.svg"]
+        for b in bad:
+            code3, _h3, _b3 = get_full(base + "/ai/fig?name=" + urllib.parse.quote(b, safe=""))
+            c.ok(code3 == 404, f"★ 拒绝非法名字 {b!r} → {code3}", str(code3))
+        # ④ 白名单函数本身也要挡（不只靠路由）
+        for b in bad:
+            c.ok(ui_ai.figure_rel(SHARE, b) is None, f"★ figure_rel 直接拒绝 {b!r}")
+        c.ok(ui_ai.figure_rel(SHARE, names[0]) is not None, "合法名字 figure_rel 能解析到文件")
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
     return c.report()
 
 
@@ -615,6 +678,21 @@ const SRC = fs.readFileSync(jsPath, 'utf8');
 const AIMODS = JSON.parse(fs.readFileSync(aimodsPath, 'utf8'));
 /* ★ 故意用与模块名**完全不同**的阶段标签：这样"正在分析"用了哪一份名字一看便知。 */
 const STAGES = ['标签0', '标签1', '标签2', '标签3', '标签4', '标签5', '标签6'];
+
+/* ★ 同步的 thenable：fetch 的返回值要能在**同一次 paint 里立刻结算**，
+   否则图列表只能等微任务 —— 而本 harness 是同步的，拿不到结算后的 DOM。
+   形状与 Promise 一致（then 可链式、catch 吞错），足够覆盖 run_js 那几行用法。 */
+function thenable(value) {
+  const t = {
+    then: (f) => {
+      let v;
+      try { v = f ? f(value) : value; } catch (e) { return t; }
+      return (v && typeof v.then === 'function') ? v : thenable(v);
+    },
+    catch: () => t,
+  };
+  return t;
+}
 
 function makeEl(id, tag) {
   const el = {
@@ -647,12 +725,13 @@ function makeEl(id, tag) {
   return el;
 }
 
-function boot() {
+function boot(opts) {
+  opts = opts || {};
   const els = {};
   for (let i = 1; i <= 7; i++) {
     ['sec', 'tl', 'out', 'aimod'].forEach((p) => { els[p + i] = makeEl(p + i); });
   }
-  ['ainow', 'aibar', 'aibarfill', 'aipct', 'aicancel', 'aijump', 'ailink', 'aierr']
+  ['ainow', 'aibar', 'aibarfill', 'aipct', 'aicancel', 'aijump', 'ailink', 'aierr', 'aifigs']
     .forEach((id) => { els[id] = makeEl(id); });
   els.aibar.setAttribute('aria-valuenow', '0');
   /* 指标表：初始带 hidden（服务端渲染时就藏着），里面塞一个带 data-cell 的格子，
@@ -664,8 +743,11 @@ function boot() {
   els.aimet.appendChild(mcell);
   const intervals = new Map(); let seq = 1, scrollListener = null, pendingScroll = false;
   const rafQ = [];
+  /* 图列表：每次 /ai/figs 取一项（模拟"图一张张写出来"）。 */
+  const figQueue = (opts.figs || []).slice();
   const doc = { getElementById: (id) => els[id] || null, body: { scrollHeight: 600 },
-                documentElement: { scrollHeight: 600 } };
+                documentElement: { scrollHeight: 600 },
+                createElement: (tag) => makeEl('', tag) };
   const win = {
     innerHeight: 720, scrollY: 0,
     requestAnimationFrame: (fn) => { rafQ.push(fn); return rafQ.length; },
@@ -687,7 +769,16 @@ function boot() {
     setInterval: (fn, ms) => { const id = seq++; intervals.set(id, fn); return id; },
     clearInterval: (id) => { intervals.delete(id); },
     setTimeout: () => 0, clearTimeout: () => {},
-    fetch: () => { const p = { then: () => p, catch: () => p }; return p; },
+    fetch: (url) => {
+      /* /ai/figs 立刻结算（同步 thenable）：这样"逐个出现"能在同一次 paint 里观测到。
+         其它 URL（/report/status 等）保持"永不结算"，与旧桩一致（那些由 aiPaint 直接喂）。 */
+      if (String(url).indexOf('/ai/figs') === 0) {
+        const names = figQueue.length ? figQueue.shift() : [];
+        return thenable({ ok: true, status: 200, json: () => thenable({ names: names }) });
+      }
+      const p = { then: () => p, catch: () => p };
+      return p;
+    },
   };
   sandbox.globalThis = sandbox;
   const ctx = vm.createContext(sandbox);
@@ -797,6 +888,21 @@ const out = {};
   out.metrics_stage1_hidden = (h.els.aimet.getAttribute('hidden') !== null);
   out.metrics_stage1_cells = h.els.aimet.children.length;
   out.metrics_stage1_on = h.els.aimet.className.indexOf('on') >= 0;
+}
+{ /* ⑫ 报告图：stage=0 不拉；stage>=1 拉到就长出来；再拉只补新的（逐个出现） */
+  const h = boot({ figs: [['figA', 'figB'], ['figA', 'figB', 'figC']] });
+  paint(h, { state: 'running', stage: 0, stages: STAGES, lines: [], n: 0 });
+  out.figs_stage0 = { n: h.els.aifigs.children.length };
+  paint(h, { state: 'running', stage: 1, stages: STAGES, lines: [], n: 0 });
+  out.figs_stage1 = {
+    n: h.els.aifigs.children.length,
+    tags: h.els.aifigs.children.map((f) => f.tagName),
+    srcs: h.els.aifigs.children.map((f) => (f.children[0] ? f.children[0].src : '')),
+    caps: h.els.aifigs.children.map((f) => (f.children[1] ? f.children[1].textContent : '')),
+  };
+  paint(h, { state: 'running', stage: 1, stages: STAGES, lines: [], n: 0 });
+  out.figs_second = { n: h.els.aifigs.children.length,
+                      srcs: h.els.aifigs.children.map((f) => (f.children[0] ? f.children[0].src : '')) };
 }
 console.log('RESULT ' + JSON.stringify(out));
 """
@@ -916,6 +1022,22 @@ def test_run_js_behaviour() -> int:
     c.ok(ro["metrics_stage1_hidden"] is False and ro["metrics_stage1_on"] is False,
          "★ reduced-motion：直接显示、不做逐格错开",
          str((ro["metrics_stage1_hidden"], ro["metrics_stage1_on"])))
+    # ⑫ 报告图：跑到第 2 个模块才拉、逐个出现、重复拉不重复加
+    c.ok(o["figs_stage0"]["n"] == 0,
+         "★ stage=0（还没跑到那一步）→ 不去拉图（#aifigs 空）", str(o["figs_stage0"]))
+    c.ok(o["figs_stage1"]["n"] == 2 and o["figs_stage1"]["tags"] == ["FIGURE", "FIGURE"],
+         "★ stage>=1 拉到 2 张 → #aifigs 里出现 2 个 figure",
+         json.dumps(o["figs_stage1"], ensure_ascii=False))
+    c.ok(o["figs_stage1"]["srcs"] == ["/ai/fig?name=figA", "/ai/fig?name=figB"],
+         "★ 每个 figure 的 img.src 走 /ai/fig?name=（名字已编码）", str(o["figs_stage1"]["srcs"]))
+    c.ok(o["figs_stage1"]["caps"] == ["figA", "figB"], "★ 图注就是图名",
+         str(o["figs_stage1"]["caps"]))
+    c.ok(o["figs_second"]["n"] == 3,
+         "★ 再拉一次拿到 3 张 → 只新增 1 个（已在的不重复添加）",
+         json.dumps(o["figs_second"], ensure_ascii=False))
+    c.ok(o["figs_second"]["srcs"] == ["/ai/fig?name=figA", "/ai/fig?name=figB",
+                                      "/ai/fig?name=figC"],
+         "★ 新增的那张接在后面，顺序稳定", str(o["figs_second"]["srcs"]))
     return c.report()
 
 
@@ -930,5 +1052,5 @@ if __name__ == "__main__":
           | test_pick_panel() | test_pick_panel_empty() | test_run_start()
           | test_run_page() | test_run_page_aimods()
           | test_run_js_behaviour() | test_aimods_escaping()
-          | test_metrics() | test_metrics_in_page())
+          | test_metrics() | test_metrics_in_page() | test_figures())
     raise SystemExit(rc)

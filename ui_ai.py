@@ -398,6 +398,21 @@ RUN_CSS = """
 .aimet.on .aimett td:nth-child(5){animation-delay:.20s}
 @keyframes aimetIn{from{opacity:0;transform:translateY(3px)}to{opacity:1;transform:none}}
 @media (prefers-reduced-motion:reduce){.aimet.on .aimett td{animation:none}}
+/* 报告图缩略图：跑到「数据解析 · 计算指标」那一步才**逐个**出现。
+   ★ 页面只转发已经写出来的图（/ai/fig），不在这儿重画。
+   ★ 图区一开始是空的（:empty 直接不占位），图是一张张长出来的。 */
+.aifigs{display:flex;flex-wrap:wrap;gap:10px;margin:10px 0 2px}
+.aifigs:empty{display:none}
+.aifigs figure{margin:0;background:var(--panel);border:1px solid var(--line);
+               border-radius:10px;padding:8px;width:calc(33.333% - 7px);min-width:150px}
+.aifigs img{display:block;width:100%;height:auto;border-radius:6px}
+.aifigs figcaption{margin-top:5px;font-size:11px;color:var(--mut);text-align:center;
+                   white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+/* 只在用户**没有**勾"减少动态效果"时做淡入（勾了就直接摆上，不做动画）。 */
+@media (prefers-reduced-motion:no-preference){
+  .aifigs figure{animation:aifigIn .3s ease both}
+}
+@keyframes aifigIn{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}
 /* 完成后浮出的两个入口 */
 .ailink{display:flex;gap:10px;flex-wrap:wrap;margin-top:16px}
 .ailink:empty{display:none}
@@ -425,6 +440,7 @@ RUN_CSS = """
   .aierr{background:rgba(248,81,73,.10)}
   .aimet{box-shadow:0 1px 2px rgba(0,0,0,.4)}
   .aimett th{color:#9aa7b6}
+  .aifigs img{background:#0d141c}
 }
 """
 
@@ -806,6 +822,26 @@ function aiShowMetrics(){               /* 四颗电芯关键指标表：跑到�
      直接静态显示 —— 尊重用户的"减少动效"设置。 */
   if (!AIRUN_REDUCED && box.classList) box.classList.add('on');
 }
+var AIRUN_FIGN = 0;                      /* 已经画出来的图数（保证"逐个出现"不重复加） */
+function aiFigs(){                       /* 拉一次图列表，把新的补上（已有的不动） */
+  fetch('/ai/figs').then(function(r){ if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
+    .then(function(d){
+      var box = document.getElementById('aifigs'); if (!box) return;
+      var names = (d && d.names) || [];
+      for (var i = AIRUN_FIGN; i < names.length; i++){
+        var n = names[i];
+        var f = document.createElement('figure');
+        var im = document.createElement('img');
+        im.src = '/ai/fig?name=' + encodeURIComponent(n);
+        im.alt = n;
+        im.onerror = function(){ if (this.parentNode) this.parentNode.remove(); };
+        var cap = document.createElement('figcaption');
+        cap.textContent = n;
+        f.appendChild(im); f.appendChild(cap); box.appendChild(f);
+      }
+      AIRUN_FIGN = Math.max(AIRUN_FIGN, names.length);
+    }).catch(function(){});
+}
 function aiLinks(st){                  /* 复用既有的 /report/file?a=&b=&c=&d=（下载加 dl=1） */
   var q = new URLSearchParams(location.search);
   var u = '/report/file?a=' + encodeURIComponent(q.get('a') || '')
@@ -856,6 +892,9 @@ function aiPaint(st){
   if (bar) bar.setAttribute('aria-valuenow', pct);   /* 读屏软件要跟着动，不能恒为 0 */
   /* 指标表跑到第 2 个模块（stage>=1）才长出来。 */
   if (st.stage >= 1) aiShowMetrics();
+  /* ★ 报告图也跑到这一步才拉，而且**每次轮询都拉一次** —— 图是一张张写出来的，
+     AIRUN_FIGN 保证已经画出来的不重复加（跑完还会再拉最后一次收尾）。 */
+  if (st.stage >= 1) aiFigs();
   /* ★ 先定"收尾"，再放这一批行 —— 收尾那批直接铺满，不再逐字追。 */
   if (st.state !== 'running') AIRUN_DONE = true;
   if (st.lines && st.lines.length) aiPush(st.lines);
@@ -950,6 +989,55 @@ def metrics_html(root: Path, chs: list[str]) -> str:
             f"报告里按工艺参数折算。数字由当前数据现算，与报告、数据集页同源。</div></div>")
 
 
+# ---------------------------------------------------------------------------
+# 报告图（出报告那一步的 6 张真产物）
+#   真产物位置：<共享目录>/报告任务/图/{对比_长循环,对比_倍率,对比_首效VQ,
+#   对比_平均电压,dQdV_<样品名>,dQdV_<样品名>}.svg —— 与 report_build 的产物位置一致。
+#   ★ 页面**不生成图**，只把已经写出来的图转发给浏览器（/ai/fig）。
+#   ★ 为什么是"运行时去问"而不是"加载时嵌死列表"：任务第一步就会重建任务包、
+#     清空再重建 图/ 目录 —— 页面加载那一刻目录是**空的**，嵌死的列表永远是空的。
+# ---------------------------------------------------------------------------
+FIG_SUBDIR = ("报告任务", "图")        # 图只可能在这儿（与 report_build 的产物位置一致）
+
+
+def _fig_dir(share_dir):
+    """图目录（不存在 / 没共享目录 → None）。"""
+    if not share_dir:
+        return None
+    d = Path(share_dir).joinpath(*FIG_SUBDIR)
+    return d if d.is_dir() else None
+
+
+def figure_names(share_dir) -> list[str]:
+    """当前有哪些图（按名字排序，顺序稳定）。没有共享目录 / 没有图目录 → 空列表。"""
+    d = _fig_dir(share_dir)
+    return sorted(p.stem for p in d.glob("*.svg")) if d else []
+
+
+def figure_rel(share_dir, name: str):
+    """把 URL 里的名字解析成**图目录底下的真实 .svg 文件**；不是就返回 None。
+
+    ★ 这是防目录穿越的唯一防线，逐条都必要：
+      · 名字里不许有路径分隔符或 ..（最直接的一刀）；
+      · 解析后必须**恰好落在图目录里**（parent 相等，挡住软链与 ../）；
+      · 必须是普通文件、后缀必须是 .svg。
+    ★ 失败一律 None（路由据此回 404），**绝不**把目录之外的东西读出来。
+    """
+    d = _fig_dir(share_dir)
+    if not d or not name or len(name) > 200:
+        return None
+    if "/" in name or "\\" in name or ".." in name or "\x00" in name:
+        return None
+    try:
+        base = d.resolve()
+        p = (d / f"{name}.svg").resolve()
+    except OSError:
+        return None
+    if p.parent != base or p.suffix.lower() != ".svg" or not p.is_file():
+        return None
+    return p
+
+
 def render_ai_run(root: Path, share_dir, query: dict) -> bytes:
     """分析进度页：上边进度条真跑，下边按模块分段往外长。
 
@@ -960,10 +1048,13 @@ def render_ai_run(root: Path, share_dir, query: dict) -> bytes:
     c = _c()
     chs = [query.get(k, "") for k in ("a", "b", "c", "d")]
     shown = " vs ".join(_esc(x) for x in chs if x)
+    # 第 2 段（「数据解析 · 计算指标」）里放**四颗电芯关键指标表 + 报告图区**：
+    # 两张都跑到那一步才长出来；图区一开始是空容器（图由 JS 逐个补进来）。
+    out2 = metrics_html(root, chs) + "<div class='aifigs' id='aifigs'></div>"
     secs = "".join(
         f"<section class='aisec' id='sec{i}'><h4>{_esc(name)}</h4>"
         f"<div class='aitl' id='tl{i}'></div>"
-        f"<div class='aiout' id='out{i}'>{metrics_html(root, chs) if i == 2 else ''}</div>"
+        f"<div class='aiout' id='out{i}'>{out2 if i == 2 else ''}</div>"
         f"</section>"
         for i, (_mk, name) in enumerate(modules(), 1))
     body = (
