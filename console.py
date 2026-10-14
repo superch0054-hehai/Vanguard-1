@@ -309,14 +309,6 @@ a:hover { text-decoration:underline; }
 code { background:var(--line); padding:2px 6px; border-radius:5px; font-size:13px; }
 pre { background:var(--line); padding:12px 14px; border-radius:8px; overflow-x:auto;
       font-size:12.5px; line-height:1.5; }
-/* 总进度条（传统样式：底槽 + 填充 + 右侧百分比） */
-.pwrap { display:flex; align-items:center; gap:10px; margin-top:12px; }
-.pbar { flex:1; height:10px; background:var(--line); border-radius:999px; overflow:hidden; }
-.pbar > i { display:block; height:100%; width:0; background:var(--accent);
-            border-radius:999px; transition:width .45s ease, background .3s ease; }
-.ppct { flex:0 0 auto; min-width:86px; text-align:right; font-size:12px;
-        color:var(--mut); font-variant-numeric:tabular-nums; }
-@media (prefers-reduced-motion: reduce) { .pbar > i { transition:none; } }
 button { font:inherit; padding:9px 16px; border-radius:8px; cursor:pointer;
          border:1px solid var(--accent); background:var(--accent); color:#fff; }
 button:hover:not(:disabled) { filter:brightness(1.08); }
@@ -1020,16 +1012,10 @@ class Handler(BaseHTTPRequestHandler):
         if not self.share_dir or not a or not b:
             self._send(page("没找到", "<h1>还没有报告</h1>"), 404)
             return
-        _nm = "_vs_".join([x for x in (a, b, c, d) if x])
-        task = self.share_dir / "报告任务"
-        f = task / ("SOH分析报告_" + _nm + ".html")
-        # ★ 找不到就发**最新那份** —— 同一时刻只有一个任务、一份报告。
-        #   不要因为"调用方少传一个参数"就报 404（实测踩过：链接只带了前两颗）。
-        if not f.exists():
-            _cands = sorted(task.glob("SOH分析报告*.html"),
-                            key=lambda x: x.stat().st_mtime, reverse=True)
-            f = _cands[0] if _cands else None
-        if f is None or not f.exists():
+        # ★ 找文件的规则与 report_status() **共用同一份**（find_report）——
+        #   两边各写一套就会出现"报告出好了、按钮却不出来"（实测踩过）。
+        f = find_report(self.share_dir, a, b, c, d)
+        if f is None:
             self._send(page("没找到", "<h1>还没有生成过报告</h1>"), 404)
             return
         try:
@@ -1118,7 +1104,7 @@ def short_channel(key: str) -> str:
 # ---------------------------------------------------------------------------
 # ★ 这两个文件**不能放在 报告任务/ 里面** —— 报告程序第一步就是 rmtree 重建那个目录，
 #   会把它们清掉（实测：任务在跑、日志和状态却查不到）。放数据目录外面的 logs/。
-REPORT_TASK_DIR = "报告任务"
+#   （产物目录名不在这里写死 —— 唯一出处是 ui_ai.REPORT_DIRS，见 report_dirs()。）
 REPORT_LOG_NAME = "报告生成.log"
 REPORT_STATE_NAME = "报告生成.json"
 
@@ -1138,6 +1124,34 @@ REPORT_STAGES = [
 def report_paths(data_dir: Path) -> tuple[Path, Path]:
     logs = data_dir.parent / "logs"
     return logs / REPORT_LOG_NAME, logs / REPORT_STATE_NAME
+
+
+def report_dirs(share_dir: Path) -> list[Path]:
+    """产物可能落在这两个目录里（进行中那份 / 正式数据集那份）。
+
+    ★ 目录名只有一份出处 = ui_ai.REPORT_DIRS（报告页也按它列文件）。
+    """
+    return [share_dir / d for d in ui_ai.REPORT_DIRS]
+
+
+def find_report(share_dir: Path | None, a: str, b: str, c: str = "", d: str = "") -> Path | None:
+    """按四通道拼名字找产物；找不到就退**最新一份**（两处调用必须共用它）。
+
+    ★ 只搜一个目录是不够的：正式数据集那份落在 `报告任务-正式数据集/`，
+      进行中那份落在 `报告任务/` —— 只搜前者会 404、只搜后者会打开错的报告。
+    ★ a / b 必需（调用方给的名字至少要两颗通道），否则返回 None。
+    """
+    if not share_dir or not a or not b:
+        return None
+    nm = "_vs_".join([x for x in (a, b, c, d) if x])
+    dirs = report_dirs(share_dir)
+    for dr in dirs:
+        f = dr / f"SOH分析报告_{nm}.html"
+        if f.exists():
+            return f
+    cands = sorted((p for dr in dirs for p in dr.glob("SOH分析报告*.html")),
+                   key=lambda x: x.stat().st_mtime, reverse=True)
+    return cands[0] if cands else None
 
 
 # ★ 取消任务的收尾标记。report_cancel() 写完它才算"取消完成"；
@@ -1368,16 +1382,11 @@ def report_status(data_dir: Path, share_dir: Path | None, since: int = 0) -> dic
     st["lines"] = lines
     st["n"] = int(since) + len(lines)
     if share_dir and st.get("state") in ("done", "failed"):
-        a, b = st.get("ch_a"), st.get("ch_b")
-        _nm = "_vs_".join([x for x in (a, b, st.get("ch_c"), st.get("ch_d")) if x])
-        _p = share_dir / REPORT_TASK_DIR / ("SOH分析报告_" + _nm + ".html")
-        # 与 _serve_report 的兜底保持一致：名字对不上就认最新那份，
+        # 与 _serve_report 的兜底保持一致（**同一个 find_report**）：
         # 否则"报告明明出好了、按钮却不出来"（两边规则不一致就会这样）。
-        if not _p.exists():
-            _c = sorted((share_dir / REPORT_TASK_DIR).glob("SOH分析报告*.html"),
-                        key=lambda x: x.stat().st_mtime, reverse=True)
-            _p = _c[0] if _c else _p
-        st["report"] = _p.exists()
+        _p = find_report(share_dir, st.get("ch_a") or "", st.get("ch_b") or "",
+                         st.get("ch_c") or "", st.get("ch_d") or "")
+        st["report"] = _p is not None
     return st
 
 

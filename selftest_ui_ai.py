@@ -842,6 +842,9 @@ function boot(opts) {
   els.aimet.appendChild(mcell);
   const intervals = new Map(); let seq = 1, scrollListener = null, pendingScroll = false;
   const rafQ = [];
+  /* ★ 假时钟：run_js 只从 aiNow()（= Date.now()）取时间。桩里把 Date 换掉，
+     就能**确定性地**把"同一步内的蠕动"从 0 秒推到 60 秒再观察（真时钟做不到）。 */
+  let fakeNow = 0;
   /* 图列表：每次 /ai/figs 取一项（模拟"图一张张写出来"）。 */
   const figQueue = (opts.figs || []).slice();
   const doc = { getElementById: (id) => els[id] || null, body: { scrollHeight: 600 },
@@ -865,6 +868,8 @@ function boot(opts) {
        否则会造出"真机没问题、桩里炸"的假红。 */
     location: win.location,
     URLSearchParams: URLSearchParams,
+    /* ★ 假时钟：run_js 的时间只从 Date.now() 走（aiNow），这里换掉它。 */
+    Date: { now: () => fakeNow },
     setInterval: (fn, ms) => { const id = seq++; intervals.set(id, fn); return id; },
     clearInterval: (id) => { intervals.delete(id); },
     setTimeout: () => 0, clearTimeout: () => {},
@@ -891,6 +896,7 @@ function boot(opts) {
     tickAll: () => { for (let n = 0; n < 400 && (intervals.size || rafQ.length); n++) { h.tick(); h.flushRAF(); } },
     flushScroll: () => { if (pendingScroll) { pendingScroll = false; if (scrollListener) scrollListener(); } },
     userScroll: (y) => { win.scrollY = y; if (scrollListener) scrollListener(); },
+    setNow: (v) => { fakeNow = v; },     /* 假时钟：把时间推到某个毫秒 */
   };
   return h;
 }
@@ -1014,9 +1020,19 @@ const out = {};
   out.cancel_state = { disabled: hc.els.aicancel.disabled,
                        bar: hc.els.aibar.className, now: hc.els.ainow.textContent };
 }
+{ /* ⑭ 进度条模块内蠕动：同一步内随时间递增、且永远越不过下一步的边界 */
+  const h = boot();
+  paint(h, { state: 'running', stage: 2, stages: STAGES, lines: [], n: 0 });
+  const p0 = h.ctx.aiPct({ state: 'running', stage: 2 });
+  h.setNow(60000);                       /* 同一步里过了 60 秒（大模型撰写那一步的时长） */
+  const p1 = h.ctx.aiPct({ state: 'running', stage: 2 });
+  const n = AIMODS.length || 7;
+  out.creep = { p0: p0, p1: p1, bound: (2 + 1) / n * 100 - 1,
+                done: h.ctx.aiPct({ state: 'done', stage: 2 }),
+                cancelled: h.ctx.aiPct({ state: 'cancelled', stage: 2 }) };
+}
 console.log('RESULT ' + JSON.stringify(out));
 """
-
 
 def _run_js_scenarios(mode: str) -> dict:
     """在 node 的桩 DOM 里真跑 ui_ai.run_js()，返回观测值。
@@ -1159,6 +1175,13 @@ def test_run_js_behaviour() -> int:
          str(o["cancel_state"]))
     c.ok(o["cancel_state"]["now"].startswith("已取消"),
          "★ cancelled：ainow 文案是「已取消…」", o["cancel_state"]["now"])
+    # ⑭ 进度条模块内蠕动（假时钟）：同一步内随时间递增、永不越过下一步边界
+    cr = o["creep"]
+    c.ok(cr["p1"] > cr["p0"] and cr["p1"] <= cr["bound"],
+         "★ 同一步内进度条随时间蠕动、又永不越过下一步边界"
+         "（大模型撰写那 30~60 秒不再一动不动）", str(cr))
+    c.ok(cr["done"] == 100 and cr["cancelled"] == 0,
+         "★ done 恰好 100%；取消态不再往前爬", str(cr))
     return c.report()
 
 
@@ -1405,6 +1428,16 @@ def test_data_and_reports() -> int:
     # 本组跑在最后；先重造一次夹具，保证"已有一份报告产物"这条前提一定成立
     # （前面的取消用例会往共享目录里写假入口脚本，别让顺序把这条测成偶发）。
     make_fake_share()
+    # ★ 再造一份**正式数据集**产物（两通道 + 后缀）—— 这正是 _report_link 要支持的两段情形，
+    #   也是旧版会 404 的那条（只在 4 段时才拼参数）。用 os.utime 让它**确定性地**最新，
+    #   否则"找不到精确名就退最新一份"这条兜底会随文件系统时间抖动（偶发红）。
+    formal_dir = SHARE / "报告任务-正式数据集"
+    formal_dir.mkdir(parents=True, exist_ok=True)
+    formal = formal_dir / "SOH分析报告_10-1_vs_10-2-正式数据集.html"
+    formal.write_text("<!doctype html><html><body><h1>正式数据集报告标记</h1></body></html>",
+                      encoding="utf-8")
+    _newer = time.time() + 10
+    os.utime(formal, (_newer, _newer))
     port = free_port(); base = f"http://127.0.0.1:{port}"
     proc = start_server(port)
     try:
@@ -1422,22 +1455,80 @@ def test_data_and_reports() -> int:
         c.ok("#0f1720" not in body, "★ 数据页不再有黑底日志面板")
         c.ok("id='rlog'" not in body, "★ 旧报告卡片的元素已不存在")
         c.ok("生成报告" not in body, "★ 旧卡片的「生成报告」入口已移除（职责交给 /ai）")
+        # ★ 标题墨色只在 :root 定义一次（其余一律 var(--ink)）+ 深色块给整页底色/墨色
+        #   （与 /ai 首页那两条同款，防"半深半浅"回归）。
+        c.ok(home.count("#0b2d45") == 1,
+             "★ 数据页标题墨色只在 :root 定义一次（其余走 var(--ink)）",
+             str(home.count("#0b2d45")))
+        _dark = _dark_blocks(home)
+        c.ok("--bg:" in _dark and "--ink:" in _dark,
+             "★ 数据页深色块给了整页底色与标题墨色（防半深半浅）")
         code2, rep = get(base + "/reports")
         c.ok(code2 == 200, "报告页 200", str(code2))
         c.ok("SOH分析报告_10-1_vs_10-2_vs_10-3_vs_10-4.html" in rep, "★ 报告页列出了已有产物")
+        c.ok("SOH分析报告_10-1_vs_10-2-正式数据集.html" in rep,
+             "★ 报告页也列出了正式数据集那份（两个目录都列）")
         c.ok("/report/file?" in rep, "报告页给「打开 / 下载」入口")
         # ★ 报告页自己的标题（精确串，不用 "报告页 or 历史报告" 那种弱断言）。
         c.ok("<h1>历史报告</h1>" in rep.split("<body", 1)[-1],
              "报告页有自己的标题（<h1>历史报告</h1>）")
+        # ★ 正式数据集那份的「打开」链接必须是**两参数**（a/b）—— 旧版只在 4 段时拼参数，
+        #   这条会退回裸链 /report/file（无 a/b → 404）。
+        #   这里**取页面真正渲染出来的那个 href**（而不是自己拼一个），再按它去取 ——
+        #   只有这样"链接错了"才会真的红（自己拼 URL 会把错误掩过去）。
+        _frow = next((r for r in rep.split("<tr>") if "正式数据集.html" in r), "")
+        _fm = re.search(r"<a href='(/report/file[^']*)' target='_blank'>▶ 打开</a>", _frow)
+        _flink = (_fm.group(1).replace("&amp;", "&")) if _fm else ""
+        c.ok(_flink == "/report/file?a=10-1&b=10-2",
+             "★ 正式数据集那份的链接是两参数（a/b），且 & 已转义成 &amp;", repr(_flink))
+        codeF, _hF, bodyF = get_full(base + _flink) if _flink else (0, {}, "")
+        c.ok(codeF == 200 and "正式数据集报告标记" in bodyF,
+             "★ 按页面给的链接去取 → 200 且是那份内容", str(codeF))
         # get_full 返回 (状态码, 响应头, 正文) —— 第二个是 headers，别按正文解包。
         code3, _h, body3 = get_full(base + "/report/file?a=10-1&b=10-2&c=10-3&d=10-4")
         c.ok(code3 == 200 and "报告内容标记" in body3, "★ 打开报告的链路仍然通")
+        # ★ 口径一致：report_status 认"有报告" ⟺ _serve_report 发得出来（同一个 find_report）。
+        state_p = console.report_paths(DATA.resolve())[1]
+        state_p.parent.mkdir(parents=True, exist_ok=True)
+        state_p.write_text(json.dumps(
+            {"state": "done", "pid": 0, "ch_a": "10-1", "ch_b": "10-2",
+             "started_at": "2026-01-01T00:00:00"}, ensure_ascii=False), encoding="utf-8")
+        st = _json_of(get(base + "/report/status")[1]) or {}
+        c.ok(st.get("report") is True,
+             "★ report_status 认『有报告』（与 _serve_report 同一套 find_report）",
+             str(st.get("report")))
+        state_p.unlink(missing_ok=True)
     finally:
         proc.terminate()
         try:
             proc.wait(timeout=5)
         except subprocess.TimeoutExpired:
             proc.kill()
+    return c.report()
+
+
+def test_report_link() -> int:
+    """_report_link 的单元测试（纯函数，不起服务）。
+
+    ★ 核心：**两通道**的产物也要拼参数 —— 正式数据集那份就是两通道的
+      （旧版只在 4 段时才拼，于是那一行的"打开"是死链）。
+    """
+    c = Checker()
+    print(BAR); print("㉒ 报告链接还原（_report_link）"); print(BAR)
+    L = ui_ai._report_link
+    c.ok(L("SOH分析报告_10-1_vs_10-2_vs_10-3_vs_10-4.html")
+         == "/report/file?a=10-1&amp;b=10-2&amp;c=10-3&amp;d=10-4",
+         "四通道 → 四个参数（&amp; 分隔）",
+         L("SOH分析报告_10-1_vs_10-2_vs_10-3_vs_10-4.html"))
+    c.ok(L("SOH分析报告_10-1_vs_10-2.html") == "/report/file?a=10-1&amp;b=10-2",
+         "★ 两通道 → 两个参数（正式数据集那份通常是两通道的）",
+         L("SOH分析报告_10-1_vs_10-2.html"))
+    c.ok(L("SOH分析报告_10-1_vs_10-2-正式数据集.html") == "/report/file?a=10-1&amp;b=10-2",
+         "★ 两通道 + -正式数据集 后缀 → 后缀被剥掉、仍是两个参数",
+         L("SOH分析报告_10-1_vs_10-2-正式数据集.html"))
+    c.ok(L("SOH分析报告_10-1.html") == "/report/file",
+         "解析不出（只有 1 段）→ 退回裸链（服务端兜底）", L("SOH分析报告_10-1.html"))
+    c.ok(L("乱七八糟.html") == "/report/file", "完全不是报告名 → 裸链", L("乱七八糟.html"))
     return c.report()
 
 
@@ -1454,5 +1545,5 @@ if __name__ == "__main__":
           | test_run_js_behaviour() | test_aimods_escaping()
           | test_metrics() | test_metrics_in_page() | test_figures()
           | test_cancel_logic() | test_pid_is_report_task() | test_cancel_e2e()
-          | test_data_and_reports())
+          | test_data_and_reports() | test_report_link())
     raise SystemExit(rc)

@@ -46,12 +46,15 @@ BRAND = "河海电池智能分析平台"
 SUB = "从测试数据到分析报告，一次点完"
 NAV = [("分析", "/ai"), ("数据", "/"), ("报告", "/reports")]
 
+# 报告产物的两个落点（进行中那份 / 正式数据集那份）。
+# ★ 唯一出处：报告页列文件（render_reports）与 console.find_report() 都按它找。
+REPORT_DIRS = ("报告任务", "报告任务-正式数据集")
+
 # ---- 动作登记表：首页卡片、聊天提示、导航都从这里生成（改一处即全改）----
 #   href：给首页**卡片**与聊天回话的**动作按钮**接线。
 #   ★ 首页那四张卡**故意不渲染成链接**（走 onclick / 纯 div），免得出现死链；
-#     而聊天回话按契约会把动作渲染成 <a href>。report→/ai/run 已由 Task 5 落地；
-#     reports→/reports 这条路由要 Task 10 才加，此刻点下去会 404 —— 属实现期临时状态，
-#     部署在 Task 11，不影响演示。
+#     而聊天回话按契约会把动作渲染成 <a href>。report→/ai/run、reports→/reports
+#     两条路由都已落地（Task 5 / Task 10）。
 ACTIONS = [
     {"id": "report", "title": "生成 SOH 分析报告",
      "desc": "读取最新数据 → 计算指标 → 大模型撰写判断 → 校验 → 生成完整报告。约 1 分半，过程可见。",
@@ -246,6 +249,27 @@ def shell(root: Path, title: str, active: str, body: str, extra_css: str = "") -
     css = (SHELL_CSS + extra_css).replace("__SEAL__", _c().seal_uri())
     return PAGE.format(title=_esc(title), css=css, top=top_bar(root, active),
                        body=body, BRAND=_esc(BRAND)).encode("utf-8")
+
+
+def _report_link(name: str) -> str:
+    """从产物文件名还原通道，拼出「打开」链接。
+
+    文件名形如 SOH分析报告_10-1_vs_10-2[_vs_10-3_vs_10-4][-正式数据集].html。
+    ★ 正式数据集那份通常是**两通道**的，所以 2 段也要拼参数（服务端 a/b 必需）。
+    ★ 只有解析不出通道时才退回裸链 —— 那条路服务端会回落到"最新一份"，
+      属于**兜底而非正常路径**（别把它当正常用法）。
+    """
+    stem = name[len("SOH分析报告_"):-len(".html")] if name.startswith("SOH分析报告_") else ""
+    stem = stem.replace("-正式数据集", "")
+    parts = [x for x in stem.split("_vs_") if x] if stem else []
+    if not (2 <= len(parts) <= 4):
+        return "/report/file"
+    return "/report/file?" + "&amp;".join(f"{k}={_esc(v)}" for k, v in zip("abcd", parts))
+
+
+def _mtime(p: Path) -> str:
+    from datetime import datetime
+    return datetime.fromtimestamp(p.stat().st_mtime).strftime("%Y-%m-%d %H:%M")
 
 
 # ============================================================================
@@ -459,16 +483,14 @@ h2{font-size:17px;margin:34px 0 12px;padding-left:11px;color:var(--ink);
    border-left:4px solid var(--accent);line-height:1.3}
 .banner{background:var(--line);border-radius:8px;padding:10px 14px;
         font-size:13px;color:var(--mut);margin-bottom:18px}
-/* 数据口径警告 —— 要比普通 banner 显眼，因为它标的是"这个数字别直接用" */
-.banner.warn{background:color-mix(in srgb,var(--warn) 12%,transparent);
-             border-left:4px solid var(--warn);color:var(--fg);line-height:1.75}
-.banner.warn b{color:var(--warn)}
 .cards{display:flex;flex-wrap:wrap;gap:12px}
 .card{flex:1 1 150px;background:var(--panel);border:1px solid var(--line);
       border-radius:12px;padding:14px 16px;box-shadow:0 1px 2px rgba(16,32,56,.05)}
 .card .k{font-size:12px;color:var(--mut);letter-spacing:.04em}
 .card .v{font-size:24px;font-weight:600;margin-top:4px}
 .ok{color:var(--ok)} .warn{color:var(--warn)} .bad{color:var(--bad)}
+/* ★ 表格样式与 REPORTS_CSS 里那份**故意重复**：每页样式自足、互不依赖，
+   别抽公共常量（抽了就又变成"改一处漏一处"）。 */
 table{width:100%;border-collapse:collapse;font-size:14px}
 th,td{text-align:left;padding:9px 10px;border-bottom:1px solid var(--line)}
 th{font-size:12px;color:var(--mut);font-weight:600;letter-spacing:.04em;
@@ -490,6 +512,7 @@ button:disabled{opacity:.45;cursor:default}
 REPORTS_CSS = """
 /* ---- 报告页 /reports ---- */
 .airunsum{margin:6px 0 0;color:var(--mut);font-size:13px}
+/* ★ 表格样式与 DATA_CSS 里那份**故意重复**：每页样式自足（见 DATA_CSS 的说明）。 */
 table{width:100%;border-collapse:collapse;font-size:14px;margin-top:12px}
 th,td{text-align:left;padding:9px 10px;border-bottom:1px solid var(--line)}
 th{font-size:12px;color:var(--mut);font-weight:600;letter-spacing:.04em;
@@ -765,6 +788,11 @@ var AIRUN_SINCE = 0, AIRUN_TYPING = null, AIRUN_CUR = 0,
 var AIRUN_Q = [], AIRUN_P = null, AIRUN_IT = null, AIRUN_TX = '', AIRUN_N = 0;
 /* AIRUN_AT = 我们上一次**自己**滚到的位置（用来把"自己滚的那一下"和"用户往上翻"分开）。 */
 var AIRUN_AT = -1, AIRUN_IDLE = 0;
+/* ★ 模块内蠕动：AIRUN_STAGE0 = 本步是什么时候开始的；AIRUN_LASTSTAGE = 上一步的编号。
+   aiNow() 是**唯一的取时间口子** —— 测试用假时钟注入它，才能确定性地验证"同一步内
+   随时间递增、又永远越不过下一步的边界"（换成到处 Date.now() 就没法测了）。 */
+var AIRUN_STAGE0 = 0, AIRUN_LASTSTAGE = -99;
+function aiNow(){ return Date.now(); }
 /* ★ 只在加载时采样一次：会话中途改系统设置不生效（可接受，不值得为它挂 media 监听）。 */
 var AIRUN_REDUCED = !!(window.matchMedia
       && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
@@ -866,9 +894,16 @@ window.addEventListener('scroll', function(){
 function aiPct(st){
   var n = AIMODS.length || 7;
   if (st.state === 'done') return 100;
+  if (st.state !== 'running') return 0;     /* 取消 / 失败：不再往前爬 */
   var cur = (typeof st.stage === 'number') ? st.stage : -1;
   if (cur < 0) return AIRUN_SINCE ? 2 : 0;
-  return Math.max(2, Math.min(99, Math.round((cur + 0.5) / n * 100)));
+  /* ★ 模块内渐近蠕动：base = 本步的起点，ceil = 本步的**上界**（严格小于下一步边界）。
+     大模型撰写那一步要跑 30~60 秒，只按档位跳变的话进度条会一动不动（看着像卡死）。 */
+  var base = (cur + 0.5) / n * 100;
+  var ceil = (cur + 1) / n * 100 - 1;                 /* 永远够不到下一步的边界 */
+  var ms = aiNow() - AIRUN_STAGE0;
+  var k = 1 - Math.exp(-3 * Math.min(1, ms / 45000));
+  return Math.min(Math.floor(ceil), Math.round(base + (ceil - base) * k));
 }
 function aiShowMetrics(){               /* 四颗电芯关键指标表：跑到第 2 个模块才长出来。
    ★ 数字是服务端（console.resolve_soh 现算）算好的真值，这里一个字都不许动 ——
@@ -967,6 +1002,8 @@ function aiPaint(st){
       err.textContent = '任务已取消，报告没有生成。';
     } else { err.style.display = 'none'; }
   }
+  /* ★ 换步了 → 本步的蠕动起点归零（与 aiPct 里的 AIRUN_STAGE0 配对）。 */
+  if (st.stage !== AIRUN_LASTSTAGE){ AIRUN_LASTSTAGE = st.stage; AIRUN_STAGE0 = aiNow(); }
   var pct = aiPct(st);
   var f = document.getElementById('aibarfill'), t = document.getElementById('aipct'),
       bar = document.getElementById('aibar');
@@ -1190,41 +1227,18 @@ def render_ai_run(root: Path, share_dir, query: dict) -> bytes:
 # ---------------------------------------------------------------------------
 # 报告页 /reports：列出共享目录里已有的产物，给「打开 / 下载」。
 #   ★ 只读：把共享目录里**已有**的报告列出来 + 给链接，不生成任何东西。
+#   ★ 两个产物目录（REPORT_DIRS）**合起来按 mtime 全局排序** —— 别按目录各排各的，
+#     否则"最近的排在前面"就不是事实（两目录之间会乱序）。
+#   ★ 列文件名/时间/链接的小件（_report_link / _mtime）在 ⑤。
 # ---------------------------------------------------------------------------
-REPORT_DIRS = ("报告任务", "报告任务-正式数据集")
-
-
-def _report_link(name: str) -> str:
-    """从产物文件名里还原出四通道，拼出「打开」链接。
-
-    文件名形如 SOH分析报告_10-1_vs_10-2_vs_10-3_vs_10-4.html（可能带 -正式数据集 后缀）。
-    ★ 拿不到通道时不硬猜 —— 退回不带参数的 /report/file（服务端有"发最新那份"的兜底）。
-    """
-    stem = name[len("SOH分析报告_"):-len(".html")] if name.startswith("SOH分析报告_") else ""
-    stem = stem.replace("-正式数据集", "")
-    parts = [x for x in stem.split("_vs_") if x] if stem else []
-    if len(parts) != 4:
-        return "/report/file"
-    q = "&".join(f"{k}={_esc(v)}" for k, v in zip("abcd", parts))
-    return f"/report/file?{q}"
-
-
-def _mtime(p: Path) -> str:
-    from datetime import datetime
-    return datetime.fromtimestamp(p.stat().st_mtime).strftime("%Y-%m-%d %H:%M")
-
-
 def render_reports(root: Path, share_dir) -> bytes:
-    """报告页：列出共享目录里最近的产物，给「打开 / 下载」。
-
-    ★ 只读：把共享目录里已有的报告列出来 + 给链接，不生成任何东西。
-    """
+    """报告页：列出共享目录里最近的产物，给「打开 / 下载」。"""
     items = []
     if share_dir:
         for d in REPORT_DIRS:
-            for p in sorted((Path(share_dir) / d).glob("SOH分析报告*.html"),
-                            key=lambda x: x.stat().st_mtime, reverse=True)[:10]:
-                items.append(p)
+            items.extend((Path(share_dir) / d).glob("SOH分析报告*.html"))
+        items.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+        items = items[:10]
     if not items:
         body = ("<h1>历史报告</h1>"
                 "<p class='muted'>还没有生成过报告 —— 去「分析」页跑一次。</p>")
