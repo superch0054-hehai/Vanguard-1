@@ -5,6 +5,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -99,7 +100,14 @@ def add_fake_entry(delay: float = 0.0) -> None:
         if step:
             lines.append(f"sleep {step:.2f}")
     lines.append("exit 0")
-    (SHARE / "换通道出报告.sh").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    script = SHARE / "换通道出报告.sh"
+    script.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    # ★ Linux 上 report_start 是直接执行 "$1"（脚本路径）——**必须有可执行位**，
+    #   否则 bash 抛 Permission denied、假脚本根本不会跑（Windows 上 chmod 只切只读位，无害）。
+    try:
+        os.chmod(script, 0o755)
+    except OSError:
+        pass
 
 
 # report_paths() = data_dir.parent / "logs" —— 从 DATA 推，别再依赖"CWD 恰好在仓库根"
@@ -125,6 +133,31 @@ def _clear_report_state() -> None:
                 break
             except OSError:
                 time.sleep(0.1)
+
+
+def _write_running_state(pid: int) -> None:
+    """造一个"真的有任务在跑"的状态文件 —— 让 report_state 真返回 running。
+
+    ★ 不造的话，取消相关的断言会因为函数在第一步（"没有任务"）就 return 而**恒真**
+      （那正是"从结果上看不出来"的一类假绿）。
+    ★ pid 给 `os.getpid()`（本测试进程）时它确实活着 → report_state 认它 running。
+    """
+    log_p, state_p = console.report_paths(DATA)
+    log_p.parent.mkdir(parents=True, exist_ok=True)
+    state_p.write_text(json.dumps({
+        "state": "running", "pid": int(pid), "ch_a": "10-1", "ch_b": "10-2",
+        "started_at": "2026-01-01T00:00:00"}, ensure_ascii=False), encoding="utf-8")
+
+
+def _killpg_quiet(pid: int, sig) -> None:
+    """给**我们自己起的夹具任务**收尾用（只对夹具的 pid，绝不对不相干的进程）。"""
+    try:
+        if hasattr(os, "killpg"):
+            os.killpg(pid, sig)
+        else:
+            os.kill(pid, sig)
+    except OSError:
+        pass
 
 
 def post(url: str) -> tuple[int, str]:
@@ -491,9 +524,12 @@ def test_run_page() -> int:
          and "aria-valuenow='0'" in _body, "aria-valuemin/max/now 都在（初始 0）")
     c.ok("id='ainow'" in _body and "正在分析：" in html, "有「正在分析：××模块」")
     # ⚠ 不能只查裸 "disabled" —— CSS 里的 `.aicancel:disabled{}` 也能满足。整串钉住。
-    c.ok("<button type='button' class='aicancel' id='aicancel' disabled "
-         "title='取消功能在下一个任务接上'>取消任务</button>" in _body,
-         "★ 取消按钮整串钉住（本任务先 disabled，Task 9 接通）")
+    c.ok("<button type='button' class='aicancel' id='aicancel' "
+         "onclick='aiCancel()'>取消任务</button>" in _body,
+         "★ 取消按钮整串钉住（已接通：onclick='aiCancel()'，不再 disabled）")
+    c.ok("function aiCancel()" in html and "fetch('/ai/cancel'" in html
+         and "method:'POST'" in html,
+         "★ aiCancel() 接线在（POST /ai/cancel，服务端核对过才杀）")
     c.ok("暂停" not in _body and "继续" not in _body, "★ 没有暂停/继续（用户拍板只留取消）")
     c.ok("/report/status?since=" in html, "★ 进度与日志来自真实的 /report/status")
     c.ok("function aiPush(" in html and "function aiTyping(" in html, "★ 逐字吐")
@@ -967,6 +1003,17 @@ const out = {};
   out.figs_second = { n: h.els.aifigs.children.length,
                       srcs: h.els.aifigs.children.map((f) => (f.children[0] ? f.children[0].src : '')) };
 }
+{ /* ⑬ 取消按钮：按状态开关；取消态进度条染红（Task 9） */
+  const h = boot();
+  paint(h, { state: 'running', stage: 1, stages: STAGES, lines: [], n: 0 });
+  out.cancel_running = h.els.aicancel.disabled;
+  paint(h, { state: 'done', stage: 6, stages: STAGES, lines: [], n: 0 });
+  out.cancel_done = h.els.aicancel.disabled;
+  const hc = boot();
+  paint(hc, { state: 'cancelled', stage: 3, stages: STAGES, lines: [], n: 0 });
+  out.cancel_state = { disabled: hc.els.aicancel.disabled,
+                       bar: hc.els.aibar.className, now: hc.els.ainow.textContent };
+}
 console.log('RESULT ' + JSON.stringify(out));
 """
 
@@ -1102,6 +1149,175 @@ def test_run_js_behaviour() -> int:
     c.ok(o["figs_second"]["srcs"] == ["/ai/fig?name=figA", "/ai/fig?name=figC",
                                       "/ai/fig?name=figB"],
          "★ 只补了缺的 figB（追加在尾部），已在的两张原样不动", str(o["figs_second"]["srcs"]))
+    # ⑬ 取消按钮：按状态开关 + 取消态进度条染红（Task 9）
+    c.ok(o["cancel_running"] is False, "★ running 时取消按钮可点（disabled=false）",
+         str(o["cancel_running"]))
+    c.ok(o["cancel_done"] is True, "★ 跑完（done）时取消按钮不可点（disabled=true）",
+         str(o["cancel_done"]))
+    c.ok(o["cancel_state"]["disabled"] is True and "cancel" in o["cancel_state"]["bar"],
+         "★ cancelled：按钮不可点 + 进度条带上取消态类名（.pbar.cancel）",
+         str(o["cancel_state"]))
+    c.ok(o["cancel_state"]["now"].startswith("已取消"),
+         "★ cancelled：ainow 文案是「已取消…」", o["cancel_state"]["now"])
+    return c.report()
+
+
+def test_cancel_logic() -> int:
+    """取消的**逻辑**（不真杀进程）：用注入的 _pid/_verify/_kill 测。
+
+    ★ 关键是先把"真的有任务在跑"造出来（状态文件写 running + pid=本进程，确实存活）——
+      否则下面几条会因为函数在第一步（"没有任务"）就 return 而**恒真**，等于没测。
+    """
+    c = Checker()
+    print(BAR); print("⑱ 取消：核对后才杀 / 拒杀 pid<=1 / 没任务就拒"); print(BAR)
+    c.ok(hasattr(console, "report_cancel"), "console 有 report_cancel()")
+    if not hasattr(console, "report_cancel"):
+        return c.report()
+    _clear_report_state()
+    ok, msg = console.report_cancel(DATA, SHARE)
+    c.ok(not ok and "没有" in msg, "没有任务在跑时明确拒绝", msg)
+    calls = []
+    _write_running_state(os.getpid())     # 造 running；pid 是本进程 → 确实活着
+    try:
+        # ① 核对不过 → 不杀
+        ok2, _m2 = console.report_cancel(DATA, SHARE, _pid=999999,
+                                         _verify=lambda p: False,
+                                         _kill=lambda p: calls.append(p))
+        c.ok(not ok2 and calls == [], "★ 核对不过就不杀（calls 为空）", str(calls))
+        # ② pid 0/1/负 → 一律拒
+        for bad in (0, 1, -5):
+            calls.clear()
+            okx, _mx = console.report_cancel(DATA, SHARE, _pid=bad,
+                                             _verify=lambda p: True,
+                                             _kill=lambda p: calls.append(p))
+            c.ok(not okx and calls == [], f"★ pid={bad} 拒绝（不误杀 init/进程组）")
+        # ③ 核对通过 → 杀的**正是**状态里那个 pid
+        calls.clear()
+        _write_running_state(os.getpid())     # 前两次没真杀；状态还在 running
+        ok3, _m3 = console.report_cancel(DATA, SHARE, _verify=lambda p: True,
+                                         _kill=lambda p: calls.append(p))
+        c.ok(ok3 and calls == [os.getpid()],
+             "★ 核对通过 → 杀的正是状态文件里那个 pid", str(calls))
+        # ④ 取消后状态必须是 cancelled（不是 failed、更不是卡在 running）。
+        #    report_cancel 自己写了 [DONE] rc=143 —— 若 CANCEL_MARK 判定晚于它就会变 failed。
+        st = console.report_state(DATA)
+        c.ok(st.get("state") == "cancelled",
+             "★ 取消后状态 = cancelled（不是 failed / running）", str(st.get("state")))
+        log = console.report_paths(DATA)[0].read_text(encoding="utf-8")
+        c.ok(console.CANCEL_MARK in log and "[DONE] rc=143" in log,
+             "★ 收尾标记与 [DONE] rc=143 都写进了日志", log[-60:])
+        # ⑤ CANCEL_MARK 必须**先于** [DONE] rc= 判定：两者同时在一份日志里也要判 cancelled
+        #    （这正是"进程被杀瞬间又写了 DONE"的现场）。
+        console.report_paths(DATA)[0].write_text(
+            "起来了\n[CANCELLED] 已取消\n[DONE] rc=143\n", encoding="utf-8")
+        _write_running_state(os.getpid())
+        c.ok(console.report_state(DATA).get("state") == "cancelled",
+             "★ 同一份日志里 CANCEL_MARK 优先于 [DONE] rc=143（判 cancelled 不判 failed）")
+    finally:
+        _clear_report_state()
+    return c.report()
+
+
+def test_cancel_e2e() -> int:
+    """端到端：起一个**撑得住**的假任务，取消它。真杀信号只在 Linux 上发。
+
+    ★ 真实取消走 /proc 核对 + killpg：没有 /proc 的平台（Windows/开发机）会**安全地
+      拒绝**取消 —— 那正是设计（宁可拒绝也不误杀），不是 bug，所以本组优雅跳过。
+    ★ 本组里跑的**全是夹具的假入口脚本**：一次不 ssh、不调模型、不碰真机。
+    """
+    c = Checker()
+    print(BAR); print("⑲ 取消：端到端（跑假脚本，中途取消）"); print(BAR)
+    if not hasattr(os, "killpg") or not Path("/proc").exists():
+        # ★ 没有 /proc（Windows/开发机）→ 真实取消会被**安全地拒绝**（设计要求）。
+        #   跳过"真杀"这条；但**路由接线**（POST /ai/cancel 在不在、没任务时是否明确拒绝）
+        #   仍可跨平台验一次 —— 那是可以在本机证明的一部分。
+        _clear_report_state()
+        port = free_port(); base = f"http://127.0.0.1:{port}"
+        proc = start_server(port)
+        try:
+            if not wait_up(base):
+                c.ok(False, "服务起不来"); return c.report()
+            code, js = post(base + "/ai/cancel")
+            d = _json_of(js) or {}
+            c.ok(code == 200 and d.get("ok") is False and "没有" in (d.get("msg") or ""),
+                 "★ 没任务时走 HTTP /ai/cancel 明确拒绝（路由接线在）", js)
+        finally:
+            proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+        print("  SKIP  本机没有 /proc 或不支持 killpg（真实取消需要 Linux）—— "
+              "取消逻辑已由 ⑱ 的注入钩子覆盖；真实链路由盒子上的 Task 12 跑。")
+        return c.report()
+    add_fake_entry(delay=20)                     # 20 秒分段 sleep，够我们中途取消
+    _clear_report_state()
+    port = free_port(); base = f"http://127.0.0.1:{port}"
+    proc = start_server(port)
+    pid1 = 0
+    try:
+        if not wait_up(base):
+            c.ok(False, "服务起不来"); return c.report()
+        # ---- ① 注入钩子观察"到底杀了谁"（在**真有任务在跑**的状态下）----
+        _c, js = post(base + "/ai/run?a=10-1&b=10-2&c=10-3&d=10-4")
+        c.ok(_json_of(js) is not None and _json_of(js).get("ok") is True, "假任务起来了", js)
+        for _ in range(80):                      # 等它真的开始（哨兵出现 = 脚本已执行）
+            if SENTINEL.exists():
+                break
+            time.sleep(0.25)
+        c.ok(SENTINEL.exists(), "★ 假脚本确实开始执行了（否则取消无从谈起）")
+        st = _json_of(get(base + "/report/status")[1]) or {}
+        pid1 = int(st.get("pid") or 0)
+        c.ok(st.get("state") == "running", "★ 此刻状态是 running", str(st.get("state")))
+        c.ok(pid1 > 1, "★ 状态里有真实 pid（取消要核对它）", str(pid1))
+        rec = []
+        ok1, _m1 = console.report_cancel(DATA, SHARE, _verify=lambda p: True,
+                                         _kill=lambda p: rec.append(p))
+        c.ok(ok1 and rec == [pid1],
+             "★ 核对通过 → 杀的正是那个真实 pid（注入 _kill 只记录、不发信号）", str(rec))
+        c.ok(console.report_state(DATA).get("state") == "cancelled",
+             "★ 收尾标记写好 → 真任务的状态立刻是 cancelled（不卡 running）")
+        # 注入那一路没真发信号，任务还在跑 —— 按它的 pid 收掉，别留孤儿
+        _killpg_quiet(pid1, signal.SIGKILL)
+        for _ in range(30):
+            try:
+                os.killpg(pid1, 0)
+            except OSError:
+                break
+            time.sleep(0.1)
+        # ---- ② 真走 HTTP /ai/cancel：真实 _verify（读 /proc）+ 真实 _kill（killpg）----
+        add_fake_entry(delay=20)
+        _c2, js2 = post(base + "/ai/run?a=10-1&b=10-2&c=10-3&d=10-4")
+        c.ok(_json_of(js2) is not None and _json_of(js2).get("ok") is True,
+             "第二个假任务起来了（前一个已被收掉）", js2)
+        for _ in range(80):
+            if SENTINEL.exists():
+                break
+            time.sleep(0.25)
+        st2 = _json_of(get(base + "/report/status")[1]) or {}
+        c.ok(st2.get("state") == "running", "★ 第二个任务此刻 running", str(st2.get("state")))
+        code, js3 = post(base + "/ai/cancel")
+        d3 = _json_of(js3) or {}
+        c.ok(d3.get("ok") is True, "★ 取消成功（HTTP 真链路）", js3)
+        st3 = _json_of(get(base + "/report/status")[1]) or {}
+        c.ok(st3.get("state") == "cancelled",
+             "★ 状态变成 cancelled（不是 failed、更不是卡在 running）", str(st3.get("state")))
+    finally:
+        # 兜底：把**夹具起的任务**按 pid 收干净（只对夹具的 pid，绝不对不相干进程）
+        if pid1 > 1:
+            _killpg_quiet(pid1, signal.SIGKILL)
+        try:
+            _st = _json_of(get(base + "/report/status")[1]) or {}
+        except Exception:
+            _st = {}
+        _p2 = int(_st.get("pid") or 0)
+        if _p2 > 1 and _p2 != int(os.getpid()):
+            _killpg_quiet(_p2, signal.SIGKILL)
+        proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
     return c.report()
 
 
@@ -1116,5 +1332,6 @@ if __name__ == "__main__":
           | test_pick_panel() | test_pick_panel_empty() | test_run_start()
           | test_run_page() | test_run_page_aimods()
           | test_run_js_behaviour() | test_aimods_escaping()
-          | test_metrics() | test_metrics_in_page() | test_figures())
+          | test_metrics() | test_metrics_in_page() | test_figures()
+          | test_cancel_logic() | test_cancel_e2e())
     raise SystemExit(rc)

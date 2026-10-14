@@ -29,6 +29,7 @@ import io
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 from datetime import datetime
@@ -1060,6 +1061,12 @@ class Handler(BaseHTTPRequestHandler):
                                    "auto", q0.get("c", "").strip(), q0.get("d", "").strip())
             self._json({"ok": ok, "msg": msg})
             return
+        if u0.path == "/ai/cancel":
+            # ★ 取消正在跑的报告任务（进度页那个按钮走这里）。核对 + 拒杀 pid<=1
+            #   的规矩都在 report_cancel() 里，这里只转发。
+            ok, msg = report_cancel(self.data_dir, self.share_dir)
+            self._json({"ok": ok, "msg": msg})
+            return
         if u0.path == "/report/start":
             ok, msg = report_start(self.data_dir, self.share_dir, q0.get("a", "").strip(),
                                    q0.get("b", "").strip(),
@@ -1344,6 +1351,67 @@ def report_paths(data_dir: Path) -> tuple[Path, Path]:
     return logs / REPORT_LOG_NAME, logs / REPORT_STATE_NAME
 
 
+# ★ 取消任务的收尾标记。report_cancel() 写完它才算"取消完成"；
+#   report_state() **优先**认它 —— 见 report_state 里那段注释（僵尸进程的坑）。
+CANCEL_MARK = "[CANCELLED]"
+
+
+def _pid_is_report_task(pid: int, share_dir: Path | None) -> bool:
+    """这个 pid 到底是不是我们的报告任务？—— **只认 cmdline 里带入口脚本名**。
+
+    ★ 为什么不能用 `pkill -f`：那会连执行它的 ssh 会话一起杀掉（项目里踩过两次）。
+    ★ 为什么不能只看 pidfile：pid 会被复用，可能杀到别人的进程。
+    ★ 非 Linux（没有 /proc）一律返回 False —— 宁可拒绝取消，也不误杀。
+    """
+    if pid <= 1:
+        return False
+    try:
+        cmd = Path(f"/proc/{int(pid)}/cmdline").read_bytes()
+    except (OSError, ValueError):
+        return False
+    return "换通道出报告.sh" in cmd.replace(b"\x00", b" ").decode("utf-8", "replace")
+
+
+def _kill_group(pid: int) -> None:
+    """整组杀掉（report_start 用 start_new_session=True 起的，pgid == pid）。
+
+    非 POSIX 平台没有 killpg —— 退回单进程 kill，够开发机上用；生产是 Linux。
+    """
+    if hasattr(os, "killpg"):
+        os.killpg(pid, signal.SIGTERM)
+    else:
+        os.kill(pid, signal.SIGTERM)
+
+
+def report_cancel(data_dir: Path, share_dir: Path | None, _pid=None,
+                  _verify=None, _kill=None) -> tuple[bool, str]:
+    """取消正在跑的报告任务。_pid/_verify/_kill 只为测试注入，生产走默认。"""
+    log_p, _state_p = report_paths(data_dir)
+    st = report_state(data_dir)
+    if st.get("state") != "running":
+        return False, "现在没有任务在跑。"
+    pid = int(_pid if _pid is not None else (st.get("pid") or 0))
+    if pid <= 1:
+        return False, "任务 pid 看着不对，为安全起见不杀。"
+    # ★ 注入的 _verify 只吃 pid（"这个 pid 是不是我们的任务？"）；真实实现还要 share_dir，
+    #   所以两者分开调，别合成一句 (…)(pid, share_dir) —— 那样注入的 1 参钩子会 TypeError。
+    verified = _verify(pid) if _verify is not None else _pid_is_report_task(pid, share_dir)
+    if not verified:
+        return False, "这个 pid 不是本次报告任务（可能已经结束或被复用），为安全起见不杀。"
+    try:
+        (_kill or _kill_group)(pid)
+    except OSError as exc:
+        return False, f"发信号失败：{exc}"
+    # ★ 必须自己写收尾标记：进程被杀后可能变僵尸，而 kill(pid,0) 对僵尸**返回成功**
+    #   ⇒ 只看"进程还在不在"会让状态永远卡在 running。日志标记是既有机制里最可靠的那条。
+    try:
+        with open(log_p, "a", encoding="utf-8") as fh:
+            fh.write(f"\n{CANCEL_MARK} 已取消（pid {pid}）\n[DONE] rc=143\n")
+    except OSError as exc:
+        return False, f"已发取消信号，但写收尾标记失败：{exc}（状态可能仍显示进行中）"
+    return True, "已取消本次分析。"
+
+
 def _pid_alive(pid: int) -> bool:
     try:
         os.kill(pid, 0)
@@ -1370,6 +1438,10 @@ def report_state(data_dir: Path) -> dict:
                 _tail = "".join(_lp.read_text(encoding="utf-8", errors="replace").splitlines(True)[-20:])
             except OSError:
                 _tail = ""
+        if CANCEL_MARK in _tail:
+            st["state"] = "cancelled"
+            st["finished"] = True
+            return st
         if "[DONE] rc=" in _tail:
             _rc = _tail.rsplit("[DONE] rc=", 1)[1].strip().split()[0]
             st["state"] = "done" if _rc == "0" else "failed"

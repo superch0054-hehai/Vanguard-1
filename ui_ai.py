@@ -337,6 +337,8 @@ RUN_CSS = """
 .pbar{flex:1;height:10px;background:var(--line);border-radius:999px;overflow:hidden}
 .pbar > i{display:block;height:100%;width:0;background:var(--accent);
           border-radius:999px;transition:width .35s ease}
+/* 取消后进度条染红（JS 给 .pbar 加 .cancel）—— 与"失败/取消要大声"一致 */
+.pbar.cancel > i{background:var(--bad)}
 .ppct{flex:0 0 auto;min-width:48px;text-align:right;font-size:12.5px;color:var(--mut)}
 .aicancel{flex:0 0 auto;border:1px solid var(--line);background:transparent;
           color:var(--mut);border-radius:9px;padding:6px 12px;font:inherit;font-size:12.5px}
@@ -698,6 +700,8 @@ def run_js() -> str:
       · aiStick/aiJump：贴底像 tail -f；用户往上翻就停止贴底并浮出「↓ 回到最新」。
       · aiPaint：进度条/模块条/「正在分析：××」全按服务端状态上色；失败与取消
         **大声**显示（红色横幅），绝不静默当成成功。
+      · aiCancel：首页那个「取消任务」按钮 —— POST /ai/cancel，服务端**核对过才杀**；
+        只有 running 时可点，取消/跑完即 disabled。
     """
     return """
 /* 分析进度页：状态一律以服务端返回为准（这里不猜、不编）。 */
@@ -860,6 +864,23 @@ function aiLinks(st){                  /* 复用既有的 /report/file?a=&b=&c=&
   if (el) el.innerHTML = "<a class='btn' href='" + u + "' target='_blank'>▶ 打开报告</a>"
                        + "<a class='btn ghost' href='" + u + "&amp;dl=1'>⬇ 下载报告</a>";
 }
+function aiCancel(){
+  /* 取消正在跑的任务：服务端**核对过才杀**（这里只发请求，不做任何进程判断）。 */
+  if (!window.confirm('确定取消这次分析吗？报告不会生成。')) return;
+  var b = document.getElementById('aicancel');
+  if (b) b.disabled = true;                    /* 防连点；没取消成就再放开 */
+  fetch('/ai/cancel', {method:'POST'})
+    .then(function(r){ if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
+    .then(function(d){
+      var n = document.getElementById('ainow');
+      if (n) n.textContent = d.msg;
+      if (!d.ok && b) b.disabled = false;        /* 没取消成 → 还能再试 */
+    })
+    .catch(function(e){
+      var n = document.getElementById('ainow'); if (n) n.textContent = '取消失败：' + e;
+      if (b) b.disabled = false;
+    });
+}
 function aiPaint(st){
   var cur = st.stage, allDone = (st.state === 'done');
   for (var i = 0; i < AIMODS.length; i++){
@@ -898,6 +919,13 @@ function aiPaint(st){
   if (f) f.style.width = pct + '%';
   if (t) t.textContent = pct + '%';
   if (bar) bar.setAttribute('aria-valuenow', pct);   /* 读屏软件要跟着动，不能恒为 0 */
+  /* ★ 取消后把进度条染红（.pbar.cancel > i）。classList.add 幂等，不用管重复调用；
+     只在 cancelled 那一态加，done/failed 各有自己的文案。 */
+  if (bar && st.state === 'cancelled' && bar.className.indexOf('cancel') < 0
+      && bar.classList && bar.classList.add){ bar.classList.add('cancel'); }
+  /* ★ 取消按钮**按状态开关**：只有 running 才可点（跑完/取消/出错都不该再能按）。 */
+  var cb = document.getElementById('aicancel');
+  if (cb) cb.disabled = (st.state !== 'running');
   /* 指标表跑到第 2 个模块（stage>=1）才长出来。 */
   if (st.stage >= 1) aiShowMetrics();
   /* ★ 报告图也跑到这一步才拉，而且**每次轮询都拉一次**；AIRUN_FIGS 保证已画的不重复加，
@@ -1071,7 +1099,8 @@ def render_ai_run(root: Path, share_dir, query: dict) -> bytes:
     """分析进度页：上边进度条真跑，下边按模块分段往外长。
 
     ★ 七个模块的名字/标记来自 modules()（唯一出处），前端按同一份表把每行日志归段。
-    ★ 取消按钮**本任务先 disabled**（Task 9 才接通）—— 不渲染"暂停/继续"（用户拍板只留取消）。
+    ★ 取消按钮**按状态开关**：只有 running 时可点（POST /ai/cancel）—— 不渲染"暂停/继续"
+      （用户拍板只留取消）。
     ★ 第 2 段（「数据解析 · 计算指标」）里放**四颗电芯关键指标表**，跑到那一步才显示。
     """
     c = _c()
@@ -1095,8 +1124,7 @@ def render_ai_run(root: Path, share_dir, query: dict) -> bytes:
         f"aria-valuemax='100' aria-valuenow='0' aria-label='分析进度'>"
         f"<i id='aibarfill'></i></div>"
         f"<span class='ppct' id='aipct'>0%</span>"
-        f"<button type='button' class='aicancel' id='aicancel' disabled "
-        f"title='取消功能在下一个任务接上'>取消任务</button></div>"
+        f"<button type='button' class='aicancel' id='aicancel' onclick='aiCancel()'>取消任务</button></div>"
         f"{module_bar()}{secs}"
         f"<div id='aierr' class='aierr' style='display:none'></div>"
         f"<div id='ailink' class='ailink'></div>"
