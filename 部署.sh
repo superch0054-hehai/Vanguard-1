@@ -30,6 +30,9 @@ LAB="$RHOME/batterylab"
 SHARE="$RHOME/jerry/batterylab-data"
 TOOLS="$SHARE/报告工具"
 SCAFFOLD_DIR="报告任务_脚手架"
+# 模型运维（vLLM 容器的启停/核对/自检）。★ 只送 ~/batterylab/ ——
+#   共享目录按约定**只放数据**，不放能操作设备/容器的代码。
+OPS_DIR="模型运维"
 STAMP="$(date +%Y%m%d_%H%M%S)"
 BK="$LAB/_backup_${STAMP}_部署"
 CHECK_ONLY=0
@@ -93,7 +96,7 @@ ssh -o ConnectTimeout=12 "$BOX" true 2>/dev/null || die "连不上 $BOX（ssh �
 # 在本地就归一，两边才可能真正一致 —— 否则 --check 会一直报"不一致"，把人练到不看它。
 step "1b. 本地 .sh 行尾符归一（LF）"
 fixed=""
-for f in *.sh "$SCAFFOLD_DIR"/*.sh; do
+for f in *.sh "$SCAFFOLD_DIR"/*.sh "$OPS_DIR"/*.sh; do
   [ -f "$f" ] || continue
   if file "$f" | grep -q CRLF; then sed -i 's/\r$//' "$f"; fixed="$fixed $f"; fi
 done
@@ -121,6 +124,7 @@ if [ "$CHECK_ONLY" = "1" ]; then
   for f in $RUNTIME_PY $TESTS; do [ -f "$f" ] && check_one "$f" "$LAB/$f" "$f"; done
   for f in $ROOT_SH; do [ -f "$f" ] && check_one "$f" "$LAB/$f" "$f"; done
   for f in $SHARE_TOOLS_PY; do [ -f "$f" ] && check_one "$f" "$TOOLS/$f" "报告工具/$f"; done
+  for f in "$OPS_DIR"/*; do [ -f "$f" ] && check_one "$f" "$LAB/$OPS_DIR/$(basename "$f")" "$OPS_DIR/$(basename "$f")"; done
   # 报告脚本：只该在脚手架一处；~/batterylab 顶层出现副本就是"第二份"，报错
   for f in $SINGLE_HOME_PY; do
     [ -f "$SCAFFOLD_DIR/$f" ] || continue
@@ -150,6 +154,8 @@ step "3. 备份盒子上将被覆盖的文件 → $BK"
   for f in $SHARE_TOOLS_PY; do echo "[ -f '$TOOLS/$f' ] && cp -a '$TOOLS/$f' '$BK/报告工具/'"; done
   echo "mkdir -p '$BK/脚手架'"
   echo "[ -d '$LAB/$SCAFFOLD_DIR' ] && cp -a '$LAB/$SCAFFOLD_DIR/.' '$BK/脚手架/'"
+  echo "mkdir -p '$BK/模型运维'"
+  echo "[ -d '$LAB/$OPS_DIR' ] && cp -a '$LAB/$OPS_DIR/.' '$BK/模型运维/'"
   echo "[ -f '$SHARE/$ENTRY' ] && cp -a '$SHARE/$ENTRY' '$BK/入口脚本.sh'"
 } | ssh "$BOX" bash
 ssh "$BOX" "ls '$BK' | head -40" | sed 's/^/  /'
@@ -188,6 +194,17 @@ for f in *; do
     *) rm -rf \"\$f\"; echo \"  🧹 脚手架上删掉（本地已无）：\$f\";;
   esac
 done"
+ssh "$BOX" "mkdir -p '$LAB/$OPS_DIR'"
+scp -q -r "$OPS_DIR/." "$BOX:$LAB/$OPS_DIR/" || die "传模型运维失败"
+echo "  → ~/batterylab/$OPS_DIR/  （vLLM 容器启停/核对/自检；不进共享目录）"
+ops_keep=$(ls -1 "$OPS_DIR" | tr '\n' ' ')
+ssh "$BOX" "cd '$LAB/$OPS_DIR' || exit 0
+for f in *; do
+  case ' $ops_keep ' in
+    *\" \$f \"*) ;;
+    *) rm -rf \"\$f\"; echo \"  🧹 模型运维里删掉（本地已无）：\$f\";;
+  esac
+done"
 scp -q "$SCAFFOLD_DIR/$ENTRY" "$BOX:$SHARE/$ENTRY" || die "传入口脚本失败"
 echo "  → 共享目录/$ENTRY"
 
@@ -212,6 +229,11 @@ for f in $ROOT_SH; do
 done
 for f in $SHARE_TOOLS_PY; do
   [ "$(lhash "$f")" = "$(rhash "$TOOLS/$f")" ] || { printf "  ❌ 报告工具/%s\n" "$f"; fail=1; }
+for f in "$OPS_DIR"/*; do
+  [ -f "$f" ] || continue
+  [ "$(lhash "$f")" = "$(rhash "$LAB/$OPS_DIR/$(basename "$f")")" ] || { printf "  ❌ %s/%s
+" "$OPS_DIR" "$(basename "$f")"; fail=1; }
+done
 done
 # 报告脚本只能待在脚手架一处：~/batterylab 顶层不该有它们（有就是"第二份"）
 for f in $SINGLE_HOME_PY; do

@@ -58,6 +58,21 @@ def normalize_channel(entry: str) -> str:
     return e
 
 
+def _snap_rates(rates: list) -> list:
+    """把逐圈倍率标签换成"多少C"（★ 2026-10-13 用户要求：图上标 C，不标电流）。
+
+    分档与命名规则**与表 4 同一条**（report_pack.rate_label_for：位置对齐 + 实测复核）。
+    """
+    i, last = -1, None
+    for r in rates:
+        k = r.get("rate")
+        if k != last:            # 换档了
+            i += 1
+            last = k
+        r["label"] = RP.rate_label_for(i, k)
+    return rates
+
+
 def main() -> int:
     p = argparse.ArgumentParser(description="任选两通道，一键重建报告任务包")
     p.add_argument("--ch-a", required=True, help="通道 A（如 10-1 或 27-188-10-1）")
@@ -77,8 +92,8 @@ def main() -> int:
     p.add_argument("--testid-d", type=int, default=None)
     p.add_argument("--data-dir", default="./data")
     p.add_argument("--source", choices=["auto", "live", "official"], default="auto",
-                   help="数据来源：auto=live 优先；live=只用进行中的每日增量；"
-                        "official=只用已结束的正式数据集（两套报告都出，各自注明来源）")
+                   help="取数范围：auto=优先没跑完的桶；live=只用进行中的；"
+                        "official=只用已结束的（两套报告都出，各自注明状态）")
     p.add_argument("--variable", default=None,
                    help="本批实验的变量（进表 1 与 4.2 机制段）；不填则用 report_pack 的本批默认值（电解液添加剂 PBSF 1 wt%）")
     p.add_argument("--dosage", default=None, help="变量用量，如 1 wt%")
@@ -174,29 +189,35 @@ def main() -> int:
         ctx["selection"]["label_d"] = labels[_keys[3]]
     cutoff = max((c.get("progress_updated") or "" for c in cells.values()))
     ctx["data_cutoff"] = cutoff or generated
-    # ---- 数据来源标注（两套报告都出：必须让读者一眼看出这份是哪套）----
+    # ---- 数据状态标注 ----
+    # ★ 2026-10-12 用户指出：数据存储**已经合并成一处**（水桶式：一个
+    #   (通道, testid) 一个桶，progress.json 记水位与是否结束）—— 所以"来源不一致"
+    #   （每日增量 / 正式数据集）是**旧模型**的说法（那时确有两套目录）。
+    #   真实差异是**各通道测试进度不同、数据截止时间不同**，措辞照这个写。
     kinds = sorted({c.get("kind") or "?" for c in cells.values()})
     if len(kinds) > 1:
-        _zh = {"live": "进行中", "official": "正式数据集"}
-        print(f"  ⚠️ 数据来源不一致（{'、'.join(_zh.get(k, k) for k in kinds)}）"
-              " —— 报告里会如实标注，横向对比请谨慎看", file=sys.stderr)
+        _zh = {"live": "进行中", "official": "已结束"}
+        print(f"  ⚠️ 各通道测试进度不一致（{'、'.join(_zh.get(k, k) for k in kinds)}）"
+              " —— 数据截止时间不同，横向对比请谨慎看", file=sys.stderr)
     ctx["data_source"] = kinds[0] if len(kinds) == 1 else "mixed"
     import re as _re2
     _cut = str(ctx["data_cutoff"])
     _ts = bool(_re2.match(r"\d{4}-\d{2}-\d{2}", _cut))
     ctx["data_source_label"] = {
-        "live": f"每日增量（进行中测试，数据截至 {_cut}）",
-        "official": (f"正式数据集（测试已结束，采集于 {_cut}）" if _ts
-                     else f"正式数据集（测试已结束；{_cut}）"),
-        "mixed": "两颗电芯来源不一致（一颗进行中、一颗正式）—— 不作横向对比",
-    }.get(ctx["data_source"], "（来源未标注）")
+        # 统一采集库 + 该通道的测试状态/截止时间（水桶式：一桶一测，不再有"两套目录"）
+        "live": f"统一采集库 · 测试进行中（数据截至 {_cut}）",
+        "official": (f"统一采集库 · 测试已结束（正式数据集，数据截至 {_cut}）" if _ts
+                     else f"统一采集库 · 测试已结束（正式数据集；{_cut}）"),
+        "mixed": "各通道进度不一致（部分进行中、部分已结束，截止时间不同）"
+                 "—— 横向对比请谨慎",
+    }.get(ctx["data_source"], "（未标注）")
     # 正式数据集里两颗若不是同一次测试，明确写"非同批"（实测踩过：旧正式集 10-1 只有 1 圈）
     if ctx["data_source"] == "official":
         import re as _re
         days = {_re.sub(r"T.*", "", str(c.get("progress_updated") or ""))
                 for c in cells.values()}
         if len(days) > 1:
-            ctx["batch_warning"] = ("两份正式数据集的采集日期不同，**不是同一次测试**，"
+            ctx["batch_warning"] = ("两颗电芯的数据截止日期不同，**不是同一次测试**，"
                                     "本报告只作单颗参考，不作横向对比")
 
     # ---- 3. 六张图（模板的 FIGURE:1..6）----
@@ -209,7 +230,7 @@ def main() -> int:
         c = cells[key]
         fig_cells.append({
             "label": labels[key], "cs": c["cs_plot"],
-            "rates": F.rates_from_cs(c["cs_plot"], nominal),
+            "rates": _snap_rates(F.rates_from_cs(c["cs_plot"], nominal)),
             "dqdv": c["dqdv"], "curves": c["vq1"],
             "dqdv_multi": c["dqdv_multi"],
             "dqdv_cycles_drawn": c["dqdv_cycles_drawn"],
@@ -257,8 +278,21 @@ def main() -> int:
                                 {"label": cell["label"], "dqdv_multi": dm},
                                 reduction_positive=(args.dqdv_sign == "dis"),
                                 idx=_i - 5)
+        _pk_txt = []
+        for _c in sorted(dm):
+            _brs = dm[_c]
+            # 口径与图一致：σ=-1 把"充电为正"翻成"还原(放电)为正"→ 两支都要翻符号
+            _pd = F.curve_peaks([(v, -q) for v, q in (_brs.get("dis") or [])], +1,
+                                rel=0.25, max_n=1)
+            _pc = F.curve_peaks([(v, -q) for v, q in (_brs.get("chg") or [])], -1,
+                                rel=0.25, max_n=1)
+            _s = f"第 {_c} 圈 " + ("/".join(
+                f"{p[0]:.2f}" for p in ([_pd[0]] if _pd else []) + ([_pc[0]] if _pc else []))
+                or "—") + " V"
+            _pk_txt.append(_s)
         f.set_caption([f"符号口径：还原（嵌入/放电）为正峰；已画圈 "
-                       + "、".join(f"第 {c} 圈" for c in sorted(dm))] + caps[:1])
+                       + "、".join(f"第 {c} 圈" for c in sorted(dm)),
+                       "各圈主峰电压（还原/氧化）：" + "；".join(_pk_txt)] + caps[:1])
         figs[f"dQdV_{cell['label']}"] = f
     # ★ 2026-10-11：图行说人话 —— 报"第几张图·画的是什么"，不报文件名
     _FIG_ZH = (("对比_长循环", "长循环性能对比"), ("对比_倍率", "倍率性能对比"),

@@ -33,6 +33,49 @@ except Exception:
     MECH_WORDS = ("可能", "推测", "提示", "倾向")
 N1_BACKSTOP = "以上判断需以平行样品复测确认。"
 MECH_BACKSTOP = "上述机制属推测，需以 XPS、EIS 等表征验证。"
+# ★ 2026-10-13：两类关键词都缺时，**只补一句同时满足两类的** —— 原来补两句，
+#   于是"模型写了 1 句有用的收束 + 程序补 2 句"= 3 句同义话，用户看到的就是"重复"
+#   （实测 S42E）。这句同时含 推测（机制措辞）与 复测（n=1 限定语）。
+N1_MECH_BACKSTOP = "上述机制属推测，需以平行样品复测与界面表征进一步验证。"
+# ★ 2026-10-13：兜底**不再补整句，改为接短限定语**。
+#   第一版补"整句变体"（3 个），但一批里最多 11 段要补 —— 变体用完后回落到同一句，
+#   S52A~D 四段又全是"以上判断需以平行样品复测确认。"（实测）。
+#   接短限定语则天然不重复：限定语接在**模型自己的句尾**上，各段结尾本来就不一样。
+#   每个限定语都含 N1 / 机制关键词，校验器照过。
+N1_QUALIFIERS = (
+    "，需以平行样品复测确认。",
+    "，需平行样品复测验证。",
+    "，该判断处于单颗电芯的个体波动范围内，需平行样品复测确认。",
+    "，需结合平行样品复测确认。",
+)
+MECH_QUALIFIERS = (
+    "，机制属推测，需以 XPS、EIS 等表征验证。",
+    "，该机制为推测，需后续表征验证。",
+)
+N1_MECH_QUALIFIER = "，机制属推测，需以平行样品复测与界面表征进一步验证。"
+USED_N1: set = set()
+USED_MECH: set = set()
+
+
+def _pick(variants: tuple, used: set, fallback: str) -> str:
+    for v in variants:
+        if v not in used:
+            used.add(v)
+            return v
+    return fallback
+
+
+def qualify(body: str, n1: bool, mech: bool) -> str:
+    """给段尾接上缺的限定语（保留模型自己的结尾，去掉它原来的句号）。"""
+    if n1 and mech:
+        q = N1_MECH_QUALIFIER
+    elif n1:
+        q = _pick(N1_QUALIFIERS, USED_N1, N1_QUALIFIERS[0])
+    elif mech:
+        q = _pick(MECH_QUALIFIERS, USED_MECH, MECH_QUALIFIERS[0])
+    else:
+        return body
+    return body.rstrip("。　 	") + q
 
 
 def clean(text: str) -> str:
@@ -72,11 +115,11 @@ def main() -> int:
         # ★ n=1 程序兜底（2026-10-04）：模型在"罗列式"段落（建议清单、展望条目）上
         #   就是不肯加限定语，实测 4 段连改两轮都不过 —— 这种机械要求交给程序补，
         #   和"数字归程序段"同一个道理。补的是一句固定限定语，不含任何数值。
-        if body and bid.startswith(N1_BLOCKS) and not any(w in body for w in N1_WORDS):
-            body = body.rstrip() + "　" + N1_BACKSTOP
-        # 机制段还有一条机械要求：必须出现「可能/推测/提示」（S42E 实测栽在这条）
-        if body and bid.startswith(MECH_BLOCKS) and not any(w in body for w in MECH_WORDS):
-            body = body.rstrip() + "　" + MECH_BACKSTOP
+        _need_n1 = bool(body) and bid.startswith(N1_BLOCKS)             and not any(w in body for w in N1_WORDS)
+        _need_mech = bool(body) and bid.startswith(MECH_BLOCKS)             and not any(w in body for w in MECH_WORDS)
+        if _need_n1 or _need_mech:             # 缺哪类关键词 → 在模型自己的句尾接限定语
+            print(f"  · {bid} 模型漏写 n=1 限定语/机制措辞 → 程序在句尾接限定语（兜底）")
+            body = qualify(body, _need_n1, _need_mech)
         if not body:
             empty.append(bid)
             continue

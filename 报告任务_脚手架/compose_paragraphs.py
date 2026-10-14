@@ -494,6 +494,13 @@ def compose(pkg: Path, mode: str, only: list[str] | None,
             continue
         bd = pkg / "block_data" / f"{bid}.json"
         data = json.loads(bd.read_text(encoding="utf-8-sig")) if bd.exists() else {}
+        # ★ 2026-10-13：块数据标了 skip（如"知识库没有第 4 条机制"）→ **本节不生成**：
+        #   连文件都不写（留个空文件会被校验器判"段落为空"、render 还会插告警）。
+        if data.get("skip"):
+            if target.exists():
+                target.unlink()
+            skipped.append(bid)
+            continue
         text = fn(Ctx(data, g))
         # 原子替换：Agent/AI 写过的段落文件属 root，admin 直接 write_text 会 PermissionError；
         # 改名看的是**目录**写权限（目录是我们的），所以先写临时文件再 os.replace。

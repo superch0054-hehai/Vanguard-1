@@ -226,9 +226,9 @@ def render(ctx, labels):
     note = ("活性物质质量为暂定值 2 mg；效率口径为充电÷放电（负极半电池，"
             "方向以程序给出的数据为准）。")
     if ctx.get("data_source") == "live":
-        note = "阶段性报告：测试仍在进行（每日增量）。" + note
+        note = "阶段性报告：仍有测试在进行，数据随采集更新。" + note
     elif ctx.get("data_source") == "official":
-        note = "本报告基于已结束的正式数据集。" + note
+        note = "本报告基于已完成测试的数据。" + note
     if ctx.get("batch_warning"):
         note = "⚠️ " + ctx["batch_warning"] + "。" + note
     out = out.replace("{{DOC_NOTE}}", note)
@@ -243,6 +243,9 @@ def render(ctx, labels):
         # 那是因为当时实验变量未知；现在变量已知、机制知识库也注入了，
         # 只有在真的没写（或写了却仍是降级标记）时才显示告警。
         if bid.startswith("S42"):
+            # ★ 2026-10-13：块数据标了 skip → 整节不渲染（否则会出现"4.2.4 空壳"）
+            if (bd(bid) or {}).get("skip"):
+                return ""
             txt = load_block(bid)
             if txt and "未通过自动校验" not in txt and "该项数据未提供" not in txt:
                 return text_to_html(bid, txt)
@@ -334,7 +337,9 @@ def render(ctx, labels):
                       na_cell(gv.get("charge_sp")),
                       na_cell(gv.get("irreversible_sp")),
                       na_cell(gv.get("ce"), "{:.2f}")])
-    tables[5] = table_html(5, "首圈充放电容量与不可逆容量统计",
+    # ★ 2026-10-13：表题注明工步顺序 —— 用户核对时问过"是不是先充后放与循环号错位"，
+    #   实测本批是**先放电后充电**，写进表题就不用再猜（数据核对见 AGENTS 记录）。
+    tables[5] = table_html(5, "首圈充放电容量与不可逆容量统计（本批工步：先放电后充电）",
                            ["组", "首圈放电比容量 / (mAh·g⁻¹)", "首圈充电比容量 / (mAh·g⁻¹)",
                             "首圈不可逆容量 / (mAh·g⁻¹)", "首次库伦效率 / %"], rows5)
     rows6 = []
@@ -362,9 +367,6 @@ def render(ctx, labels):
                            [[d.get("name", "—"), d.get("direction", "—"),
                              d.get("magnitude", "—")]
                             for d in b35a.get("dimension_summary", [])])
-    tables[9] = table_html(9, "变量—性能响应差异",
-                            ["保持率类", "容量类", "极化类"],
-                            [["（圈数尚少，幅度区间无法统计）", "", ""]])
 
     # ---- 图表位（图号与《协会第二版报告》一致；**共 5 张**，图 6 已取消）----
     # ★ 图号 ↔ 用哪一对：查契约里的 figures 字段（唯一出处 = report_pack.FIGURE_PAIRS）。

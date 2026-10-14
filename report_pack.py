@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -596,7 +597,7 @@ BLOCK_REFS = {
     "S32A": ("图 3", None), "S32B": (None, "表 5"),
     "S32C": ("图 4", None), "S32D": (None, "表 6"),
     "S34A": ("图 5", None), "S34B": (None, "表 7"), "S34C": (None, None),
-    "S35A": (None, "表 8"), "S35B": (None, "表 9"), "S35C": (None, None),
+    "S35A": (None, "表 8"), "S35B": (None, None), "S35C": (None, None),
 }
 
 
@@ -921,6 +922,30 @@ def build_block_data(block_id: str, cells: dict[str, dict],
         base["phenomena_available"] = {k: v for k, v in _phenomena(cells, labels).items()}
         if not base["mechanism_kb"]:
             base["notes"].append("实验变量未提供 → 机制段无法取材，按降级标记输出")
+        # ★ 2026-10-13 用户指出 4.2.1 与 4.2.4 **整段重复**。根因：知识库 4 条机制里
+        #   "含氟"那条被变量类型过滤掉（本批 type 串里没有"含氟"），只剩 3 条，而模板
+        #   固定 4 个小节（S42A~D）→ 模型被要求写 4 段，只好把第 1 条复制一遍充数。
+        #   现在**按数据出小节**：没有对应机制的那一节整节不生成（skip），也不发给模型。
+        #   宁可少一小节，也不编造第 4 条机制、更不许重复别的条目。
+        _m = re.match(r"S42([A-D])$", block_id)
+        if _m:
+            _idx = "ABCD".index(_m.group(1))
+            base["mechanism_index"] = _idx
+            if _idx < len(base["mechanism_kb"]):
+                # ★ 2026-10-13：**本节只写这一条**。原来每节都拿到整张 mechanism_kb，
+                #   提示词让模型"用 mechanism_kb 的 title"，于是模型自己挑 —— 实测把
+                #   第 1 条写了两遍（4.2.1 == 4.2.2）、漏掉第 2 条。现在钉死映射。
+                base["mechanism"] = base["mechanism_kb"][_idx]
+                # ⚠ 这里**不要**再加含"不要"的 note：split_notes 会把它归到 instructions
+                #   （给模型的约束），而校验器拿 instructions 去正文里比对 —— note 里若写了
+                #   机制标题（正文里必然有），就会被误判成"instructions 泄漏"（实测踩到）。
+                #   "本节只写这一条"这条要求写在 提示词/S42?.txt 里就够了。
+            if _idx >= len(base["mechanism_kb"]):
+                base["skip"] = True
+                base["notes"].append(
+                    f"★ 本批变量的知识库里只有 {len(base['mechanism_kb'])} 条机制，"
+                    f"没有第 {_idx + 1} 条 → **本节整节不生成**"
+                    "（不许把别的机制重复一遍充数，也不许编新机制）")
     elif block_id == "S43A":
         base["suggestions"] = {"formulation_validation": SUGGESTIONS["formulation_validation"]}
     elif block_id == "S43B":
@@ -964,6 +989,22 @@ def peaks(dq: dict) -> dict:
     return out
 
 
+def rate_label_for(idx: int, measured_c: float | None) -> str:
+    """第 idx 个倍率档该叫什么 —— **位置对齐 + 实测复核**（表 4 与图 2 共用这条规则）。
+
+    为什么不用"档数 == 13 才用设定名"：实测末档常少一圈（实验样 73/78），档数对不上
+    就整列退回"（实测）"，表头变成 0.19C/0.48C 这种难看的数。改成按位置取设定名，
+    但**必须**实测电流与设定档位差 ≤20% 才敢用设定名 —— 万一中间缺档导致错位，
+    复核会拦下、老实退回"（实测）"。
+    """
+    if measured_c is None:
+        return f"第 {idx + 1} 档"
+    nom = RATE_PROGRAM_C[idx] if idx < len(RATE_PROGRAM_C) else None
+    if nom and abs(measured_c - nom) <= max(0.2 * nom, 0.05):
+        return f"{nom:g}C"
+    return f"{measured_c:g}C（实测）"
+
+
 def rate_step_stats(cells: dict[str, dict], labels: dict[str, str],
                     chs: list[str], nominal_mah: float | None) -> dict:
     """按倍率档统计 —— ★ 2026-10-12 用户指定口径：每档取**该档最后一圈**的放电比容量。
@@ -990,26 +1031,10 @@ def rate_step_stats(cells: dict[str, dict], labels: dict[str, str],
                            "last": g[-1]})
         per[k] = gs
     n = max((len(v) for v in per.values()), default=0)
-    def _label(i: int, gs) -> str:
-        """第 i 个档叫什么 —— **位置对齐 + 实测复核**。
-
-        为什么不用"档数 == 13 才用设定名"：实测末档常常少一圈（实验样 73/78），
-        档数对不上就整列退回"（实测）"，表头就变成 0.19C/0.48C 这种难看的数。
-        改成按位置取设定名，但**必须**实测电流与设定档位差 ≤20% 才敢用设定名 ——
-        万一中间缺档导致错位，复核会拦下、老实退回"（实测）"。
-        """
-        m = next((g["measured"] for g in gs if g), None)
-        if m is None:
-            return f"第 {i + 1} 档"
-        nom = RATE_PROGRAM_C[i] if i < len(RATE_PROGRAM_C) else None
-        if nom and abs(m - nom) <= max(0.2 * nom, 0.05):
-            return f"{nom:g}C"
-        return f"{m:g}C（实测）"
-
     steps = []
     for i in range(n):
         gs = [per.get(k, [])[i] if i < len(per.get(k, [])) else None for k in keys]
-        label = _label(i, gs)
+        label = rate_label_for(i, next((g["measured"] for g in gs if g), None))
         vals = [((g or {}).get("last") or {}).get("dis_sp") for g in gs]
         cycs = [((g or {}).get("last") or {}).get("cycle") for g in gs]
         steps.append({"label": label,
@@ -1084,14 +1109,14 @@ def dimension_summary(cells: dict[str, dict], labels: dict[str, str],
                  la, lb, "mAh·g⁻¹"),
         _dim_row("首圈不可逆容量", fa.get("irreversible_sp"), fb.get("irreversible_sp"),
                  la, lb, "mAh·g⁻¹", bigger="略大"),
-        _dim_row("首次库伦效率", fa.get("ce"), fb.get("ce"), la, lb, "pp"),
+        _dim_row("首次库伦效率", fa.get("ce"), fb.get("ce"), la, lb, "%"),
         _dim_row("容量保持率（基线第 4 圈→最新）", _retention_last(ca), _retention_last(cb),
-                 la, lb, "pp"),
+                 la, lb, "%"),
         # 两个"速率"维度：活化段拟合无意义（同 A3），先不统计
         {"name": "容量衰减速率", "direction": "—",
          "magnitude": "（1C 长循环段未开始，暂不统计）"},
         _dim_row("稳态平均库伦效率", ca.get("ce_steady_mean"), cb.get("ce_steady_mean"),
-                 la, lb, "pp"),
+                 la, lb, "%"),
         _dim_row("极化 ΔV", ca.get("dv_mean"), cb.get("dv_mean"),
                  la, lb, "mV", bigger="略大", ndigits=1),
         {"name": "平均放电电压衰减速率", "direction": "—",
@@ -1104,7 +1129,7 @@ def dimension_summary(cells: dict[str, dict], labels: dict[str, str],
         _hi = (_rs.get("retention") or {}).get("hi_label") or "极限档"
         _pn = _rs.get("pairs") or [la, lb]
         out.append(_dim_row(f"倍率相关保持率（{_hi}/0.2C）", _keep[0], _keep[1],
-                            _pn[0], _pn[1], "pp", ndigits=1))
+                            _pn[0], _pn[1], "%", ndigits=1))
     else:
         out.append({"name": "倍率相关保持率", "direction": "—", "magnitude": "（数据未到）"})
     # dQ/dV 峰特征：主峰位置有数（第 1 圈），峰宽/峰高/面积占比待更多圈次

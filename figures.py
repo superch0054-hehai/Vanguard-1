@@ -1038,6 +1038,30 @@ def pick_dqdv_cycles(requested: list[int], available: list[int],
     return drawn, [c for c in requested if c not in set(drawn)]
 
 
+def curve_peaks(pts: list[tuple[float, float]], want: int,
+                 rel: float = 0.25, max_n: int = 2) -> list[tuple[float, float]]:
+    """在一支曲线上找**显著峰**：want=+1 找正峰、-1 找负峰 → [(V, q), …]（按 V 升序）。
+
+    规则：局部极值 + 幅度 ≥ rel × 该支最大幅值（滤掉噪声小鼓包），最多取前 max_n 个。
+    为什么要它：用户 2026-10-13 要求"把各个峰的电压标在图上" —— 峰位是 dQ/dV 图的
+    核心读数，标出来读者才不用自己估。
+    """
+    cand: list[tuple[float, float]] = []
+    for i in range(1, len(pts) - 1):
+        v, q = pts[i]
+        q0, q1 = pts[i - 1][1], pts[i + 1][1]
+        if want > 0 and q > q0 and q >= q1 and q > 0:
+            cand.append((v, q))
+        elif want < 0 and q < q0 and q <= q1 and q < 0:
+            cand.append((v, q))
+    if not cand:
+        return []
+    pk = max(abs(q) for _, q in cand)
+    cand = [c for c in cand if abs(c[1]) >= rel * pk]
+    cand.sort(key=lambda c: -abs(c[1]))
+    return sorted(cand[:max_n])
+
+
 def chart_dqdv_sample(title: str, cell: dict,
                       y_label: str = "dQ/dV (mAh V⁻¹)",
                       reduction_positive: bool = True, idx: int = 0) -> CycleChart:
@@ -1065,8 +1089,20 @@ def chart_dqdv_sample(title: str, cell: dict,
             pts = brs.get(key) or []
             if not pts:
                 continue
-            fig.add_left([v for v, _ in pts], [sign * q for _, q in pts],
-                         lab, color=color)
+            _xs = [v for v, _ in pts]
+            _ys = [sign * q for _, q in pts]
+            fig.add_left(_xs, _ys, lab, color=color)
+            # ★ 2026-10-13：把该圈两支上的主峰电压标在图上（圈次越大抬得越多，免得叠字）
+            # ★ 2026-10-13 用户要求"把各峰的电压标出来"。**只在第 1 圈上标**：
+            #   实测各圈峰位几乎重合（0.10~0.14 V），每圈都标会糊成一团（第一版就是这样）。
+            #   其余各圈的峰电压由 report_build 写进**图注** —— 一个不落，且不叠字。
+            #   口径与表 8 的"dQ/dV 主峰位置（第 1 圈）"一致。
+            if i == 0:
+                _off = 0.14
+                for _v, _q in (curve_peaks(list(zip(_xs, _ys)), +1)
+                               + curve_peaks(list(zip(_xs, _ys)), -1)):
+                    fig.add_text(_v, _q + (_off * abs(_q) if _q > 0 else -_off * abs(_q)),
+                                 f"{_v:.2f} V", color=color, size=15)
     return fig
 
 

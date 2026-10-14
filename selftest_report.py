@@ -288,6 +288,98 @@ def test_compose_missing_rate_group(c: Checker) -> None:
             c.ok(False, f"★ {bid}：缺数时不许抛异常", f"{type(exc).__name__}: {exc}")
 
 
+def test_backstop_varies(c: Checker) -> None:
+    """程序兜底补的 N1 句**每段换一种说法** —— 否则多段同句，又是"结论重复"。
+
+    实测：4.1/5.2 里两段都缺 n=1 限定语 → 都补"以上判断需以平行样品复测确认。" → 重复。
+    """
+    import tempfile
+    tmp = Path(tempfile.mkdtemp())
+    (tmp / "段落").mkdir()
+    (tmp / "block_data").mkdir()
+    (tmp / "global_context.json").write_text("{}", encoding="utf-8")
+    batch = tmp / "批量稿.json"
+    batch.write_text(json.dumps({
+        "S41A": "第一段正文，两组基本相当。",
+        "S41B": "第二段正文，两组基本相当。",
+        "S42B": "第三段正文，机制相关描述。",
+        "S42C": "第四段正文，机制相关描述。",
+    }, ensure_ascii=False), encoding="utf-8")
+    r = subprocess.run([sys.executable, "split_batch.py", str(batch), "--package", str(tmp)],
+                       cwd=str(SCAFFOLD), capture_output=True, text=True, encoding="utf-8")
+    c.ok(r.returncode == 0, "split_batch 正常退出", (r.stderr or "")[-200:])
+    def _tail(bid: str) -> str:
+        parts = [x.strip() for x in re.split(r"[。　]",
+                 (tmp / "段落" / f"{bid}.txt").read_text(encoding="utf-8")) if x.strip()]
+        return parts[-1]
+
+    _t41 = [_tail("S41A"), _tail("S41B")]
+    c.ok(_t41[0] != _t41[1], "★ 两段 N1 兜底句不同（不再是同一句复制）", str(_t41))
+    import validate_paragraphs as _V
+    c.ok(all(any(w in (tmp / "段落" / f"{b}.txt").read_text(encoding="utf-8") for w in _V.N1_WORDS)
+             for b in ("S41A", "S41B")), "★ 变体仍满足 N1 关键词（校验器照过）")
+    shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_mechanism_sections(c: Checker) -> None:
+    """4.2 机制小节**按数据出**：知识库没有第 N 条时，那一节整节不生成（不许重复充数）。
+
+    用户 2026-10-13 指出 4.2.1 与 4.2.4 **整段重复** —— 根因是"知识库 4 条机制里含氟
+    那条被变量类型过滤掉只剩 3 条，而模板固定 4 个小节"，模型只好把第 1 条复制一遍。
+    """
+    # 假数据的样品名是 STD / 1%Q④ → 变量类型含"含氟" → 4 条机制全命中，本来就不该跳
+    d0 = json.loads((OUT / "block_data" / "S42D.json").read_text(encoding="utf-8-sig"))
+    c.ok(not d0.get("skip"), "含氟体系下 4 条机制全命中 → S42D 不跳（STD vs 1%Q④）",
+         str(d0.get("skip")))
+    # 换成本批变量（PBSF，type 串里没有"含氟"）另建一次 → 只命中 3 条 → 第 4 节整节不生成
+    out2 = TMP / "机制三小节"
+    shutil.rmtree(out2, ignore_errors=True)
+    r2 = subprocess.run(
+        [sys.executable, "report_build.py",
+         "--ch-a", "10-1", "--label-a", "STD", "--ch-b", "10-2", "--label-b", "1%Q④",
+         "--mass-mg", "2", "--data-dir", str(DATA), "--variable",
+         "电解液添加剂（PBSF，1 wt%）", "--compose", "refresh",
+         "--out", str(out2), "--scaffold-dir", str(SCAFFOLD)],
+        cwd=str(HERE), capture_output=True, text=True, encoding="utf-8")
+    c.ok(r2.returncode == 0, "PBSF 变量下建包正常退出", (r2.stderr or "")[-300:])
+    if r2.returncode == 0:
+        d = json.loads((out2 / "block_data" / "S42D.json").read_text(encoding="utf-8-sig"))
+        c.ok(d.get("skip") is True and len(d.get("mechanism_kb") or []) == 3,
+             "★ PBSF（不含氟字样的变量类型）只命中 3 条机制 → S42D 标 skip", f"{d.get('skip')}")
+        c.ok(not (out2 / "段落" / "S42D.txt").exists(),
+             "★ S42D 连段落文件都不写（空文件会被校验器判『段落为空』）")
+        for b in ("S42A", "S42B", "S42C"):
+            c.ok((out2 / "段落" / f"{b}.txt").exists(), f"{b} 正常生成（3 条机制都在）")
+        subprocess.run([sys.executable, "render.py"], cwd=str(out2),
+                       capture_output=True, text=True, encoding="utf-8")
+        _h = (out2 / "SOH分析报告_10-1_vs_10-2.html")
+        if _h.exists():
+            _t = _h.read_text(encoding="utf-8")
+            c.ok("4.2.4" not in _t and "4.2.3" in _t,
+                 "★ 报告里只有 4.2.1~4.2.3（整节不渲染，不留空壳）")
+    # 收束句去重（三句同义收束收敛成两句，且必须保住 N1 尾句）
+    sys.path.insert(0, str(SCAFFOLD))
+    import write_ai_sections as W
+    _t = ("上述机理均属推断。需在后续工作中验证。"
+          "以上判断需以平行样品复测确认。上述机制属推测，需以 XPS、EIS 等表征验证。")
+    # ★ 判据放宽后的回归：模型**自己写的**同款收尾（不含"波动范围"，只有"复测/需验证"）也要能换
+    _b2 = {"S43A": "建议一：优化工艺。该推测需以平行样品复测确认，并需验证相关机理。",
+           "S52A": "方向一：体系迭代。该推测需以平行样品复测确认，并需验证相关机理。"}
+    _o2 = W.vary_repeated_tails(_b2)
+    _t2 = [_o2[k].rstrip("。").split("。")[-1] for k in _b2]
+    c.ok(_t2[0] != _t2[1], "★ 模型自己写的同款收尾也能换（判据放宽回归）", str(_t2))
+    # 跨段去重：多段用同一句 N1 收束 → 换成等义的不同说法（不删句、仍满足 N1）
+    _blk = {f"S41{c}": f"第{c}段正文。该差异的量级小于或处于单颗电芯的个体波动范围，需以平行样品复测确认。"
+            for c in "ABCD"}
+    _vo = W.vary_repeated_tails(_blk)
+    _tails = [_vo[k].rstrip("。").split("。")[-1] for k in _blk]
+    c.ok(len(set(_tails)) == 4,
+         "★ 跨段收尾去重：四段 N1 收束换成四种说法（不再像复制粘贴）", str(_tails))
+    _o = W.trim_repeated_closings(_t)
+    c.ok(_o.count("验证") == 1 and "复测" in _o and "上述机理均属推断" in _o,
+         "★ 收束句去重：三句同义收束 → 两句（且保住 N1 尾句）", _o)
+
+
 def test_compose(c: Checker) -> None:
     """填空式合成器：**程序填的全篇必须能过自己的校验器**（否则等于把错误写进报告）。
 
@@ -344,12 +436,13 @@ def test_two_report_sets(c: Checker) -> None:
     if r.returncode != 0:
         return
     g = json.loads((out2 / "global_context.json").read_text(encoding="utf-8-sig"))
-    c.ok(g.get("data_source") == "official", "上下文标注来源=official", str(g.get("data_source")))
-    c.ok("正式数据集" in (g.get("data_source_label") or ""),
-         "★ 来源标注写的是「正式数据集」（不是每日增量）", str(g.get("data_source_label")))
-    c.ok(bool(g.get("batch_warning")),
-         "★ 两份正式数据集采集日期不同 → 明确标注「不是同一次测试、不作横向对比」",
-         str(g.get("batch_warning")))
+    c.ok(g.get("data_source") == "official", "上下文标注状态=official", str(g.get("data_source")))
+    # ★ 2026-10-12：措辞改成"统一采集库 + 该测试状态"（水桶模型下不再有"两套来源"）
+    _lab = g.get("data_source_label") or ""
+    c.ok("统一采集库" in _lab and "测试已结束" in _lab and "正式数据集" in _lab,
+         "★ 状态标注 = 统一采集库 · 测试已结束（正式数据集）", _lab)
+    c.ok(bool(g.get("batch_warning")) and "不是同一次测试" in str(g.get("batch_warning")),
+         "★ 两颗截止日期不同 → 明确标注「不是同一次测试」", str(g.get("batch_warning")))
     rr = sp.run([sys.executable, "render.py"], cwd=str(out2),
                 capture_output=True, text=True, encoding="utf-8")
     c.ok(rr.returncode == 0, "正式集报告能渲染", (rr.stderr or "")[-200:])
@@ -361,11 +454,12 @@ def test_two_report_sets(c: Checker) -> None:
              "★ 报告横幅里写明了来源与「非同批」")
         c.ok(not (out2 / "SOH分析报告_10-1_vs_10-2.html").exists(),
              "正式集构建不会同时产出进行中那份（两套各自独立）")
-    # 进行中那份的横幅必须写明"每日增量"
+    # 进行中那份的横幅必须写明"测试进行中 + 统一采集库"
     live_html = (OUT / "SOH分析报告_10-1_vs_10-2.html")
     if live_html.exists():
-        c.ok("每日增量" in live_html.read_text(encoding="utf-8"),
-             "★ 进行中那份的横幅写明来源=每日增量")
+        _lh = live_html.read_text(encoding="utf-8")
+        c.ok("统一采集库" in _lh and "测试进行中" in _lh,
+             "★ 进行中那份的横幅写明「统一采集库 · 测试进行中」")
 
 
 
@@ -527,8 +621,8 @@ def main() -> int:
     c.ok(slots == ["1", "2", "3", "4", "5", "6"],
          "★ 模板有 FIGURE:1~6 六个图位（图 5/6 = 每样品一张 dQ/dV）", str(slots))
     tslots = sorted(set(re.findall(r"<!--TABLE:(\d+)-->", tmpl)), key=int)
-    c.ok(tslots == [str(i) for i in range(1, 10)],
-         "★ 模板表槽位 = 1~9（原表 3 已删、顺延补号无缺口，B4）", str(tslots))
+    c.ok(tslots == [str(i) for i in range(1, 9)],
+         "★ 模板表槽位 = 1~8（原表 3 已删、表 9 按用户要求整表删除）", str(tslots))
     # ★ 样式块必须真的把 CSS 包在里面：2026-10-03 起模板里多出一对**空的**
     #   `<style></style>`，CSS 被挡到正文里 —— 报告打开就是满屏样式文字。
     #   因为谁也没直接打开 HTML 看，一直潜伏到 10-09 才被发现。
@@ -644,6 +738,8 @@ def main() -> int:
     c.ok(kept == sorted(BLOCKS), f"★ 重建后 {len(BLOCKS)} 段正文全部保住（不再被 rmtree 冲掉）",
          f"只剩 {len(kept)} 段")
 
+    test_backstop_varies(c)
+    test_mechanism_sections(c)
     test_compose(c)
     test_compose_missing_rate_group(c)
     test_two_report_sets(c)
