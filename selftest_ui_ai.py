@@ -7,17 +7,17 @@ import time
 
 import console
 import ui_ai
-from selftest_console import Checker, DATA, SHARE, free_port, get
+from selftest_console import (Checker, DATA, SHARE, free_port, get,
+                              make_fake_data, make_fake_share)
 
 BAR = "=" * 66
-ui_ai.bind(console)
 
 
 def start_server(port: int):
     return subprocess.Popen(
         [sys.executable, "console.py", "--data-dir", str(DATA),
          "--share-dir", str(SHARE), "--port", str(port)],
-        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
 def wait_up(base: str) -> bool:
@@ -91,11 +91,16 @@ def test_routes() -> int:
         code, home = get(base + "/ai")
         c.ok(code == 200, "/ai 返回 200", str(code))
         c.ok(ui_ai.BRAND in home, "/ai 页头有平台名")
-        c.ok("</html>" in home, "/ai 是完整页面")
+        c.ok("快捷操作" in home and 'data-action=' in home,
+             "/ai 真的渲染了 ui_ai 的首页（不是 404 兜底页）")
         code2, home2 = get(base + "/")
         c.ok(code2 == 200 and "27-188-10-1" in home2, "旧的 / 没被弄坏（数据集仍列出来）")
     finally:
-        proc.terminate(); proc.wait(timeout=5)
+        proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
     return c.report()
 
 
@@ -130,5 +135,10 @@ def test_home() -> int:
 
 
 if __name__ == "__main__":
+    # ★ 夹具由本文件自己造：selftest_console.py 的 make_fake_data / make_fake_share 会写
+    #   _console_test_data 与 _console_test_share。不自己造的话，在干净检出上单独跑本文件
+    #   会因为"一个数据集都没有"而假红（盒子上的 glob 顺序恰好排在 selftest_console 后面才没露馅）。
+    make_fake_data()
+    make_fake_share()
     rc = test_shell() | test_modules() | test_routes() | test_home()
     raise SystemExit(rc)
