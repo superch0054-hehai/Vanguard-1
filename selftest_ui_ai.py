@@ -1429,15 +1429,17 @@ def test_data_and_reports() -> int:
     # （前面的取消用例会往共享目录里写假入口脚本，别让顺序把这条测成偶发）。
     make_fake_share()
     # ★ 再造一份**正式数据集**产物（两通道 + 后缀）—— 这正是 _report_link 要支持的两段情形，
-    #   也是旧版会 404 的那条（只在 4 段时才拼参数）。用 os.utime 让它**确定性地**最新，
-    #   否则"找不到精确名就退最新一份"这条兜底会随文件系统时间抖动（偶发红）。
+    #   也是旧版会 404 的那条（只在 4 段时才拼参数）。
+    #   ★ 并故意把**进行中那份**（四通道）改得比正式数据集那份**更新**：这样"只按 mtime
+    #     退最新一份"的实现会打开错的那份 —— 必须靠精确名匹配才拿得到正式数据集那份。
     formal_dir = SHARE / "报告任务-正式数据集"
     formal_dir.mkdir(parents=True, exist_ok=True)
     formal = formal_dir / "SOH分析报告_10-1_vs_10-2-正式数据集.html"
     formal.write_text("<!doctype html><html><body><h1>正式数据集报告标记</h1></body></html>",
                       encoding="utf-8")
-    _newer = time.time() + 10
-    os.utime(formal, (_newer, _newer))
+    _newer = time.time() + 20
+    os.utime(SHARE / "报告任务" / "SOH分析报告_10-1_vs_10-2_vs_10-3_vs_10-4.html",
+             (_newer, _newer))
     port = free_port(); base = f"http://127.0.0.1:{port}"
     proc = start_server(port)
     try:

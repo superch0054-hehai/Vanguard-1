@@ -1135,10 +1135,12 @@ def report_dirs(share_dir: Path) -> list[Path]:
 
 
 def find_report(share_dir: Path | None, a: str, b: str, c: str = "", d: str = "") -> Path | None:
-    """按四通道拼名字找产物；找不到就退**最新一份**（两处调用必须共用它）。
+    """按通道拼名字找产物；找不到才退**最新一份**（两处调用必须共用它）。
 
     ★ 只搜一个目录是不够的：正式数据集那份落在 `报告任务-正式数据集/`，
       进行中那份落在 `报告任务/` —— 只搜前者会 404、只搜后者会打开错的报告。
+    ★ 正式数据集那份的文件名带 `-正式数据集` 后缀，光拼裸名找不到 —— 必须**也认带后缀的**，
+      否则会掉进"退最新一份"，而最新那份很可能是**另一份**报告（等于又打开错的）。
     ★ a / b 必需（调用方给的名字至少要两颗通道），否则返回 None。
     """
     if not share_dir or not a or not b:
@@ -1146,9 +1148,10 @@ def find_report(share_dir: Path | None, a: str, b: str, c: str = "", d: str = ""
     nm = "_vs_".join([x for x in (a, b, c, d) if x])
     dirs = report_dirs(share_dir)
     for dr in dirs:
-        f = dr / f"SOH分析报告_{nm}.html"
-        if f.exists():
-            return f
+        for cand in (dr / f"SOH分析报告_{nm}.html",
+                     dr / f"SOH分析报告_{nm}-正式数据集.html"):
+            if cand.exists():
+                return cand
     cands = sorted((p for dr in dirs for p in dr.glob("SOH分析报告*.html")),
                    key=lambda x: x.stat().st_mtime, reverse=True)
     return cands[0] if cands else None
