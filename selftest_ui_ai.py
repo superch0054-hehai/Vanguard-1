@@ -8,6 +8,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
+from pathlib import Path
 
 import console
 import ui_ai
@@ -72,6 +73,11 @@ def wait_up(base: str) -> bool:
 #   · 一次都不会 ssh、不会调模型、不会覆盖报告产物。
 # ⚠ 标记串必须与 console.REPORT_STAGES 对得上（否则阶段推进测不出来）。
 # ---------------------------------------------------------------------------
+# ★ 哨兵：假脚本**被执行过**才会 touch 出这个文件。放在夹具目录里（不放仓库根），
+#   用来直接回答"这次非法请求到底有没有把进程起起来" —— 光看状态是看不出来的
+#   （假脚本毫秒级跑完，真起了也会很快变成 done，那种断言等于没测）。
+SENTINEL = (SHARE / "换通道出报告.sh.ran").resolve()
+
 _FAKE_ENTRY = [
     "#!/bin/sh",
     "echo '✓ 运行环境自检通过（脚本 · 行尾符 · 依赖）'",
@@ -88,13 +94,34 @@ _FAKE_ENTRY = [
     "echo '  ✓ 报告渲染完成：SOH分析报告_10-1_vs_10-2_vs_10-3_vs_10-4.html'",
     "echo '── ③ 验收闸门 ──'",
     "echo '  ✓ 占位 0 · 硬性不合格 0'",
+    f"touch '{SENTINEL}'",          # ★ 被执行过才存在的哨兵；没执行就一定没有
     "exit 0",
 ]
 
 
 def add_fake_entry() -> None:
     """把假入口脚本放进假共享目录（被 report_start 找到并执行）。"""
+    SENTINEL.unlink(missing_ok=True)      # 每次都从"没跑过"干净开始
     (SHARE / "换通道出报告.sh").write_text("\n".join(_FAKE_ENTRY) + "\n", encoding="utf-8")
+
+
+def _clear_report_state() -> None:
+    """清掉仓库根的 logs/ —— report_paths = data_dir.parent/"logs"。
+
+    ★ 不清的话，上一次跑剩的 state（done）会让"没起进程"这类断言**先天为真**；
+      而假脚本毫秒级跑完，真起了也会立刻变 done —— 一样测不出来。
+    ★ 带重试：刚判完 done 时子进程可能还攥着日志（Windows 会 PermissionError）。
+      重试用尽也只是留着文件继续跑 —— 让断言红，不要让整套测试崩。
+    """
+    for p in (Path("logs/报告生成.log"), Path("logs/报告生成.json")):
+        for _ in range(20):
+            if not p.exists():
+                break
+            try:
+                p.unlink()
+                break
+            except OSError:
+                time.sleep(0.1)
 
 
 def post(url: str) -> tuple[int, str]:
@@ -105,6 +132,14 @@ def post(url: str) -> tuple[int, str]:
             return r.status, r.read().decode("utf-8", "replace")
     except urllib.error.HTTPError as e:
         return e.code, e.read().decode("utf-8", "replace")
+
+
+def _json_of(s: str):
+    """解析失败返回 None —— 让断言红，而不是把整套测试打崩（接口退回 HTML 时）。"""
+    try:
+        return json.loads(s)
+    except ValueError:
+        return None
 
 
 def test_shell() -> int:
@@ -324,21 +359,38 @@ def test_run_start() -> int:
         c.ok(code == 200 and "电芯 SOH 分析进度" in body, "/ai/run 页面 200 且有标题", str(code))
         c.ok("本次对比：10-1 vs 10-2 vs 10-3 vs 10-4" in body,
              "本次对比的四个通道都写出来了（顺序也对）")
-        # ① 服务端不许信任前端：空通道必须拒绝，且**不许起进程**
+        # ① 服务端不许信任前端：三种非法输入都必须拒绝，且**一个进程都不许起**。
+        #    ★ 先把上一次的 logs/ 清掉，再把"起没起进程"交给哨兵文件回答 ——
+        #      只看 status.state 是测不出来的（陈旧 state 或"已经跑完"都会让它恒真）。
+        _clear_report_state()
         _c1, js1 = post(base + "/ai/run?a=&b=&c=&d=")
-        c.ok(json.loads(js1).get("ok") is False, "★ 空通道被服务端拒绝", js1)
-        st0 = json.loads(get(base + "/report/status")[1])
-        c.ok(st0["state"] != "running", "★ 被拒绝时一个进程都没起", str(st0.get("state")))
-        # ② 重复通道也要拒
-        _c2, js2 = post(base + "/ai/run?a=10-1&b=10-1&c=10-3&d=10-4")
-        c.ok(json.loads(js2).get("ok") is False, "★ 重复通道被拒绝", js2)
-        # ③ 合法四通道 → 真起（假脚本秒完）
+        c.ok(_json_of(js1) is not None and _json_of(js1).get("ok") is False,
+             "★ 空通道被服务端拒绝", js1)
+        _c1b, js1b = post(base + "/ai/run?a=10-1&b=10-1&c=10-3&d=10-4")
+        c.ok(_json_of(js1b) is not None and _json_of(js1b).get("ok") is False,
+             "★ 重复通道被拒绝", js1b)
+        _c1c, js1c = post(base + "/ai/run?a=10-1&b=10-2&c=10-3")
+        c.ok(_json_of(js1c) is not None and _json_of(js1c).get("ok") is False,
+             "★ c/d 只给一个也被拒绝", js1c)
+        st0 = _json_of(get(base + "/report/status")[1])
+        c.ok(st0 is not None and st0.get("state") == "idle",
+             "★ 三次非法请求后状态仍是 idle（没有任务被起）",
+             str(st0.get("state") if st0 else st0))
+        # ★ 哨兵给一小段有界等待：脚本是异步起的，若真被起了它会在此窗口内 touch 出来。
+        #   （不等就查，等于"永远看不到哨兵"——那条断言又会变成恒真。）
+        for _ in range(10):
+            if SENTINEL.exists():
+                break
+            time.sleep(0.2)
+        c.ok(not SENTINEL.exists(), "★ 非法请求时假脚本一次都没被执行（哨兵不存在）")
+        # ② 合法四通道 → 真起（假脚本秒完）
+        _clear_report_state(); add_fake_entry()
         _c3, js3 = post(base + "/ai/run?a=10-1&b=10-2&c=10-3&d=10-4")
-        d3 = json.loads(js3)
-        c.ok(d3.get("ok") is True, "★ 合法四通道 → 起任务成功", js3)
+        d3 = _json_of(js3)
+        c.ok(d3 is not None and d3.get("ok") is True, "★ 合法四通道 → 起任务成功", js3)
         st = {}
         for _ in range(60):
-            st = json.loads(get(base + "/report/status?since=0")[1])
+            st = _json_of(get(base + "/report/status?since=0")[1]) or {}
             if st.get("state") != "running":
                 break
             time.sleep(0.2)
@@ -346,6 +398,22 @@ def test_run_start() -> int:
         c.ok(st.get("stage") == len(console.REPORT_STAGES) - 1,
              f"★ 阶段推进到最后一格（stage={st.get('stage')}）", str(st.get("stage")))
         c.ok(st.get("report") is True, "★ 产物出现（报告链接会亮）")
+        c.ok(SENTINEL.exists(), "★ 合法请求真的把假脚本执行了（哨兵在）")
+        # ③ 老式两通道调用（只给 a/b）仍必须合法 —— 新校验别把老流程误伤
+        _clear_report_state(); add_fake_entry()
+        _c4, js4 = post(base + "/ai/run?a=10-1&b=10-2")
+        d4 = _json_of(js4)
+        c.ok(d4 is not None and d4.get("ok") is True,
+             "★ 只给 a/b 的老式两通道调用仍然合法", js4)
+        st4 = {}
+        for _ in range(60):
+            st4 = _json_of(get(base + "/report/status?since=0")[1]) or {}
+            if st4.get("state") != "running":
+                break
+            time.sleep(0.2)
+        c.ok(st4.get("state") == "done" and SENTINEL.exists(),
+             f"★ 老流程真的跑起来了（state={st4.get('state')} · 哨兵在）",
+             str(st4.get("state")))
     finally:
         proc.terminate()
         try:
