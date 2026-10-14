@@ -558,6 +558,45 @@ def test_aimods_escaping() -> int:
     return c.report()
 
 
+def test_metrics() -> int:
+    c = Checker()
+    chs = ["10-1", "10-2", "10-3", "10-4"]
+    print(BAR); print("⑮ 四颗电芯关键指标（现算 · 不折算比容量）"); print(BAR)
+    rows = ui_ai.metrics_rows(DATA, chs)
+    names = [r[0] for r in rows]
+    c.ok(rows and names[0] == "循环数", "第一行是循环数", str(names[:2]))
+    c.ok("首圈放电容量 / mAh" in names and "末圈放电容量 / mAh" in names,
+         "两个容量行都带 mAh（绝对量）", str(names))
+    c.ok(not any("比容量" in n for n in names),
+         "★ 不出现「比容量」（它要活性物质质量，页面不擅自折算）", str(names))
+    c.ok(any("DCIR" in n for n in names), "有内阻 DCIR 行")
+    c.ok(len(rows) == 6, f"恰好 6 行", str(len(rows)))
+    c.ok(all(len(r) == 1 + len(chs) for r in rows), "每行 = 指标名 + 四颗")
+    c.ok(rows[0][1] != "—", "10-1 有真实数据（夹具里有它的 steps.csv）")
+    c.ok(rows[0][2] == "—" or rows[0][2].isdigit(), "缺数据的那颗不崩、给 — 或真值")
+    html = ui_ai.metrics_html(DATA, chs)
+    c.ok(html.count("data-cell=") == 6 * len(chs), "★ 每个单元格都带 data-cell（逐格填的定位）",
+         str(html.count("data-cell=")))
+    c.ok(">循环数<" in html and "mAh" in html and "mΩ" in html and "%" in html,
+         "行名与三个单位都在")
+    return c.report()
+
+
+def test_metrics_in_page() -> int:
+    c = Checker()
+    print(BAR); print("⑯ 指标表接进进度页（跑到那步才出现）"); print(BAR)
+    page = ui_ai.render_ai_run(DATA, SHARE, {"a": "10-1", "b": "10-2", "c": "10-3", "d": "10-4"}
+                               ).decode("utf-8")
+    out2 = page.split("id='out2'")[-1].split("</section>")[0]
+    c.ok("data-cell=" in out2, "★ 指标表装在「数据解析 · 计算指标」那一段（out2）里")
+    c.ok("hidden" in out2, "★ 一开始是藏着的（跑到那一步才显示）")
+    c.ok("id='aimet'" in page, "表有自己的 id 便于 JS 显示")
+    c.ok("aimet" in page.split("<script>")[-1], "★ JS 里真的会显示它（不是死代码）")
+    c.ok("st.stage >= 1" in page or "stage >= 1" in page,
+         "★ 显示条件是「跑到第 2 个模块之后」")
+    return c.report()
+
+
 # ---------------------------------------------------------------------------
 # ⑬ 进度页 JS 的**运行时**行为：Node + 桩 DOM 真跑 run_js()。
 #
@@ -584,6 +623,7 @@ function makeEl(id, tag) {
     classList: { add: (c) => { el.className = (el.className + ' ' + c).trim(); } },
     setAttribute: (k, v) => { el._attrs[k] = String(v); },
     getAttribute: (k) => (k in el._attrs ? el._attrs[k] : null),
+    removeAttribute: (k) => { delete el._attrs[k]; },
     appendChild: (c) => { el.children.push(c); return c; },
     insertAdjacentHTML: (pos, html) => {
       const m = /<div class='([^']*)'>/.exec(html);
@@ -615,6 +655,13 @@ function boot() {
   ['ainow', 'aibar', 'aibarfill', 'aipct', 'aicancel', 'aijump', 'ailink', 'aierr']
     .forEach((id) => { els[id] = makeEl(id); });
   els.aibar.setAttribute('aria-valuenow', '0');
+  /* 指标表：初始带 hidden（服务端渲染时就藏着），里面塞一个带 data-cell 的格子，
+     用来验证"显示它"时**不会把格子清掉**。 */
+  els.aimet = makeEl('aimet');
+  els.aimet.setAttribute('hidden', 'hidden');
+  const mcell = makeEl('cell', 'td');
+  mcell.setAttribute('data-cell', '循环数|10-1');
+  els.aimet.appendChild(mcell);
   const intervals = new Map(); let seq = 1, scrollListener = null, pendingScroll = false;
   const rafQ = [];
   const doc = { getElementById: (id) => els[id] || null, body: { scrollHeight: 600 },
@@ -741,6 +788,16 @@ const out = {};
              lines: ['✓ 报告工程已同步', '── ① 重建任务包'], n: 2 });
   out.reduced = { tl1: h.els.tl1._text(), tl2: h.els.tl2._text(), intervals: h.intervalCount() };
 }
+{ /* ⑪ 指标表：跑到第 2 个模块（stage>=1）才去掉 hidden；格子不许被清掉 */
+  const h = boot();
+  paint(h, { state: 'running', stage: 0, stages: STAGES, lines: [], n: 0 });
+  out.metrics_stage0_hidden = (h.els.aimet.getAttribute('hidden') !== null);
+  out.metrics_stage0_cells = h.els.aimet.children.length;
+  paint(h, { state: 'running', stage: 1, stages: STAGES, lines: [], n: 0 });
+  out.metrics_stage1_hidden = (h.els.aimet.getAttribute('hidden') !== null);
+  out.metrics_stage1_cells = h.els.aimet.children.length;
+  out.metrics_stage1_on = h.els.aimet.className.indexOf('on') >= 0;
+}
 console.log('RESULT ' + JSON.stringify(out));
 """
 
@@ -848,6 +905,17 @@ def test_run_js_behaviour() -> int:
          "★ reduced-motion：不起定时器（不做动画）", str(ro["reduced"]))
     c.ok(ro["reduced"]["tl1"] == "✓ 报告工程已同步" and ro["reduced"]["tl2"] == "── ① 重建任务包",
          "★ reduced-motion：一次铺满，照样各回各段、内容完整", json.dumps(ro["reduced"], ensure_ascii=False))
+    # ⑪ 四颗电芯关键指标表：跑到第 2 个模块（stage>=1）才显示；数字是服务端算好的，JS 一个字不动
+    c.ok(o["metrics_stage0_hidden"] is True and o["metrics_stage0_cells"] == 1,
+         "★ 还没跑到那一步（stage=0）→ 指标表仍然藏着",
+         str((o["metrics_stage0_hidden"], o["metrics_stage0_cells"])))
+    c.ok(o["metrics_stage1_hidden"] is False and o["metrics_stage1_cells"] == 1,
+         "★ 跑到第 2 个模块（stage=1）→ 去掉 hidden，且格子还在（没被清掉）",
+         str((o["metrics_stage1_hidden"], o["metrics_stage1_cells"])))
+    c.ok(o["metrics_stage1_on"] is True, "★ 非 reduced：加「逐格出现」的开关（.on）")
+    c.ok(ro["metrics_stage1_hidden"] is False and ro["metrics_stage1_on"] is False,
+         "★ reduced-motion：直接显示、不做逐格错开",
+         str((ro["metrics_stage1_hidden"], ro["metrics_stage1_on"])))
     return c.report()
 
 
@@ -861,5 +929,6 @@ if __name__ == "__main__":
           | test_chat_contract() | test_chat_routing() | test_chat_wired()
           | test_pick_panel() | test_pick_panel_empty() | test_run_start()
           | test_run_page() | test_run_page_aimods()
-          | test_run_js_behaviour() | test_aimods_escaping())
+          | test_run_js_behaviour() | test_aimods_escaping()
+          | test_metrics() | test_metrics_in_page())
     raise SystemExit(rc)

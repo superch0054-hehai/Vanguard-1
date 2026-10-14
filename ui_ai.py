@@ -376,6 +376,28 @@ RUN_CSS = """
         white-space:pre-wrap;word-break:break-word}
 /* 产出容器：这一模块真正产出的东西（报告链接等留给后续任务往里放） */
 .aiout:not(:empty){margin:6px 0 4px}
+/* 四颗电芯关键指标表（进度页「数据解析 · 计算指标」那一段里长出来）。
+   ★ 全浅色卡片：与整页一样白底 + 淡线，**绝不是黑底**（用户明确要求）。
+   ★ 数字是服务端算好的真值，这里只管显示；逐格出现的错开量由 nth-child 决定。 */
+.aimet{margin:8px 0 2px;background:var(--panel);border:1px solid var(--line);
+       border-radius:12px;padding:10px 12px}
+.aimet h5{margin:2px 0 8px;font-size:12.5px;font-weight:600;color:var(--ink)}
+.aimett{width:100%;border-collapse:collapse;font-size:12.5px;
+        border:1px solid var(--line);border-radius:9px;overflow:hidden}
+.aimett th,.aimett td{padding:6px 9px;text-align:left;white-space:nowrap;
+                      border-bottom:1px solid var(--line)}
+.aimett tr:last-child th,.aimett tr:last-child td{border-bottom:0}
+.aimett th{background:var(--tint);color:var(--mut);font-weight:600}
+.aimett td{color:var(--fg);font-variant-numeric:tabular-nums}
+.aimetnote{margin:8px 0 2px;font-size:11.5px;line-height:1.6;color:var(--mut)}
+/* 逐格出现：JS 给 #aimet 加 .on，每列按序号轻微错开；数字本身一个字不动。 */
+.aimet.on .aimett td{animation:aimetIn .26s ease both}
+.aimet.on .aimett td:nth-child(2){animation-delay:.05s}
+.aimet.on .aimett td:nth-child(3){animation-delay:.10s}
+.aimet.on .aimett td:nth-child(4){animation-delay:.15s}
+.aimet.on .aimett td:nth-child(5){animation-delay:.20s}
+@keyframes aimetIn{from{opacity:0;transform:translateY(3px)}to{opacity:1;transform:none}}
+@media (prefers-reduced-motion:reduce){.aimet.on .aimett td{animation:none}}
 /* 完成后浮出的两个入口 */
 .ailink{display:flex;gap:10px;flex-wrap:wrap;margin-top:16px}
 .ailink:empty{display:none}
@@ -401,6 +423,8 @@ RUN_CSS = """
   .ailink .btn.ghost{color:var(--accent);background:transparent}
   .aijump{box-shadow:0 6px 18px rgba(0,0,0,.55)}
   .aierr{background:rgba(248,81,73,.10)}
+  .aimet{box-shadow:0 1px 2px rgba(0,0,0,.4)}
+  .aimett th{color:#9aa7b6}
 }
 """
 
@@ -772,6 +796,16 @@ function aiPct(st){
   if (cur < 0) return AIRUN_SINCE ? 2 : 0;
   return Math.max(2, Math.min(99, Math.round((cur + 0.5) / n * 100)));
 }
+function aiShowMetrics(){               /* 四颗电芯关键指标表：跑到第 2 个模块才长出来。
+   ★ 数字是服务端（console.resolve_soh 现算）算好的真值，这里一个字都不许动 ——
+     只负责"把藏着的表显示出来"，并给每格一个轻微错开的出现效果。 */
+  var box = document.getElementById('aimet');
+  if (!box || box.getAttribute('hidden') === null) return;   /* 没表 / 已显示过 → 不打扰 */
+  box.removeAttribute('hidden');
+  /* 逐格出现的开关交给 CSS（nth-child 决定每列错开量）。reduced-motion 时不加开关，
+     直接静态显示 —— 尊重用户的"减少动效"设置。 */
+  if (!AIRUN_REDUCED && box.classList) box.classList.add('on');
+}
 function aiLinks(st){                  /* 复用既有的 /report/file?a=&b=&c=&d=（下载加 dl=1） */
   var q = new URLSearchParams(location.search);
   var u = '/report/file?a=' + encodeURIComponent(q.get('a') || '')
@@ -820,6 +854,8 @@ function aiPaint(st){
   if (f) f.style.width = pct + '%';
   if (t) t.textContent = pct + '%';
   if (bar) bar.setAttribute('aria-valuenow', pct);   /* 读屏软件要跟着动，不能恒为 0 */
+  /* 指标表跑到第 2 个模块（stage>=1）才长出来。 */
+  if (st.stage >= 1) aiShowMetrics();
   /* ★ 先定"收尾"，再放这一批行 —— 收尾那批直接铺满，不再逐字追。 */
   if (st.state !== 'running') AIRUN_DONE = true;
   if (st.lines && st.lines.length) aiPush(st.lines);
@@ -848,18 +884,87 @@ aiPoll(0);
 """
 
 
+# ---------------------------------------------------------------------------
+# 四颗电芯关键指标表（进度页「数据解析 · 计算指标」那一段的产出）
+#   ★ 诚实红线：**只放不需要「活性物质质量」的量**。比容量（mAh·g⁻¹）要质量，
+#     而质量在本项目是"人给的 / 报告里暂定 2 mg" —— 页面**不擅自折算**。
+# ---------------------------------------------------------------------------
+# (行名, resolve_soh 的键, 小数位)；小数位 0 = 取整。
+_METRIC_ROWS = (("循环数", "cycle_count", 0),
+                ("首圈放电容量 / mAh", "first_discharge_cap_mah", 1),
+                ("末圈放电容量 / mAh", "last_discharge_cap_mah", 1),
+                ("容量保持率 / %", "capacity_retention_pct", 2),
+                ("首次库伦效率 / %", "coulomb_efficiency_first_pct", 2))
+
+
+def _soh_by_channel(root: Path, chs: list[str]) -> dict:
+    """{短通道名: resolve_soh(...)}。取不到数据集就记 {}（缺值一律显示 —）。"""
+    c = _c()
+    out: dict = {}
+    for short in chs:
+        rec = next((r for r in c.load_manifest(root)
+                    if c.short_channel(str(r.get("channel") or "")) == short), None)
+        out[short] = c.resolve_soh(root, rec) if rec else {}
+    return out
+
+
+def metrics_rows(root: Path, chs: list[str]) -> list[list[str]]:
+    """四颗电芯的关键指标 —— **只用不需要「活性物质质量」的量**。
+
+    ★ 比容量（mAh·g⁻¹）要质量，而质量在本项目是"人给的 / 报告里暂定 2 mg"，
+      页面**不擅自折算**（AGENTS.md 五、数据口径）。
+    ★ 数据来源 = console.resolve_soh()：它优先用 steps.csv **现算**（probe.soh_preview），
+      所以这里的数和报告 / 数据集页永远一致 —— 口径只有一处，别在这儿重算。
+    ★ 缺值一律 "—"（不许拿默认值凑、不许显示 None）。
+    """
+    soh = _soh_by_channel(root, chs)
+
+    def num(short: str, key: str, nd: int) -> str:
+        v = soh[short].get(key)
+        if v is None:
+            return "—"
+        return f"{float(v):.0f}" if nd == 0 else f"{float(v):.{nd}f}"
+
+    out = [[name, *[num(s, key, nd) for s in chs]] for name, key, nd in _METRIC_ROWS]
+    out.append(["内阻 DCIR 首→末 / mΩ",
+                *["—" if soh[s].get("dcir_first_mohm") is None
+                  else f"{float(soh[s]['dcir_first_mohm']):g} → "
+                       + ("—" if soh[s].get("dcir_last_mohm") is None
+                          else f"{float(soh[s]['dcir_last_mohm']):g}")
+                  for s in chs]])
+    return out
+
+
+def metrics_html(root: Path, chs: list[str]) -> str:
+    """指标表 HTML。★ 每个单元格带 data-cell='<行名>|<短通道名>'，供"逐格填"定位。"""
+    rows = metrics_rows(root, chs)
+    head = "".join(f"<th>{_esc(s)}</th>" for s in chs)
+    body = "".join(
+        "<tr><th>" + _esc(r[0]) + "</th>"
+        + "".join(f"<td data-cell='{_esc(r[0])}|{_esc(chs[i])}'>{_esc(v)}</td>"
+                  for i, v in enumerate(r[1:])) + "</tr>"
+        for r in rows)
+    return (f"<div class='aimet' id='aimet' hidden><h5>四颗电芯关键指标</h5>"
+            f"<table class='aimett'><tr><th>指标</th>{head}</tr>{body}</table>"
+            f"<div class='aimetnote'>比容量（mAh·g⁻¹）需要活性物质质量，本页不折算；"
+            f"报告里按工艺参数折算。数字由当前数据现算，与报告、数据集页同源。</div></div>")
+
+
 def render_ai_run(root: Path, share_dir, query: dict) -> bytes:
     """分析进度页：上边进度条真跑，下边按模块分段往外长。
 
     ★ 七个模块的名字/标记来自 modules()（唯一出处），前端按同一份表把每行日志归段。
     ★ 取消按钮**本任务先 disabled**（Task 9 才接通）—— 不渲染"暂停/继续"（用户拍板只留取消）。
+    ★ 第 2 段（「数据解析 · 计算指标」）里放**四颗电芯关键指标表**，跑到那一步才显示。
     """
+    c = _c()
     chs = [query.get(k, "") for k in ("a", "b", "c", "d")]
     shown = " vs ".join(_esc(x) for x in chs if x)
     secs = "".join(
         f"<section class='aisec' id='sec{i}'><h4>{_esc(name)}</h4>"
         f"<div class='aitl' id='tl{i}'></div>"
-        f"<div class='aiout' id='out{i}'></div></section>"
+        f"<div class='aiout' id='out{i}'>{metrics_html(root, chs) if i == 2 else ''}</div>"
+        f"</section>"
         for i, (_mk, name) in enumerate(modules(), 1))
     body = (
         f"<div class='airunh'><h1>电芯 SOH 分析进度</h1>"
