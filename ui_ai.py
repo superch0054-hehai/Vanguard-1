@@ -666,14 +666,10 @@ var AIRUN_SINCE = 0, AIRUN_TYPING = null, AIRUN_CUR = 0,
 /* AIRUN_Q = 待放的行缓冲；AIRUN_P = 正在逐字吐的那一行的 <p>。 */
 var AIRUN_Q = [], AIRUN_P = null, AIRUN_IT = null, AIRUN_TX = '', AIRUN_N = 0;
 /* AIRUN_AT = 我们上一次**自己**滚到的位置（用来把"自己滚的那一下"和"用户往上翻"分开）。 */
-var AIRUN_AT = -1;
+var AIRUN_AT = -1, AIRUN_IDLE = 0;
 /* ★ 只在加载时采样一次：会话中途改系统设置不生效（可接受，不值得为它挂 media 监听）。 */
 var AIRUN_REDUCED = !!(window.matchMedia
       && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
-function aiEsc2(s){
-  return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;')
-                  .replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');
-}
 function aiWhich(txt){                 /* 这一行属于第几个模块（从后往前找最靠后的标记） */
   for (var i = AIMODS.length - 1; i >= 0; i--){
     if (txt.indexOf(AIMODS[i].mark) >= 0) return i;
@@ -689,6 +685,8 @@ function aiLineDot(txt){               /* 时间线圆点的状态（看行首�
 function aiAdd(it, txt){               /* 把一行落进**它该去的段**（段号随行带着走） */
   var box = document.getElementById('tl' + it.s);
   if (!box) return null;
+  /* ★ 这里只有**固定模板**（it.c 出自 aiLineDot 的四个白名单值）走 insertAdjacentHTML，
+       日志正文一律走下面的 textContent —— 所以天然不需要转义函数，别再加回一个没用的。 */
   box.insertAdjacentHTML('beforeend',
       "<div class='ailn " + it.c + "'><span></span><p></p></div>");
   var p = box.lastElementChild.querySelector('p');
@@ -715,9 +713,12 @@ function aiPush(lines){
   aiStick(false);
 }
 function aiTyping(){                   /* 按帧往外吐：一行一行吐、行内一字一字吐 */
-  if (!AIRUN_Q.length){
+  /* ★ 守卫必须同时看"队列空"和"手上那行吐完了"：正在吐的那一行**已经 shift 出队**，
+     只看队列就会在它吐到一半时收工（实测：每批的最后一行永远只剩头两个字，
+     而日志是按 since 增量发的 —— 丢掉的尾巴再也没人补，演示时就是"每秒只蹦两个字"）。 */
+  if (!AIRUN_Q.length && !AIRUN_P){
     if (AIRUN_TYPING){ clearInterval(AIRUN_TYPING); AIRUN_TYPING = null; }
-    AIRUN_P = null; AIRUN_TX = '';
+    AIRUN_TX = '';
     return;
   }
   if (!AIRUN_P){
@@ -743,14 +744,25 @@ function aiStick(force){               /* 贴底：像 tail -f 一样咬住最�
   };
   if (window.requestAnimationFrame){ window.requestAnimationFrame(to); } else { to(); }
 }
-function aiJump(){ AIRUN_STICK = true; aiStick(true); }
-window.addEventListener('scroll', function(){
-  var y = window.scrollY;
-  /* ★ 自己滚的那一下不算"用户往上翻"（否则页面一边长一边把自己踢出贴底状态）。 */
-  if (Math.abs(y - AIRUN_AT) < 4) return;
-  var near = (window.innerHeight + y) > (document.documentElement.scrollHeight - 90);
-  AIRUN_STICK = near;
+function aiJump(){
+  AIRUN_STICK = true;
+  /* ★ 必须在这里显式收起来：滚到底若**位置没变**就不会有 scroll 事件，
+     光靠下面那段隐藏代码，点了按钮它还会一直挂在屏幕上（实测踩到过）。 */
   var b = document.getElementById('aijump');
+  if (b) b.style.display = 'none';
+  aiStick(true);
+}
+window.addEventListener('scroll', function(){
+  var y = window.scrollY, b = document.getElementById('aijump');
+  /* ★ 自己滚的那一下：只把按钮与"要不要跟"对齐，**不据此改判断**
+     （否则页面一边长一边把自己踢出贴底状态）。也正因为这里不是 return 得太早，
+     用户真的往上翻仍然会被下面这段认出来。 */
+  if (Math.abs(y - AIRUN_AT) < 4){
+    if (b) b.style.display = AIRUN_STICK ? 'none' : 'block';
+    return;
+  }
+  var near = (window.innerHeight + y) > (document.documentElement.scrollHeight - 90);
+  AIRUN_STICK = near;                  /* 用户往上翻 → 不再抢着滚回去 */
   if (b) b.style.display = near ? 'none' : 'block';
 });
 function aiPct(st){
@@ -771,16 +783,21 @@ function aiLinks(st){                  /* 复用既有的 /report/file?a=&b=&c=&
                        + "<a class='btn ghost' href='" + u + "&amp;dl=1'>⬇ 下载报告</a>";
 }
 function aiPaint(st){
-  var mods = st.stages || [], cur = st.stage;
+  var cur = st.stage, allDone = (st.state === 'done');
   for (var i = 0; i < AIMODS.length; i++){
     var el = document.getElementById('aimod' + (i + 1));
     if (!el) continue;
-    el.className = 'aimod' + (i < cur ? ' done' : (i === cur ? ' on' : ''));
+    /* ★ done 时七个点全部置绿：report_status 的 stage 会停在最后一格，
+       不特判的话尾巴那个点永远是蓝的（"跑完了还留着一个在转"）。 */
+    el.className = 'aimod' + ((allDone || i < cur) ? ' done' : (i === cur ? ' on' : ''));
   }
   var now = document.getElementById('ainow'), bad = false;
   if (now){
     if (st.state === 'running'){
-      now.textContent = (cur >= 0 && mods[cur]) ? ('正在分析：' + mods[cur]) : '准备中';
+      /* ★ 名字必须与模块条**同一份**（AIMODS 就是 modules() 的忠实映射）。
+         用 st.stages[cur]（console.REPORT_STAGES 的标签）会出现同一屏两套名字 ——
+         实测七个里六个不一样，观众会以为说的是两件事。 */
+      now.textContent = (cur >= 0 && AIMODS[cur]) ? ('正在分析：' + AIMODS[cur].name) : '准备中';
     } else if (st.state === 'done'){ now.textContent = '已完成'; }
     else if (st.state === 'cancelled'){ now.textContent = '已取消（报告没有生成）'; bad = true; }
     else if (st.state === 'failed'){ now.textContent = '出错了 —— 请看下面的日志'; bad = true; }
@@ -798,9 +815,11 @@ function aiPaint(st){
     } else { err.style.display = 'none'; }
   }
   var pct = aiPct(st);
-  var f = document.getElementById('aibarfill'), t = document.getElementById('aipct');
+  var f = document.getElementById('aibarfill'), t = document.getElementById('aipct'),
+      bar = document.getElementById('aibar');
   if (f) f.style.width = pct + '%';
   if (t) t.textContent = pct + '%';
+  if (bar) bar.setAttribute('aria-valuenow', pct);   /* 读屏软件要跟着动，不能恒为 0 */
   /* ★ 先定"收尾"，再放这一批行 —— 收尾那批直接铺满，不再逐字追。 */
   if (st.state !== 'running') AIRUN_DONE = true;
   if (st.lines && st.lines.length) aiPush(st.lines);
@@ -813,9 +832,14 @@ function aiPoll(since){
     .then(function(st){
       AIRUN_SINCE = st.n || since;
       aiPaint(st);
-      /* idle 也一并盯着：允许"先把进度页开着，再在别处点开始分析"（把它当准备中也说得通）。 */
-      if (st.state === 'running' || st.state === 'idle'){
+      if (st.state === 'running'){
+        AIRUN_IDLE = 0;
         setTimeout(function(){ aiPoll(AIRUN_SINCE); }, 1000);
+      } else if (st.state === 'idle'){
+        /* idle 也一并盯着：允许"先把进度页开着、再在别处点开始分析"。
+           但一直没人来就别空转 —— 连续 20 次（约 20 秒）后退到 3 秒一次。 */
+        AIRUN_IDLE++;
+        setTimeout(function(){ aiPoll(AIRUN_SINCE); }, AIRUN_IDLE > 20 ? 3000 : 1000);
       }
     })
     .catch(function(){ setTimeout(function(){ aiPoll(AIRUN_SINCE); }, 3000); });

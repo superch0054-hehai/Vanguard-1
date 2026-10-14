@@ -6,6 +6,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -421,7 +422,7 @@ def test_run_start() -> int:
         d3 = _json_of(js3)
         c.ok(d3 is not None and d3.get("ok") is True, "★ 合法四通道 → 起任务成功", js3)
         st = {}
-        for _ in range(60):
+        for _ in range(150):
             st = _json_of(get(base + "/report/status?since=0")[1]) or {}
             if st.get("state") != "running":
                 break
@@ -438,7 +439,7 @@ def test_run_start() -> int:
         c.ok(d4 is not None and d4.get("ok") is True,
              "★ 只给 a/b 的老式两通道调用仍然合法", js4)
         st4 = {}
-        for _ in range(60):
+        for _ in range(150):
             st4 = _json_of(get(base + "/report/status?since=0")[1]) or {}
             if st4.get("state") != "running":
                 break
@@ -458,49 +459,63 @@ def test_run_start() -> int:
 def test_run_page() -> int:
     """★ 分析进度页：模块条 / 浅色时间线 / 真实轮询 / 逐字吐 / 贴底 / 完成态。
 
-    只验**页面结构**（渲染出的 HTML），不跑任务 —— 那是 ⑨ 的活。
-    ⚠ 属性串一律单引号（本文件 HTML 属性风格）；数元素只数**带引号的完整属性串**
-      （CSS 在 <head>，裸串 .aimod/.aitl 会先命中样式块，那样等于恒真）。
+    只验**页面结构**（渲染出的 HTML），不跑任务 —— 那是 ⑨ 的活；JS 的**运行时**行为在 ⑬。
+    ⚠ 属性串一律单引号（本文件 HTML 属性风格）；数元素/找文案只在 **<body> 之内**数
+      **带引号的完整属性串**（CSS 在 <head>，裸串 .aimod/.aitl 会先命中样式块，那样等于恒真）。
     """
     c = Checker()
     html = ui_ai.render_ai_run(DATA, SHARE,
                                {"a": "10-1", "b": "10-2", "c": "10-3", "d": "10-4"}
                                ).decode("utf-8")
     print(BAR); print("⑪ 进度页：模块条 / 时间线 / 轮询 / 贴底"); print(BAR)
+    _body = html[html.index("<body"):]
     mods = ui_ai.modules()
-    c.ok(html.count("class='aimod'") + html.count("class='aimod ") == len(mods),
-         f"★ 模块节点恰好 {len(mods)} 个", str(html.count("class='aimod'")))
+    bar = ui_ai.module_bar()
+    c.ok(bar in _body, "★ 页面里那份模块条就是 module_bar() 的产物（不是另抄一份）")
+    c.ok(_body.count("class='aimod'") + _body.count("class='aimod ") == len(mods),
+         f"★ 模块节点恰好 {len(mods)} 个", str(_body.count("class='aimod'")))
     for _mk, name in mods:
-        c.ok(name in html, f"模块「{name}」在模块条里")
-    c.ok(html.count("id='sec") == len(mods), "★ 七个分析段都渲染了", str(html.count("id='sec")))
-    c.ok(html.count("id='out") == len(mods), "★ 每段一个产出容器")
-    c.ok("class='aitl'" in html, "思考过程用浅色时间线容器")
+        # ⚠ 拿 module_bar() 的产物断言形状：光 `name in html` 靠 AIMODS 那段 JSON 也能满足（等于没测）。
+        c.ok(f"<span>{ui_ai._esc(name)}</span>" in bar, f"模块「{name}」在模块条里（形状精确）")
+    c.ok(_body.count("id='sec") == len(mods), "★ 七个分析段都渲染了", str(_body.count("id='sec")))
+    c.ok(_body.count("id='out") == len(mods), "★ 每段一个产出容器", str(_body.count("id='out")))
+    c.ok(_body.count("class='aitl'") == len(mods), "★ 每段一个浅色时间线容器",
+         str(_body.count("class='aitl'")))
     c.ok("#0f1720" not in html, "★ 绝不用黑底（用户明确要求）")
-    c.ok("id='aibar'" in html and "id='aipct'" in html, "总进度条 + 百分比在")
-    c.ok("role='progressbar'" in html, "进度条有无障碍语义")
-    c.ok("id='ainow'" in html, "有「正在分析：××模块」")
-    c.ok("取消任务" in html and "disabled" in html, "取消按钮在（本任务先 disabled，Task 9 接通）")
-    c.ok("暂停" not in html and "继续" not in html, "★ 没有暂停/继续（用户拍板只留取消）")
+    c.ok("id='aibar'" in _body and "id='aibarfill'" in _body and "id='aipct'" in _body,
+         "总进度条（含填充元素）+ 百分比在")
+    c.ok("role='progressbar'" in _body, "进度条有无障碍语义")
+    c.ok("aria-valuemin='0'" in _body and "aria-valuemax='100'" in _body
+         and "aria-valuenow='0'" in _body, "aria-valuemin/max/now 都在（初始 0）")
+    c.ok("id='ainow'" in _body and "正在分析：" in html, "有「正在分析：××模块」")
+    # ⚠ 不能只查裸 "disabled" —— CSS 里的 `.aicancel:disabled{}` 也能满足。整串钉住。
+    c.ok("<button type='button' class='aicancel' id='aicancel' disabled "
+         "title='取消功能在下一个任务接上'>取消任务</button>" in _body,
+         "★ 取消按钮整串钉住（本任务先 disabled，Task 9 接通）")
+    c.ok("暂停" not in _body and "继续" not in _body, "★ 没有暂停/继续（用户拍板只留取消）")
     c.ok("/report/status?since=" in html, "★ 进度与日志来自真实的 /report/status")
     c.ok("function aiPush(" in html and "function aiTyping(" in html, "★ 逐字吐")
-    c.ok("prefers-reduced-motion" in html and "AIRUN_REDUCED" in html, "尊重「减少动态效果」")
+    # ⚠ 只查 "prefers-reduced-motion" 会被 CSS 的媒体查询满足；要钉的是**JS 那个分支**。
+    c.ok("AIRUN_REDUCED" in html and "if (AIRUN_REDUCED || AIRUN_DONE){ aiFlush(); }" in html,
+         "★ 缩减动效分支真的在（那种情况一次铺满、不做动画）")
     c.ok("function aiStick(" in html and "回到最新" in html, "★ 自动贴底 + 上翻时浮出「回到最新」")
     # ★ 回归（真机上踩到过）：页面自己在长 → 程序化滚动落在旧布局的半路上，
     #   那一下的 scroll 事件被误判成"用户往上翻" → 贴底被永久关掉（实测卡在 74/364）。
-    #   所以：滚到哪儿要记下来（AIRUN_AT），自己滚的那一下必须跳过。
     c.ok("AIRUN_AT" in html and "Math.abs(y - AIRUN_AT) < 4" in html,
          "★ 自己滚的那一下不算「用户往上翻」（贴底不会被页面自己踢掉）")
+    c.ok(".aimod.done i" in html and ".aimod.on i" in html,
+         "模块条三态样式在（绿 / 蓝+光圈 / 灰）")
+    c.ok("' done'" in html and "' on'" in html, "JS 真的会切 done/on 两个态")
     c.ok("var AIMODS = " in html, "模块表以 JSON 嵌进页面（供逐行归段）")
-    c.ok("</script" not in html.split("var AIMODS")[-1][:4000], "★ AIMODS 里不含裸的 </script（防脚本注入/截断）")
     # ★ 完成态：两个入口复用既有 /report/file（下载加 dl=1），不许另起一套 URL
     # ⚠ 不能断言 `&dl=1`：JS 里 href 属性按 HTML 规矩写成 `&amp;dl=1`（那串里没有 `&dl`）。
     c.ok("'/report/file?a='" in html and "dl=1" in html,
          "★ 完成后的「打开/下载」复用 /report/file（下载走 dl=1）")
     c.ok("打开报告" in html and "下载报告" in html, "两个按钮的字都在（完成任务后浮出）")
-    c.ok("id='ailink'" in html, "有承接报告链接的容器")
+    c.ok("id='ailink'" in _body, "有承接报告链接的容器")
     # ★ 失败/取消必须大声说，不许静默当成功（需求第八条）
     c.ok("出错了" in html and "已取消" in html, "★ 失败/取消有明确文案")
-    c.ok("id='aijump'" in html and "function aiJump(" in html, "「回到最新」按钮接线在")
+    c.ok("id='aijump'" in _body and "function aiJump(" in html, "「回到最新」按钮接线在")
     return c.report()
 
 
@@ -518,6 +533,324 @@ def test_run_page_aimods() -> int:
     return c.report()
 
 
+def test_aimods_escaping() -> int:
+    """★ 把数据嵌进 <script> 的唯一防线：`<` 必须转成 \\u003c。
+
+    ⚠ 旧写法（在整页上找 `</script`）**恒真** —— 现有标记里根本没有 `<`，
+      所以那条转义从来没被验过。这里直接喂一个含 `</script>` 的名字进去。
+    """
+    c = Checker()
+    print(BAR); print("⑭ AIMODS 转义（嵌进 <script> 的唯一防线）"); print(BAR)
+    old = ui_ai.MODULE_BY_MARK
+    danger = "危险 </script><script>alert(1)</script>"
+    try:
+        bad = dict(old)
+        bad[next(iter(bad))] = danger
+        ui_ai.MODULE_BY_MARK = bad
+        out = ui_ai._aimods_json()
+        c.ok("</script" not in out, "★ 输出里没有裸的 </script（不会把脚本截断）", out[:160])
+        c.ok("<" not in out, "★ 输出里一个裸的 < 都没有", out[:160])
+        c.ok("\\u003c" in out, "★ 用 \\u003c 顶替（标准做法）", out[:160])
+        # 语义还得对：转义后仍是合法 JSON、取回来还是那个名字
+        c.ok(json.loads(out)[0]["name"] == danger, "★ 转义后 json.loads 拿回来的名字不变")
+    finally:
+        ui_ai.MODULE_BY_MARK = old
+    return c.report()
+
+
+# ---------------------------------------------------------------------------
+# ⑬ 进度页 JS 的**运行时**行为：Node + 桩 DOM 真跑 run_js()。
+#
+# 为什么非做不可：这一轮抓到的三个 bug（最后一行被截断 / 点「回到最新」按钮不消失 /
+# 「正在分析」写着 REPORT_STAGES 的标签）**静态断言结构上看不见** ——
+# 它们只在"定时器推一格、DOM 真的长出来"之后才现形。
+#
+# ★ 没有 node（盒子 Debian 上很可能没有）就打印一行跳过，**不算失败**。
+# ★ 定时器是**可控**的：setInterval 只登记回调，由测试一格格推 → 逐字吐变成确定性测试。
+# ---------------------------------------------------------------------------
+_JS_HARNESS = r"""
+'use strict';
+const fs = require('fs'), vm = require('vm');
+const [jsPath, aimodsPath, mode] = process.argv.slice(2);
+const SRC = fs.readFileSync(jsPath, 'utf8');
+const AIMODS = JSON.parse(fs.readFileSync(aimodsPath, 'utf8'));
+/* ★ 故意用与模块名**完全不同**的阶段标签：这样"正在分析"用了哪一份名字一看便知。 */
+const STAGES = ['标签0', '标签1', '标签2', '标签3', '标签4', '标签5', '标签6'];
+
+function makeEl(id, tag) {
+  const el = {
+    id: id, tagName: (tag || 'div').toUpperCase(), children: [],
+    className: '', textContent: '', innerHTML: '', style: {}, _attrs: {},
+    classList: { add: (c) => { el.className = (el.className + ' ' + c).trim(); } },
+    setAttribute: (k, v) => { el._attrs[k] = String(v); },
+    getAttribute: (k) => (k in el._attrs ? el._attrs[k] : null),
+    appendChild: (c) => { el.children.push(c); return c; },
+    insertAdjacentHTML: (pos, html) => {
+      const m = /<div class='([^']*)'>/.exec(html);
+      const div = makeEl('line', 'div');
+      div.className = m ? m[1] : '';
+      div.appendChild(makeEl('span', 'span'));
+      div.appendChild(makeEl('p', 'p'));
+      el.appendChild(div);
+    },
+    querySelector: (sel) => {
+      for (const c of el.children) if (c.tagName === sel.toUpperCase()) return c;
+      return null;
+    },
+  };
+  Object.defineProperty(el, 'lastElementChild', {
+    get: () => (el.children.length ? el.children[el.children.length - 1] : null),
+  });
+  el._lines = () => el.children.filter((c) => c.tagName === 'DIV')
+      .map((d) => ({ cls: d.className, text: (d.querySelector('p') || { textContent: '' }).textContent }));
+  el._text = () => el._lines().map((l) => l.text).join('\n');
+  return el;
+}
+
+function boot() {
+  const els = {};
+  for (let i = 1; i <= 7; i++) {
+    ['sec', 'tl', 'out', 'aimod'].forEach((p) => { els[p + i] = makeEl(p + i); });
+  }
+  ['ainow', 'aibar', 'aibarfill', 'aipct', 'aicancel', 'aijump', 'ailink', 'aierr']
+    .forEach((id) => { els[id] = makeEl(id); });
+  els.aibar.setAttribute('aria-valuenow', '0');
+  const intervals = new Map(); let seq = 1, scrollListener = null, pendingScroll = false;
+  const rafQ = [];
+  const doc = { getElementById: (id) => els[id] || null, body: { scrollHeight: 600 },
+                documentElement: { scrollHeight: 600 } };
+  const win = {
+    innerHeight: 720, scrollY: 0,
+    requestAnimationFrame: (fn) => { rafQ.push(fn); return rafQ.length; },
+    /* 与真浏览器同形：按**当前**布局夹取（这正是那个 bug 的现场 —— 布局还没重排）。 */
+    scrollTo: (x, y) => {
+      const max = Math.max(0, doc.documentElement.scrollHeight - win.innerHeight);
+      win.scrollY = Math.min(y, max); pendingScroll = true;
+    },
+    addEventListener: (t, fn) => { if (t === 'scroll') scrollListener = fn; },
+    matchMedia: () => ({ matches: mode === 'reduced' }),
+    location: { search: '?a=10-1&b=10-2&c=10-3&d=10-4' },
+  };
+  const sandbox = {
+    window: win, document: doc, console: console, AIMODS: AIMODS, STAGES: STAGES,
+    /* ★ 浏览器里 window.location 本身就是全局 location，桩必须跟真的一样 ——
+       否则会造出"真机没问题、桩里炸"的假红。 */
+    location: win.location,
+    URLSearchParams: URLSearchParams,
+    setInterval: (fn, ms) => { const id = seq++; intervals.set(id, fn); return id; },
+    clearInterval: (id) => { intervals.delete(id); },
+    setTimeout: () => 0, clearTimeout: () => {},
+    fetch: () => { const p = { then: () => p, catch: () => p }; return p; },
+  };
+  sandbox.globalThis = sandbox;
+  const ctx = vm.createContext(sandbox);
+  vm.runInContext(SRC, ctx, { filename: 'run_js_under_test.js' });
+  const h = {
+    els: els, ctx: ctx, doc: doc, win: win,
+    intervalCount: () => intervals.size,
+    setHeight: (v) => { doc.body.scrollHeight = v; doc.documentElement.scrollHeight = v; },
+    tick: () => { for (const [id, fn] of Array.from(intervals.entries())) if (intervals.has(id)) fn(); },
+    flushRAF: () => { while (rafQ.length) rafQ.shift()(); },
+    tickAll: () => { for (let n = 0; n < 400 && (intervals.size || rafQ.length); n++) { h.tick(); h.flushRAF(); } },
+    flushScroll: () => { if (pendingScroll) { pendingScroll = false; if (scrollListener) scrollListener(); } },
+    userScroll: (y) => { win.scrollY = y; if (scrollListener) scrollListener(); },
+  };
+  return h;
+}
+const paint = (h, st) => h.ctx.aiPaint(st);
+const out = {};
+
+{ /* ① 一批 1 行：吐完必须**完整** */
+  const h = boot();
+  paint(h, { state: 'running', stage: 0, stages: STAGES, lines: ['✓ 报告工程已同步'], n: 1 });
+  out.started_typing = h.intervalCount();
+  h.tickAll(); h.flushRAF(); h.flushScroll();
+  out.one_line = { tl1: h.els.tl1._lines(), tl2: h.els.tl2._lines() };
+}
+{ /* ② 一批跨两阶段：各回各段，且都完整 */
+  const h = boot();
+  paint(h, { state: 'running', stage: 1, stages: STAGES,
+             lines: ['✓ 报告工程已同步', '── ① 重建任务包'], n: 2 });
+  h.tickAll(); h.flushRAF(); h.flushScroll();
+  out.two_stage = { tl1: h.els.tl1._text(), tl2: h.els.tl2._text(), tl3: h.els.tl3._text(),
+                    l1: h.els.tl1._lines().length, l2: h.els.tl2._lines().length };
+}
+{ /* ③ 两次轮询各 1 行：每次的**最新一行**都要吐完（旧代码每秒只蹦两个字） */
+  const h = boot();
+  paint(h, { state: 'running', stage: 0, stages: STAGES, lines: ['✓ 报告工程已同步'], n: 1 });
+  h.tickAll(); h.flushRAF(); h.flushScroll();
+  paint(h, { state: 'running', stage: 1, stages: STAGES, lines: ['── ① 重建任务包'], n: 2 });
+  h.tickAll(); h.flushRAF(); h.flushScroll();
+  out.two_polls = { tl1: h.els.tl1._text(), tl2: h.els.tl2._text() };
+}
+{ /* ④ 用户上翻 → 浮出；点「回到最新」→ 立刻消失；自己滚回底部 → 又恢复贴底 */
+  const h = boot(); h.setHeight(2000);
+  h.userScroll(100);
+  out.scroll_up = { display: h.els.aijump.style.display, stick: h.ctx.AIRUN_STICK };
+  h.ctx.aiJump();
+  out.jump_click = { display: h.els.aijump.style.display, stick: h.ctx.AIRUN_STICK };
+  h.flushRAF(); h.flushScroll();
+  out.jump_after_flush = { display: h.els.aijump.style.display, scrollY: h.win.scrollY };
+  h.userScroll(2000 - 720 - 5);
+  out.scroll_back = { display: h.els.aijump.style.display, stick: h.ctx.AIRUN_STICK };
+}
+{ /* ⑤ 页面自己在长：程序化滚动的**那一下**不许把"贴底"踢掉 */
+  const h = boot(); h.setHeight(900);
+  paint(h, { state: 'running', stage: 0, stages: STAGES, lines: ['✓ 报告工程已同步'], n: 1 });
+  h.tickAll();
+  const landed = h.win.scrollY;
+  h.setHeight(2000);
+  h.flushScroll();
+  out.self_scroll = { landed: landed, stick: h.ctx.AIRUN_STICK, display: h.els.aijump.style.display };
+}
+{ /* ⑥ 「正在分析：××」必须与模块条同源 */
+  const h = boot();
+  paint(h, { state: 'running', stage: 1, stages: STAGES, lines: [], n: 0 });
+  out.now_stage1 = h.els.ainow.textContent;
+  out.now_expect = '正在分析：' + AIMODS[1].name;
+  out.stage_label = STAGES[1];
+  out.bar_aria = h.els.aibar.getAttribute('aria-valuenow');
+  out.bar_pct = h.els.aipct.textContent;
+}
+{ /* ⑦ done：七个点全绿 + 100% + aria 跟着动 + 收尾那批铺满 */
+  const h = boot();
+  paint(h, { state: 'done', stage: 6, stages: STAGES, lines: ['── ③ 验收闸门'], n: 1 });
+  h.tickAll(); h.flushRAF(); h.flushScroll();
+  out.done = { mods: [1, 2, 3, 4, 5, 6, 7].map((i) => h.els['aimod' + i].className),
+               width: h.els.aibarfill.style.width, pct: h.els.aipct.textContent,
+               aria: h.els.aibar.getAttribute('aria-valuenow'),
+               now: h.els.ainow.textContent, tl7: h.els.tl7._text() };
+}
+{ /* ⑧ failed / cancelled 要大声 */
+  const h = boot();
+  paint(h, { state: 'failed', stage: -1, stages: STAGES, lines: ['开始了'], n: 1 });
+  out.failed = { now: h.els.ainow.textContent, cls: h.els.ainow.className,
+                 err: h.els.aierr.style.display, errText: h.els.aierr.textContent };
+  const h2 = boot();
+  paint(h2, { state: 'cancelled', stage: 3, stages: STAGES, lines: [], n: 0 });
+  out.cancelled = { now: h2.els.ainow.textContent, err: h2.els.aierr.style.display };
+}
+{ /* ⑨ 完成态：报告链接浮出（打开 / 下载 dl=1） */
+  const h = boot();
+  paint(h, { state: 'done', stage: 6, stages: STAGES, lines: [], n: 0, report: true });
+  out.links = h.els.ailink.innerHTML;
+}
+{ /* ⑩ 缩减动效：不起定时器、一次铺满，但照样各回各段、内容完整 */
+  const h = boot();
+  paint(h, { state: 'running', stage: 0, stages: STAGES,
+             lines: ['✓ 报告工程已同步', '── ① 重建任务包'], n: 2 });
+  out.reduced = { tl1: h.els.tl1._text(), tl2: h.els.tl2._text(), intervals: h.intervalCount() };
+}
+console.log('RESULT ' + JSON.stringify(out));
+"""
+
+
+def _run_js_scenarios(mode: str) -> dict:
+    """在 node 的桩 DOM 里真跑 ui_ai.run_js()，返回观测值。
+
+    node 不在 / 桩跑挂 → 抛 RuntimeError（让断言红，不许静默当成通过）。
+    """
+    node = shutil.which("node")
+    if not node:
+        raise RuntimeError("本机没有 node")
+    tmp = Path(tempfile.mkdtemp(prefix="ui_ai_js_"))
+    try:
+        (tmp / "run_js.js").write_text(ui_ai.run_js(), encoding="utf-8")
+        (tmp / "aimods.json").write_text(ui_ai._aimods_json(), encoding="utf-8")
+        (tmp / "harness.js").write_text(_JS_HARNESS, encoding="utf-8")
+        r = subprocess.run([node, str(tmp / "harness.js"), str(tmp / "run_js.js"),
+                            str(tmp / "aimods.json"), mode],
+                           capture_output=True, text=True, timeout=180)
+        if r.returncode != 0 or "RESULT " not in r.stdout:
+            raise RuntimeError(f"桩跑挂：rc={r.returncode}｜out={r.stdout[-400:]}｜err={r.stderr[-400:]}")
+        return json.loads(r.stdout.split("RESULT ", 1)[1])
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_run_js_behaviour() -> int:
+    """★ 真跑 JS（Node + 桩 DOM + 可控定时器）—— 静态断言看不见的运行时 bug 靠这一组钉住。
+
+    ⚠ 没有 node 就打印一行跳过（盒子 Debian 上很可能没有），**不算失败**。
+    """
+    c = Checker()
+    print(BAR); print("⑬ 进度页 JS 运行时行为（Node + 桩 DOM，真跑 run_js）"); print(BAR)
+    if not shutil.which("node"):
+        print("  SKIP  本机没有 node —— 跳过 JS 运行时行为测试"
+              "（静态断言结构上覆盖不到这一类 bug）")
+        return c.report()
+    try:
+        o = _run_js_scenarios("normal")
+        ro = _run_js_scenarios("reduced")
+    except RuntimeError as exc:
+        c.ok(False, "★ 桩 DOM 里跑 run_js() 不崩", str(exc))
+        return c.report()
+
+    # ① 一批 1 行：必须**完整**吐完（旧守卫在 shift 之后只看队列 → 只剩头两个字）
+    c.ok(o["one_line"]["tl1"] == [{"cls": "ailn ok", "text": "✓ 报告工程已同步"}]
+         and o["one_line"]["tl2"] == [],
+         "★ 一批 1 行：这一行完整落进 tl1（圆点也绿），没有半截",
+         json.dumps(o["one_line"], ensure_ascii=False))
+    c.ok(o["started_typing"] == 1, "逐字吐真的靠一个定时器驱动（不是一次铺满）")
+    # ② 一批跨两阶段：各回各段，且都完整
+    c.ok(o["two_stage"]["tl1"] == "✓ 报告工程已同步" and o["two_stage"]["l1"] == 1,
+         "★ 一批里的第一条完整落在 sec1", repr(o["two_stage"]["tl1"]))
+    c.ok(o["two_stage"]["tl2"] == "── ① 重建任务包" and o["two_stage"]["l2"] == 1,
+         "★ 第二条落进 sec2（不是一股脑塞进当前模块）", repr(o["two_stage"]["tl2"]))
+    c.ok(o["two_stage"]["tl3"] == "", "第三条那个段还是空的", repr(o["two_stage"]["tl3"]))
+    # ③ 两次轮询各 1 行：每次的最新一行都得吐完整
+    c.ok(o["two_polls"] == {"tl1": "✓ 报告工程已同步", "tl2": "── ① 重建任务包"},
+         "★ 每次轮询的最新一行都吐完整（不会每秒只蹦两个字）",
+         json.dumps(o["two_polls"], ensure_ascii=False))
+    # ④ 贴底 / 回到最新
+    c.ok(o["scroll_up"] == {"display": "block", "stick": False},
+         "★ 用户上翻 → 「回到最新」浮出、停止贴底", str(o["scroll_up"]))
+    c.ok(o["jump_click"]["display"] == "none" and o["jump_click"]["stick"] is True,
+         "★ 点「回到最新」→ 按钮**立刻**消失（旧代码它一直挂着）", str(o["jump_click"]))
+    c.ok(o["jump_after_flush"]["display"] == "none" and o["jump_after_flush"]["scrollY"] == 1280,
+         "★ 点完真的滚到底，且那一下自己滚的事件不会把按钮又弹出来",
+         str(o["jump_after_flush"]))
+    c.ok(o["scroll_back"] == {"display": "none", "stick": True},
+         "★ 用户自己滚回底部 → 恢复贴底（那道保护没把「用户上翻」也吞掉）", str(o["scroll_back"]))
+    # ⑤ 页面自己在长
+    c.ok(o["self_scroll"]["landed"] == 180 and o["self_scroll"]["stick"] is True
+         and o["self_scroll"]["display"] == "none",
+         "★ 程序化那一下不许把贴底踢掉（真机上实测卡在 74/364）", str(o["self_scroll"]))
+    # ⑥ 名字同源
+    c.ok(o["now_stage1"] == o["now_expect"] and o["now_expect"] != "正在分析：" + o["stage_label"],
+         "★ 「正在分析：××」用的是模块条那份名字（不是 REPORT_STAGES 的标签）",
+         f"{o['now_stage1']!r} vs 标签 {o['stage_label']!r}")
+    c.ok(o["bar_aria"] == o["bar_pct"].split("%")[0],
+         "★ aria-valuenow 跟着进度动（不是恒为 0）",
+         f"{o['bar_aria']} vs {o['bar_pct']}")
+    # ⑦ done
+    c.ok(o["done"]["mods"] == ["aimod done"] * 7, "★ done 时七个点全绿（尾巴那个不许还是蓝的）",
+         str(o["done"]["mods"]))
+    c.ok(o["done"]["width"] == "100%" and o["done"]["pct"] == "100%" and o["done"]["aria"] == "100",
+         "★ done 时进度条 100%（含 aria-valuenow）", json.dumps(o["done"], ensure_ascii=False))
+    c.ok(o["done"]["now"] == "已完成" and o["done"]["tl7"] == "── ③ 验收闸门",
+         "★ 收尾那批行也完整铺满（不再逐字追）", str(o["done"]["tl7"]))
+    # ⑧ failed / cancelled
+    c.ok(o["failed"]["now"] == "出错了 —— 请看下面的日志" and o["failed"]["cls"].endswith("bad")
+         and o["failed"]["err"] == "block" and "报告没有生成" in o["failed"]["errText"],
+         "★ failed 大声显示（红字 + 红横幅）", json.dumps(o["failed"], ensure_ascii=False))
+    c.ok(o["cancelled"] == {"now": "已取消（报告没有生成）", "err": "block"},
+         "★ cancelled 也大声显示", str(o["cancelled"]))
+    # ⑨ 完成后两个入口
+    # ⚠ 这里是 JS 拼出来的**字符串**（还没经过浏览器解析），所以连接符是裸 `&`，
+    #   `&amp;` 只出现在 `dl=1` 那处（源码里就那么写的）。别把两个层次混着比。
+    c.ok(o["links"].count("/report/file?a=10-1&b=10-2&c=10-3&d=10-4") == 2
+         and o["links"].count("<a class='btn") == 2 and "dl=1" in o["links"]
+         and "打开报告" in o["links"] and "下载报告" in o["links"],
+         "★ 完成态浮出「打开 / 下载」两个入口（下载走 dl=1，四个通道都带上）", o["links"])
+    # ⑩ 缩减动效
+    c.ok(ro["started_typing"] == 0 and ro["reduced"]["intervals"] == 0,
+         "★ reduced-motion：不起定时器（不做动画）", str(ro["reduced"]))
+    c.ok(ro["reduced"]["tl1"] == "✓ 报告工程已同步" and ro["reduced"]["tl2"] == "── ① 重建任务包",
+         "★ reduced-motion：一次铺满，照样各回各段、内容完整", json.dumps(ro["reduced"], ensure_ascii=False))
+    return c.report()
+
+
 if __name__ == "__main__":
     # ★ 夹具由本文件自己造：selftest_console.py 的 make_fake_data / make_fake_share 会写
     #   _console_test_data 与 _console_test_share。不自己造的话，在干净检出上单独跑本文件
@@ -527,5 +860,6 @@ if __name__ == "__main__":
     rc = (test_shell() | test_modules() | test_routes() | test_home()
           | test_chat_contract() | test_chat_routing() | test_chat_wired()
           | test_pick_panel() | test_pick_panel_empty() | test_run_start()
-          | test_run_page() | test_run_page_aimods())
+          | test_run_page() | test_run_page_aimods()
+          | test_run_js_behaviour() | test_aimods_escaping())
     raise SystemExit(rc)
