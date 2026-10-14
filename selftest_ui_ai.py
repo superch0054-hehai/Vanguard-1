@@ -1394,6 +1394,53 @@ def test_cancel_e2e() -> int:
     return c.report()
 
 
+def test_data_and_reports() -> int:
+    """数据页套新外壳（旧的「生成报告」卡片已移除）+ 新增报告页 /reports。
+
+    ★ 只读：本组只 GET 页面，不 POST、不起任务。
+    ★ 数据页的内容（只读声明、状态卡、数据集、live、刷新）**原样保留**；
+      被拿掉的只有那张四下拉 + 黑底日志面板的报告卡片。
+    """
+    c = Checker()
+    # 本组跑在最后；先重造一次夹具，保证"已有一份报告产物"这条前提一定成立
+    # （前面的取消用例会往共享目录里写假入口脚本，别让顺序把这条测成偶发）。
+    make_fake_share()
+    port = free_port(); base = f"http://127.0.0.1:{port}"
+    proc = start_server(port)
+    try:
+        if not wait_up(base):
+            c.ok(False, "服务起不来"); return c.report()
+        print(BAR); print("㉑ 数据页套壳 / 报告页"); print(BAR)
+        code, home = get(base + "/")
+        c.ok(code == 200, "数据页 200", str(code))
+        c.ok(ui_ai.BRAND in home, "★ 数据页用了新外壳（新品牌名）")
+        c.ok("只读界面" in home and "不会对测试机发任何命令" in home,
+             "★ 数据页仍明确写着「只读、不操作测试机」")
+        c.ok("刷新共享数据" in home, "数据页仍能刷新共享数据")
+        c.ok("27-188-10-1" in home and "D:测试数据黄坤1" in home, "数据集仍然列出来")
+        body = home.split("<body", 1)[-1]
+        c.ok("#0f1720" not in body, "★ 数据页不再有黑底日志面板")
+        c.ok("id='rlog'" not in body, "★ 旧报告卡片的元素已不存在")
+        c.ok("生成报告" not in body, "★ 旧卡片的「生成报告」入口已移除（职责交给 /ai）")
+        code2, rep = get(base + "/reports")
+        c.ok(code2 == 200, "报告页 200", str(code2))
+        c.ok("SOH分析报告_10-1_vs_10-2_vs_10-3_vs_10-4.html" in rep, "★ 报告页列出了已有产物")
+        c.ok("/report/file?" in rep, "报告页给「打开 / 下载」入口")
+        # ★ 报告页自己的标题（精确串，不用 "报告页 or 历史报告" 那种弱断言）。
+        c.ok("<h1>历史报告</h1>" in rep.split("<body", 1)[-1],
+             "报告页有自己的标题（<h1>历史报告</h1>）")
+        # get_full 返回 (状态码, 响应头, 正文) —— 第二个是 headers，别按正文解包。
+        code3, _h, body3 = get_full(base + "/report/file?a=10-1&b=10-2&c=10-3&d=10-4")
+        c.ok(code3 == 200 and "报告内容标记" in body3, "★ 打开报告的链路仍然通")
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+    return c.report()
+
+
 if __name__ == "__main__":
     # ★ 夹具由本文件自己造：selftest_console.py 的 make_fake_data / make_fake_share 会写
     #   _console_test_data 与 _console_test_share。不自己造的话，在干净检出上单独跑本文件
@@ -1406,5 +1453,6 @@ if __name__ == "__main__":
           | test_run_page() | test_run_page_aimods()
           | test_run_js_behaviour() | test_aimods_escaping()
           | test_metrics() | test_metrics_in_page() | test_figures()
-          | test_cancel_logic() | test_pid_is_report_task() | test_cancel_e2e())
+          | test_cancel_logic() | test_pid_is_report_task() | test_cancel_e2e()
+          | test_data_and_reports())
     raise SystemExit(rc)

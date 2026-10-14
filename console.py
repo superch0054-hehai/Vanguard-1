@@ -317,12 +317,6 @@ pre { background:var(--line); padding:12px 14px; border-radius:8px; overflow-x:a
 .ppct { flex:0 0 auto; min-width:86px; text-align:right; font-size:12px;
         color:var(--mut); font-variant-numeric:tabular-nums; }
 @media (prefers-reduced-motion: reduce) { .pbar > i { transition:none; } }
-/* 实时产出面板：深底等宽，逐字打出。点一下可以立刻铺完（不用等）。 */
-.log { margin-top:10px; min-height:64px; max-height:320px; overflow:auto;
-       background:#0f1720; color:#cfe3f2; padding:12px 14px; font-size:12px;
-       line-height:1.6; border-radius:8px; white-space:pre-wrap; cursor:text;
-       font-family:ui-monospace,Consolas,"Cascadia Mono",monospace;
-       border:1px solid rgba(255,255,255,.06); }
 button { font:inherit; padding:9px 16px; border-radius:8px; cursor:pointer;
          border:1px solid var(--accent); background:var(--accent); color:#fff; }
 button:hover:not(:disabled) { filter:brightness(1.08); }
@@ -479,7 +473,6 @@ def render_home(root: Path, share_dir: Path | None, msg: str = "") -> bytes:
         live_html = ""
 
     body = f"""
-{brand()}
 <div class="sub">数据目录 <code>{esc(root)}</code> ｜ 控制台 v{VERSION}</div>
 
 <div class="banner">
@@ -505,7 +498,6 @@ def render_home(root: Path, share_dir: Path | None, msg: str = "") -> bytes:
   ｜ 监听通道 {esc(st.get('watched_channels', '—'))} 个
 </div>
 
-{report_card(recs)}
 <h2>数据集（{len(recs)} 个）</h2>
 {table}
 
@@ -522,7 +514,9 @@ def render_home(root: Path, share_dir: Path | None, msg: str = "") -> bytes:
   </span>
 </form>
 """
-    return page("BatteryLab 数据控制台", body)
+    # ★ 数据页套新外壳（Task 10）：内容一字未动，只换页头/外壳。
+    #   旧页头（brand()）与那张「生成报告」卡片都去掉了 —— 报告职责已交给 /ai → /ai/run。
+    return ui_ai.shell(root, "数据 · " + ui_ai.BRAND, "/", body, extra_css=ui_ai.DATA_CSS)
 
 
 def render_dataset(root: Path, rec: dict) -> bytes:
@@ -967,6 +961,9 @@ class Handler(BaseHTTPRequestHandler):
 
         if path == "/":
             self._send(render_home(self.data_dir, self.share_dir))
+        elif path == "/reports":
+            # ★ 报告页：列出共享目录里已有的产物（只读，不生成任何东西）。
+            self._send(ui_ai.render_reports(self.data_dir, self.share_dir))
         elif path == ECHARTS_ROUTE:
             self._serve_echarts()
         elif path == "/health":
@@ -1104,214 +1101,6 @@ def run_make_share(data_dir: Path, share_dir: Path) -> tuple[bool, str]:
     except subprocess.TimeoutExpired:
         return False, "执行超时（300 秒）"
     return r.returncode == 0, (r.stdout or "") + (r.stderr or "")
-
-
-
-# ---------------------------------------------------------------------------
-# 首页上的「生成报告」卡片（按钮 + 进度 + 实时产出）
-# ★ 纯字符串拼接，不走 f-string —— 里面的 JS 有大量 {}，走 f-string 会被当占位符。
-# ---------------------------------------------------------------------------
-REPORT_CARD_TMPL = """
-<h2>生成分析报告</h2>
-<div class="panel">
-  <div style="display:flex;gap:16px;align-items:center;flex-wrap:wrap">
-    <label>长循环·实验样 <select id="r_ce"><!--SEL_ce--></select></label>
-    <label>长循环·对比样 <select id="r_cc"><!--SEL_cc--></select></label>
-    <label>倍率·实验样 <select id="r_re"><!--SEL_re--></select></label>
-    <label>倍率·对比样 <select id="r_rc"><!--SEL_rc--></select></label>
-    <button id="rgo" onclick="startReport()">生成报告</button>
-  </div>
-  <div id="rmsg" style="color:var(--mut);font-size:13px;margin-top:8px">四个通道按「实验样 / 对比样 × 长循环 / 倍率」对应，默认已填好。</div>
-  <!-- 总进度条：步骤标签是"到哪一步了"，这条是"整体走了多少" -->
-  <div class="pwrap">
-    <div class="pbar" id="rbar" role="progressbar" aria-valuemin="0" aria-valuemax="100"
-         aria-valuenow="0" aria-label="报告生成进度"><i id="rbarfill"></i></div>
-    <span class="ppct" id="rpct">0%</span>
-  </div>
-  <div id="rstages" style="margin-top:10px"></div>
-  <pre id="rlog" class="log">点「生成报告」后，这里会实时显示程序的输出（逐字打出；点一下可立刻铺完）。</pre>
-  <div id="rlink" style="margin-top:8px;font-size:14px"></div>
-</div>
-<script>
-var NL = String.fromCharCode(10), STAGES = [], rSince = 0, rTimer = null, rT0 = 0, rQ = {};
-// ---- 实时产出：一字一字吐 ----
-// 服务端是**按行**给的，而程序一跑到某一步就会一口气刷好几行 —— 直接贴到面板上就是
-// "一段一段"。这里把到达的行先攒进缓冲区、再按帧慢慢放出来，看上去就是一串连续的字。
-// 积压越多吐得越快，所以永远不会越落越多（最多落后一两秒）。
-var rText = "", rPend = "", rTypeTimer = null, rCursorOn = false, rTickN = 0, rInstant = false;
-// 进度条用：本步内已经来了多少行输出、这一步是什么时候开始的
-var rStageLines = 0, rStageT0 = Date.now(), rLastStage = -1;
-var REDUCED = !!(window.matchMedia
-                 && window.matchMedia("(prefers-reduced-motion: reduce)").matches);
-function rRenderLog(){
-  var el = document.getElementById("rlog");
-  if (!el) return;
-  el.textContent = rText + (rTypeTimer ? (rCursorOn ? "▌" : " ") : "");
-  el.scrollTop = el.scrollHeight;
-}
-function rTyping(){
-  var n = Math.max(2, Math.ceil(rPend.length / 45));   // 每帧吐几个字（自适应）
-  rText += rPend.slice(0, n);
-  rPend = rPend.slice(n);
-  if (++rTickN % 15 === 0) rCursorOn = !rCursorOn;      // 光标约每半秒闪一次
-  if (!rPend){ clearInterval(rTypeTimer); rTypeTimer = null; rCursorOn = false; }
-  rRenderLog();
-}
-function rPush(lines){
-  var txt = lines.map(function(l){ return l + NL; }).join("");
-  rStageLines += lines.length;                 // 进度条要按"本步来了多少输出"蠕动
-  if (REDUCED || rInstant){ rText += txt; rRenderLog(); return; }
-  rPend += txt;
-  if (!rTypeTimer) rTypeTimer = setInterval(rTyping, 33);
-}
-function rSkip(){                                        // 点日志 = 不等了，直接铺完
-  if (!rPend) return;
-  rText += rPend; rPend = "";
-  if (rTypeTimer){ clearInterval(rTypeTimer); rTypeTimer = null; }
-  rCursorOn = false;
-  rRenderLog();
-}
-(function(){ var el = document.getElementById("rlog"); if (el) el.onclick = rSkip; })();
-function rEsc(s){ return String(s).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;"); }
-// 总进度条：步骤数给"骨架"，本步内的输出量与耗时给"蠕动"。
-// 为什么不能只按步骤跳：跑到某一步时会**一口气刷很多输出**，一步之内纹丝不动
-// 看起来就是"有输出了还停在 0%"（用户实测反馈）。蠕动用渐近曲线 —— 有输出就一直
-// 往前走，但永远越不过下一步的边界；长时间没输出（比如等模型吐字）也不会完全冻住。
-function rSetBar(st){
-  var total = ((st.stages || STAGES || []).length) || 1;
-  var cur = Math.max(0, Math.min(total, st.stage || 0));
-  var pct;
-  if (st.state === "done") {
-    pct = 100;                                   // 只有真跑完才给 100
-  } else {
-    var byOut  = 0.80 * (1 - Math.exp(-rStageLines / 25));                    // 输出驱动
-    var byTime = 0.50 * (1 - Math.exp(-(Date.now() - rStageT0) / 1000 / 240)); // 时间驱动（4 分钟走一半）
-    var sub = Math.min(0.92, Math.max(byOut, byTime));
-    pct = Math.min(99, Math.round((cur + sub) / total * 100));
-  }
-  var fill = document.getElementById("rbarfill"), bar = document.getElementById("rbar");
-  if (!fill || !bar) return;
-  fill.style.width = pct + "%";
-  fill.style.background = (st.state === "failed") ? "var(--bad)"
-                        : (st.state === "done") ? "var(--ok)" : "var(--accent)";
-  bar.setAttribute("aria-valuenow", String(pct));
-  var t = document.getElementById("rpct");
-  if (t) t.textContent = (st.state === "running")
-      ? (pct + "% · 第 " + Math.min(cur + 1, total) + "/" + total + " 步")
-      : (st.state === "done") ? "100% · 完成"
-      : (st.state === "failed") ? (pct + "% · 中止") : (pct + "%");
-}
-function rPaint(st){
-  var h = "";
-  (STAGES || []).forEach(function(lab, i){
-    var c = (i < st.stage) ? "#2e7d32" : (i === st.stage ? "#1565c0" : "#bbb");
-    h += "<span style='display:inline-block;padding:3px 9px;margin:2px;border-radius:11px;"
-       + "font-size:12px;color:#fff;background:" + c + "'>" + (i+1) + ". " + rEsc(lab) + "</span>";
-  });
-  // 换步了 → 本步的"蠕动量"清零（输出行数、起始时刻）
-  if (st.stage !== rLastStage){ rLastStage = st.stage; rStageLines = 0; rStageT0 = Date.now(); }
-  document.getElementById("rstages").innerHTML = h;
-  if (st.lines && st.lines.length) rPush(st.lines);
-  rSetBar(st);
-  document.getElementById("rmsg").textContent = (st.state === "running")
-      ? ("进行中　已等 " + Math.round((Date.now() - rT0) / 1000) + " 秒")
-      : ("状态：" + st.state + (st.report ? "" : "（没有产出报告，看下面日志）"));
-}
-// 报告链接：四个通道都带上；「下载报告」多一个 &dl=1（服务端据此发 attachment 头）
-function rFileUrl(){
-  return "/report/file?a=" + encodeURIComponent(rQ.ce) + "&b=" + encodeURIComponent(rQ.cc)
-       + "&c=" + encodeURIComponent(rQ.re) + "&d=" + encodeURIComponent(rQ.rc);
-}
-function rShowLinks(){
-  var u = rFileUrl();
-  document.getElementById("rlink").innerHTML =
-    "<a href='" + u + "' target='_blank' style='font-weight:bold'>▶ 打开报告</a>"
-    + "&nbsp;&nbsp;<a href='" + u + "&amp;dl=1'>⬇ 下载报告</a>";
-}
-function rPoll(){
-  fetch("/report/status?since=" + rSince).then(function(r){ return r.json(); }).then(function(st){
-    rSince = st.n || rSince;
-    if (!STAGES.length) STAGES = st.stages || [];
-    rPaint(st);
-    if (st.state === "running"){ rTimer = setTimeout(rPoll, 1000); return; }
-    clearTimeout(rTimer);
-    if (st.report){
-      rShowLinks();
-    }
-  }).catch(function(e){
-    document.getElementById("rmsg").textContent = "查询状态失败：" + e;
-    rTimer = setTimeout(rPoll, 3000);
-  });
-}
-function rVal(id){ return document.getElementById(id).value; }
-function startReport(){
-  var m = document.getElementById("rmsg");
-  rQ = {ce: rVal("r_ce"), cc: rVal("r_cc"), re: rVal("r_re"), rc: rVal("r_rc")};
-  var all = [rQ.ce, rQ.cc, rQ.re, rQ.rc];
-  if (all.some(function(x){ return !x; })){ m.textContent = "四个通道都要选"; return; }
-  if (new Set(all).size !== 4){ m.textContent = "四个通道必须各不相同（现在有重复）"; return; }
-  m.textContent = "已发送请求…";
-  fetch("/report/start?a=" + encodeURIComponent(rQ.ce) + "&b=" + encodeURIComponent(rQ.cc)
-        + "&c=" + encodeURIComponent(rQ.re) + "&d=" + encodeURIComponent(rQ.rc),
-        {method:"POST"})
-    .then(function(r){ return r.json(); })
-    .then(function(d){
-      m.textContent = d.msg;
-      if (!d.ok) return;
-      rText = ""; rPend = ""; rRenderLog();          // 新的一轮，面板清空重打
-      rStageLines = 0; rStageT0 = Date.now(); rLastStage = -1;
-      rSetBar({state: "running", stage: 0, stages: []});   // 进度条归零
-      document.getElementById("rlink").innerHTML = "";
-      rSince = 0; rT0 = Date.now(); STAGES = []; rPoll();
-    })
-    .catch(function(e){ m.textContent = "起不来：" + e; });
-}
-// ★ 2026-10-09：**页面加载时自动恢复**正在跑（或刚跑完）的任务。
-//   原来状态只存在 JS 内存里 —— 离开页面去看别的数据再回来，实时显示就"变回去了"。
-//   日志文件是从头记的，所以 since=0 就能把整段补回来。
-(function(){
-  fetch("/report/status?since=0").then(function(r){ return r.json(); }).then(function(st){
-    if (!st || (!st.lines || !st.lines.length)) return;
-    STAGES = st.stages || [];
-    rSince = st.n || 0;
-    rQ = {ce: st.ch_a || "", cc: st.ch_b || "", re: st.ch_c || "", rc: st.ch_d || ""};
-    rT0 = st.started_at ? Date.parse(String(st.started_at).replace(" ", "T")) : Date.now();
-    rText = ""; rPend = ""; rRenderLog();
-    rInstant = true;              // 恢复历史：直接铺，别把之前那几十行再"敲"一遍
-    rPaint(st);
-    rInstant = false;
-    if (st.state === "running"){ rTimer = setTimeout(rPoll, 1000); }
-    else if (st.report){
-      rShowLinks();
-    }
-  }).catch(function(){});
-})();
-
-</script>
-"""
-
-
-# 每个角色下拉的默认通道（对① = 长循环：10-1 实验 / 10-2 对比；对② = 倍率：10-3 实验 / 10-4 对比）
-ROLE_DEFAULTS = {
-    "ce": "10-1", "cc": "10-2", "re": "10-3", "rc": "10-4",
-}
-
-
-def report_card(recs: list[dict]) -> str:
-    """首页的生成报告卡片：四个下拉（角色固定），默认已填好对①/对②。"""
-    chans = []
-    for r in recs:
-        c = short_channel(str(r.get("channel") or ""))
-        if c and c not in chans:
-            chans.append(c)
-    chans.sort()
-    html = REPORT_CARD_TMPL
-    for role, want in ROLE_DEFAULTS.items():
-        opts = "".join(
-            f"<option value='{esc(c)}'{' selected' if c == want else ''}>{esc(c)}</option>"
-            for c in chans)
-        html = html.replace(f"<!--SEL_{role}-->", opts)
-    return html
 
 
 def short_channel(key: str) -> str:

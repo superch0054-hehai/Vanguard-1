@@ -446,6 +446,60 @@ RUN_CSS = """
 }
 """
 
+# 数据页 / 专属样式。
+# ★ 这是"老页面套新外壳"：console.CSS 整份是**整页**样式（含 body / 页头 / 页脚 / 水印），
+#   套进 ui_ai.shell 后不能整份搬 —— 整页底色/页头/页脚/水印都由外壳 ④ 管。
+#   这里只补数据页正文真正用到的那几类（横幅 / 状态卡 / 表格 / 按钮 / 小字），
+#   类名与老页面保持一致，于是正文可以**逐字保留**。
+# ★ 不含 .log / .pbar 等旧报告卡片的东西 —— 那卡片已移除，全站不许再出现黑底。
+DATA_CSS = """
+/* ---- 数据页 / ---- */
+.sub{color:var(--mut);font-size:13px;margin:0 0 4px}
+h2{font-size:17px;margin:34px 0 12px;padding-left:11px;color:var(--ink);
+   border-left:4px solid var(--accent);line-height:1.3}
+.banner{background:var(--line);border-radius:8px;padding:10px 14px;
+        font-size:13px;color:var(--mut);margin-bottom:18px}
+/* 数据口径警告 —— 要比普通 banner 显眼，因为它标的是"这个数字别直接用" */
+.banner.warn{background:color-mix(in srgb,var(--warn) 12%,transparent);
+             border-left:4px solid var(--warn);color:var(--fg);line-height:1.75}
+.banner.warn b{color:var(--warn)}
+.cards{display:flex;flex-wrap:wrap;gap:12px}
+.card{flex:1 1 150px;background:var(--panel);border:1px solid var(--line);
+      border-radius:12px;padding:14px 16px;box-shadow:0 1px 2px rgba(16,32,56,.05)}
+.card .k{font-size:12px;color:var(--mut);letter-spacing:.04em}
+.card .v{font-size:24px;font-weight:600;margin-top:4px}
+.ok{color:var(--ok)} .warn{color:var(--warn)} .bad{color:var(--bad)}
+table{width:100%;border-collapse:collapse;font-size:14px}
+th,td{text-align:left;padding:9px 10px;border-bottom:1px solid var(--line)}
+th{font-size:12px;color:var(--mut);font-weight:600;letter-spacing:.04em;
+   background:var(--tint)}
+tbody tr:hover td{background:var(--tint)}
+code{background:var(--line);padding:2px 6px;border-radius:5px;font-size:13px}
+button{font:inherit;padding:9px 16px;border-radius:8px;cursor:pointer;
+       border:1px solid var(--accent);background:var(--accent);color:#fff}
+button:hover:not(:disabled){filter:brightness(1.08)}
+button:disabled{opacity:.45;cursor:default}
+.muted{color:var(--mut);font-size:13px}
+/* 深色下 --accent 是**浅**蓝，白字压上去看不清 —— 换成深色字 */
+@media (prefers-color-scheme:dark){
+  button{color:#0b1a24}
+}
+"""
+
+# 报告页 /reports 专属样式：一张产物表 + 两个文字入口。
+REPORTS_CSS = """
+/* ---- 报告页 /reports ---- */
+.airunsum{margin:6px 0 0;color:var(--mut);font-size:13px}
+table{width:100%;border-collapse:collapse;font-size:14px;margin-top:12px}
+th,td{text-align:left;padding:9px 10px;border-bottom:1px solid var(--line)}
+th{font-size:12px;color:var(--mut);font-weight:600;letter-spacing:.04em;
+   background:var(--tint)}
+tbody tr:hover td{background:var(--tint)}
+td:last-child{white-space:nowrap}
+.muted{color:var(--mut);font-size:13px}
+h1{font-size:23px;margin:0 0 2px;color:var(--ink)}
+"""
+
 
 # ============================================================================
 # ⑦ 页面函数（每页一个，签名统一 (root, share_dir)；后面各页连在这后面）
@@ -497,7 +551,7 @@ def _card_body(a: dict, primary: bool, can_run: bool = True) -> str:
     return f"<div class='{cls}' data-action='{_esc(a['id'])}'>{head}{body}{btn}</div>"
 
 
-# 每个角色下拉的默认通道（与 console.ROLE_DEFAULTS 同一口径：对① 长循环 10-1/10-2，
+# 每个角色下拉的默认通道（口径与已移除的旧报告卡片一致：对① 长循环 10-1/10-2，
 # 对② 倍率 10-3/10-4）。数据里没有这个通道时不加 selected —— 浏览器会回落显示第一项，
 # 于是四个下拉**可能默认重复**；两道闸（前端去重 + 服务端去重）会拦住它。
 DEFAULT_PICK = {"a": "10-1", "b": "10-2", "c": "10-3", "d": "10-4"}
@@ -1131,3 +1185,57 @@ def render_ai_run(root: Path, share_dir, query: dict) -> bytes:
         f"<button type='button' class='aijump' id='aijump' onclick='aiJump()'>↓ 回到最新</button>"
         f"<script>var AIMODS = {_aimods_json()};{run_js()}</script>")
     return shell(root, "电芯 SOH 分析进度", "/ai", body, extra_css=RUN_CSS)
+
+
+# ---------------------------------------------------------------------------
+# 报告页 /reports：列出共享目录里已有的产物，给「打开 / 下载」。
+#   ★ 只读：把共享目录里**已有**的报告列出来 + 给链接，不生成任何东西。
+# ---------------------------------------------------------------------------
+REPORT_DIRS = ("报告任务", "报告任务-正式数据集")
+
+
+def _report_link(name: str) -> str:
+    """从产物文件名里还原出四通道，拼出「打开」链接。
+
+    文件名形如 SOH分析报告_10-1_vs_10-2_vs_10-3_vs_10-4.html（可能带 -正式数据集 后缀）。
+    ★ 拿不到通道时不硬猜 —— 退回不带参数的 /report/file（服务端有"发最新那份"的兜底）。
+    """
+    stem = name[len("SOH分析报告_"):-len(".html")] if name.startswith("SOH分析报告_") else ""
+    stem = stem.replace("-正式数据集", "")
+    parts = [x for x in stem.split("_vs_") if x] if stem else []
+    if len(parts) != 4:
+        return "/report/file"
+    q = "&".join(f"{k}={_esc(v)}" for k, v in zip("abcd", parts))
+    return f"/report/file?{q}"
+
+
+def _mtime(p: Path) -> str:
+    from datetime import datetime
+    return datetime.fromtimestamp(p.stat().st_mtime).strftime("%Y-%m-%d %H:%M")
+
+
+def render_reports(root: Path, share_dir) -> bytes:
+    """报告页：列出共享目录里最近的产物，给「打开 / 下载」。
+
+    ★ 只读：把共享目录里已有的报告列出来 + 给链接，不生成任何东西。
+    """
+    items = []
+    if share_dir:
+        for d in REPORT_DIRS:
+            for p in sorted((Path(share_dir) / d).glob("SOH分析报告*.html"),
+                            key=lambda x: x.stat().st_mtime, reverse=True)[:10]:
+                items.append(p)
+    if not items:
+        body = ("<h1>历史报告</h1>"
+                "<p class='muted'>还没有生成过报告 —— 去「分析」页跑一次。</p>")
+    else:
+        rows = "".join(
+            f"<tr><td>{_esc(p.name)}</td><td>{_esc(_mtime(p))}</td>"
+            f"<td><a href='{_report_link(p.name)}' target='_blank'>▶ 打开</a>　"
+            f"<a href='{_report_link(p.name)}&amp;dl=1'>⬇ 下载</a></td></tr>"
+            for p in items)
+        body = ("<h1>历史报告</h1><div class='airunsum'>共 "
+                f"{len(items)} 份（最近的排在前面）</div>"
+                "<table><tr><th>文件</th><th>生成时间</th><th></th></tr>"
+                + rows + "</table>")
+    return shell(root, "历史报告", "/reports", body, extra_css=REPORTS_CSS)

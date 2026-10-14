@@ -22,6 +22,8 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
+import ui_ai      # 只为拿 BRAND：数据页已套新外壳，标题/页头用的是新品牌名
+
 DATA = Path("_console_test_data")
 SHARE = Path("_console_test_share")      # 假装是共享目录（里面放一份"已生成的报告"）
 BAR = "=" * 66
@@ -195,7 +197,8 @@ def main() -> int:
         print(BAR)
         print("③ 数据渲染对不对")
         print(BAR)
-        c.ok("BatteryLab 数据控制台" in home, "标题正确")
+        c.ok(f"<title>数据 · {ui_ai.BRAND}</title>" in home,
+             "★ 标题是新外壳的（数据 · 平台名），不再有旧页头")
         c.ok("27-188-10-1" in home and "27-188-10-2" in home, "两个通道都列出来了")
         c.ok("D:测试数据黄坤1" in home, "条码显示出来了")
         # ★ 关键：页面必须显示"现算"的指标，不是 manifest 里采集时缓存的旧值。
@@ -342,14 +345,19 @@ def main() -> int:
              "★ 参数不全时兜底发最新那份（不因少一个参数就 404）")
         c.ok("还没有报告" in get(base + "/report/file?a=&b=")[1],
              "一个参数都不给 → 明确说「还没有报告」")
+        # ★ 数据页的「打开 / 下载」两个按钮随旧报告卡片一起移除（报告职责交给 /ai）；
+        #   这两个入口现在由**报告页 /reports**给（等价断言见 selftest_ui_ai ㉑）。
+        #   这里只取一次数据页 HTML，给下面 ⑧ 的"新外壳"断言用。
         _c4, _h4, home2 = get_full(base + "/")
-        c.ok("下载报告" in home2 and "打开报告" in home2,
-             "★ 页面上两个按钮都在（打开 = 看，下载 = 存）")
 
         print()
         print(BAR)
-        print("⑧ 界面：校徽 / 水印 / 页脚 / 逐字吐字")
+        print("⑧ 新外壳：校徽 / 水印 / 页脚（旧报告卡片已移除）")
         print(BAR)
+        # ★ 旧的「生成报告」卡片（四个下拉 + 黑底日志面板 + 进度条 + 逐字吐字）整块移除：
+        #   同一件事不该有两套入口/两套进度显示，它的职责已由 /ai → /ai/run 接管。
+        #   那些元素（rlog/rbar/rpct/rPush/rTyping/rSetBar/rPoll）的等价断言已经
+        #   在 selftest_ui_ai 里对 /ai/run 重建（⑪ 进度页 / ㉑ 数据页）。
         _uri = re.search(r'--seal:url\("data:image/png;base64,([^"]+)"\)', home2)
         c.ok(_uri is not None and len(_uri.group(1)) > 8000,
              "★ 校徽真的内嵌进去了（不是空占位）",
@@ -357,31 +365,10 @@ def main() -> int:
         c.ok(home2.count("data:image/png;base64,") == 1,
              "★ 校徽整页只有一份（走 CSS 变量 --seal 复用）",
              str(home2.count("data:image/png;base64,")))
-        c.ok('class="seal"' in home2 and 'class="wm"' in home2,
+        # 页头的校徽属性走单引号（ui_ai 的 HTML 风格），水印那层走外壳模板的双引号。
+        c.ok("class='seal'" in home2 and 'class="wm"' in home2,
              "页头一枚校徽 + 背景一枚水印（同一张图）")
         c.ok("河海大学" in home2, "页头/页脚署了学校名")
-        # 逐字吐字：日志必须先攒进缓冲区再按帧放，不能再整行贴上去（那正是"一段一段"）
-        c.ok("function rPush(" in home2 and "function rTyping(" in home2,
-             "★ 实时产出是攒进缓冲逐字放（rPush / rTyping）")
-        c.ok("el.textContent += l + NL" not in home2,
-             "★ 没有残留「整行直接贴上去」的老写法")
-        c.ok("prefers-reduced-motion" in home2,
-             "尊重系统「减少动态效果」：那种情况下不逐字、直接铺")
-        # 传统进度条：底槽 + 填充 + 百分比，跟着状态走
-        c.ok('id="rbar"' in home2 and 'id="rbarfill"' in home2 and 'id="rpct"' in home2,
-             "★ 报告卡片有总进度条（底槽 + 填充 + 百分比）")
-        c.ok('role="progressbar"' in home2,
-             "进度条带无障碍语义（role=progressbar）")
-        c.ok("function rSetBar(" in home2 and "rSetBar(st);" in home2,
-             "★ 进度条随状态更新（rPaint 里调 rSetBar）")
-        # 有输出却停在 0% 的回归：第一步必须是**开头的准备工序**（同步脚手架 / 比数据新鲜度），
-        # 因为那段时间就在刷输出；并且本步内要随输出蠕动，不能只等步骤跳变。
-        _c5, _h5, js5 = get_full(base + "/report/status?since=0")
-        _labs = (json.loads(js5).get("stages") or [])
-        c.ok(len(_labs) == 7 and "环境自检" in _labs[0],
-             "★ 进度条 7 步：第一步是开头的准备工序（否则有输出却显示 0%）", str(_labs))
-        c.ok("rStageLines" in home2 and "Math.exp" in home2,
-             "★ 进度条在本步内随「输出量 / 耗时」蠕动（不只是步骤跳变）")
 
         print()
         print(BAR)
