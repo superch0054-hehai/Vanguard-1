@@ -2,6 +2,7 @@
 # -*- coding: utf-8 -*-
 """ui_ai.py 的离线测试。复用 selftest_console 的 Checker 与相对路径常量。"""
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -615,11 +616,35 @@ def add_figures() -> None:
             "<svg xmlns='http://www.w3.org/2000/svg' width='10' height='10'/>", encoding="utf-8")
 
 
+def add_leak_fixture() -> bool:
+    """造一个**本该被拦住**的泄露场景，返回"符号链接建出来了吗"。
+
+    图目录里放一个符号链接 leak.svg → 图目录外的真 svg。
+    它的名字既没有分隔符也没有 ..、后缀也是 .svg、resolve() 后也确实是个真文件 ——
+    唯一能拦住它的就是"解析后必须仍在图目录里（parent == base）"那条。
+
+    ⚠ 没有这个夹具时，穿越断言会"因为别的原因"（is_file() 扑空）通过 —— 实测如此，
+      那样那 12 条断言根本没钉住真正要验的防线。
+    """
+    fig = SHARE / "报告任务" / "图"
+    fig.mkdir(parents=True, exist_ok=True)
+    (SHARE / "报告任务" / "secret.svg").write_text(
+        "<svg>TOP-SECRET-OUTSIDE-FIGDIR</svg>", encoding="utf-8")
+    link = fig / "leak.svg"
+    try:
+        if link.exists() or link.is_symlink():
+            link.unlink()
+        os.symlink("../secret.svg", link)     # Windows 上需要权限/开发者模式；不行就跳过这条
+    except (OSError, NotImplementedError):
+        return False
+    return True
+
+
 def test_figures() -> int:
-    """★ 报告图：/ai/figs 列名、/ai/fig 转发、**目录穿越一律 404**。
+    """★ 报告图：/ai/figs 列名、/ai/fig 转发、**目录穿越一律 404**、加固响应头。
 
     ⚠ get_full() 的签名是 (status, headers, body) —— 不是 (status, body, headers)，
-      取值时别把两个接反（接反了 ctype.get 会当场 AttributeError）。
+      取值时别把两个接反（接反了 hdrs.get 会当场 AttributeError）。
     """
     c = Checker(); add_figures()
     port = free_port(); base = f"http://127.0.0.1:{port}"
@@ -636,6 +661,12 @@ def test_figures() -> int:
         c.ok(code == 200 and "svg" in body, "★ 合法图名 → 200 + svg", str(code))
         c.ok("svg" in (hdrs.get("Content-Type") or ""), "★ 响应的 Content-Type 是 svg",
              str(hdrs.get("Content-Type")))
+        # ①b 加固头（防"直接导航到 /ai/fig"时的存储型 XSS）
+        c.ok((hdrs.get("X-Content-Type-Options") or "").lower() == "nosniff",
+             "★ 带 X-Content-Type-Options: nosniff", str(hdrs.get("X-Content-Type-Options")))
+        csp = hdrs.get("Content-Security-Policy") or ""
+        c.ok("default-src 'none'" in csp and "style-src 'unsafe-inline'" in csp,
+             "★ 带收紧的 CSP（default-src 'none'）", csp)
         # ② 列表接口
         code2, js2 = get(base + "/ai/figs")
         c.ok(code2 == 200 and sorted(json.loads(js2).get("names") or []) == sorted(names),
@@ -651,6 +682,33 @@ def test_figures() -> int:
         for b in bad:
             c.ok(ui_ai.figure_rel(SHARE, b) is None, f"★ figure_rel 直接拒绝 {b!r}")
         c.ok(ui_ai.figure_rel(SHARE, names[0]) is not None, "合法名字 figure_rel 能解析到文件")
+        # ⑤ ★ 真正承重的那条防线：图目录里指向**图目录外**的符号链接必须被拒。
+        #    ⚠ 去掉 parent != base 这条断言就会读到 TOP-SECRET（这是本测试的核心证据）。
+        if add_leak_fixture():
+            c.ok(ui_ai.figure_rel(SHARE, "leak") is None,
+                 "★ 指向图目录外的符号链接必须被拒（唯一拦住它的是 parent==base）")
+            code4, body4 = get(base + "/ai/fig?name=leak")
+            c.ok(code4 == 404 and "TOP-SECRET" not in body4,
+                 "★ 走 HTTP 也读不到图目录外的内容", f"{code4} / {body4[:60]}")
+            # ⑥ 列表与白名单同一把尺：取不出来的名字不许列出来（否则点了静默 404）
+            c.ok("leak" not in ui_ai.figure_names(SHARE),
+                 "★ /ai/figs 不列出取不出来的名字（图目录外的软链）",
+                 str(ui_ai.figure_names(SHARE)))
+        else:
+            print("  SKIP  符号链接夹具在本机建不出来（Windows 需要权限），已跳过")
+        # ⑦ 名为 *.svg 的**目录**不许被列出来（glob 会连目录一起匹配）
+        (SHARE / "报告任务" / "图" / "dir.svg").mkdir(exist_ok=True)
+        c.ok("dir" not in ui_ai.figure_names(SHARE) and ui_ai.figure_rel(SHARE, "dir") is None,
+             "★ 名为 *.svg 的目录既不列出、也取不到", str(ui_ai.figure_names(SHARE)))
+        # ⑧ （可选）FIFO：is_file() 是 S_ISREG，应能挡住"阻塞读"的 DoS。建不出来就跳过。
+        if hasattr(os, "mkfifo"):
+            try:
+                os.mkfifo(SHARE / "报告任务" / "图" / "pipe.svg")
+                c.ok(ui_ai.figure_rel(SHARE, "pipe") is None, "★ FIFO 不是普通文件 → 拒")
+            except OSError:
+                print("  SKIP  本机建不出 FIFO，已跳过")
+        else:
+            print("  SKIP  本机没有 os.mkfifo（Windows），已跳过 FIFO 项")
     finally:
         proc.terminate()
         try:
@@ -703,6 +761,11 @@ function makeEl(id, tag) {
     getAttribute: (k) => (k in el._attrs ? el._attrs[k] : null),
     removeAttribute: (k) => { delete el._attrs[k]; },
     appendChild: (c) => { el.children.push(c); return c; },
+    removeChild: (c) => {
+      const i = el.children.indexOf(c);
+      if (i >= 0) el.children.splice(i, 1);
+      return c;
+    },
     insertAdjacentHTML: (pos, html) => {
       const m = /<div class='([^']*)'>/.exec(html);
       const div = makeEl('line', 'div');
@@ -889,8 +952,8 @@ const out = {};
   out.metrics_stage1_cells = h.els.aimet.children.length;
   out.metrics_stage1_on = h.els.aimet.className.indexOf('on') >= 0;
 }
-{ /* ⑫ 报告图：stage=0 不拉；stage>=1 拉到就长出来；再拉只补新的（逐个出现） */
-  const h = boot({ figs: [['figA', 'figB'], ['figA', 'figB', 'figC']] });
+{ /* ⑫ 报告图：stage=0 不拉；stage>=1 拉到就长出来；★ 名字插在中间时不许漏、不许重复 */
+  const h = boot({ figs: [['figA', 'figC'], ['figA', 'figB', 'figC']] });
   paint(h, { state: 'running', stage: 0, stages: STAGES, lines: [], n: 0 });
   out.figs_stage0 = { n: h.els.aifigs.children.length };
   paint(h, { state: 'running', stage: 1, stages: STAGES, lines: [], n: 0 });
@@ -1022,22 +1085,23 @@ def test_run_js_behaviour() -> int:
     c.ok(ro["metrics_stage1_hidden"] is False and ro["metrics_stage1_on"] is False,
          "★ reduced-motion：直接显示、不做逐格错开",
          str((ro["metrics_stage1_hidden"], ro["metrics_stage1_on"])))
-    # ⑫ 报告图：跑到第 2 个模块才拉、逐个出现、重复拉不重复加
+    # ⑫ 报告图：跑到第 2 个模块才拉、按名字去重、新名字插在中间也不许漏/重复
     c.ok(o["figs_stage0"]["n"] == 0,
          "★ stage=0（还没跑到那一步）→ 不去拉图（#aifigs 空）", str(o["figs_stage0"]))
     c.ok(o["figs_stage1"]["n"] == 2 and o["figs_stage1"]["tags"] == ["FIGURE", "FIGURE"],
          "★ stage>=1 拉到 2 张 → #aifigs 里出现 2 个 figure",
          json.dumps(o["figs_stage1"], ensure_ascii=False))
-    c.ok(o["figs_stage1"]["srcs"] == ["/ai/fig?name=figA", "/ai/fig?name=figB"],
+    c.ok(o["figs_stage1"]["srcs"] == ["/ai/fig?name=figA", "/ai/fig?name=figC"],
          "★ 每个 figure 的 img.src 走 /ai/fig?name=（名字已编码）", str(o["figs_stage1"]["srcs"]))
-    c.ok(o["figs_stage1"]["caps"] == ["figA", "figB"], "★ 图注就是图名",
+    c.ok(o["figs_stage1"]["caps"] == ["figA", "figC"], "★ 图注就是图名",
          str(o["figs_stage1"]["caps"]))
-    c.ok(o["figs_second"]["n"] == 3,
-         "★ 再拉一次拿到 3 张 → 只新增 1 个（已在的不重复添加）",
+    # ★ 核心：第二轮 figB **插在中间**。按下标去重会漏掉 figB、还把 figC 重复画一遍。
+    c.ok(o["figs_second"]["n"] == 3 and len(set(o["figs_second"]["srcs"])) == 3,
+         "★ 第二轮新名字插在中间 → 仍是 3 个 figure 且不重复（下标去重会漏 figB + 重复 figC）",
          json.dumps(o["figs_second"], ensure_ascii=False))
-    c.ok(o["figs_second"]["srcs"] == ["/ai/fig?name=figA", "/ai/fig?name=figB",
-                                      "/ai/fig?name=figC"],
-         "★ 新增的那张接在后面，顺序稳定", str(o["figs_second"]["srcs"]))
+    c.ok(o["figs_second"]["srcs"] == ["/ai/fig?name=figA", "/ai/fig?name=figC",
+                                      "/ai/fig?name=figB"],
+         "★ 只补了缺的 figB（追加在尾部），已在的两张原样不动", str(o["figs_second"]["srcs"]))
     return c.report()
 
 

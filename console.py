@@ -782,11 +782,14 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):  # 少刷屏
         sys.stderr.write("  %s\n" % (fmt % args))
 
-    def _send(self, body: bytes, code: int = 200, ctype="text/html; charset=utf-8"):
+    def _send(self, body: bytes, code: int = 200, ctype="text/html; charset=utf-8",
+              headers: dict | None = None):
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        for k, v in (headers or {}).items():
+            self.send_header(k, v)
         self.end_headers()
         self.wfile.write(body)
 
@@ -945,7 +948,12 @@ class Handler(BaseHTTPRequestHandler):
         except OSError:
             self._send(page("读不了", "<h1>读不了这张图</h1>"), 404)
             return
-        self._send(data, 200, "image/svg+xml; charset=utf-8")
+        # ★ 直接用浏览器导航到本路由时，SVG 会拿到**顶层上下文、且与控制台同源**。
+        #   今天这些 SVG 都是 figures.py 生成的（文本过了 esc），但共享目录可写 ——
+        #   nosniff + 关掉脚本/外链，让"将来某个生产者写了裸 SVG"没有立足点。
+        self._send(data, 200, "image/svg+xml; charset=utf-8",
+                   {"X-Content-Type-Options": "nosniff",
+                    "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'"})
 
     def do_GET(self):
         u = urlparse(self.path)
