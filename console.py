@@ -212,6 +212,45 @@ def resolve_soh(root: Path, rec: dict) -> dict:
     return rec.get("soh") or {}
 
 
+def latest_dataset(root: Path, short: str) -> Path | None:
+    """该通道**当前**那个数据集目录。
+
+    ★ 为什么不能"取 manifest 里第一条匹配该通道的"：一个通道历史上跑过很多次测试
+      （盒子上 10-1 就有 testid 247 / 263 / 282 三个），第一条是**最老**的那个 ——
+      拿它当现状会显示过期数字。2026-10-15 真机实测踩到：新界面上 10-1 显示
+      "1 圈 / 0.0009 mAh / 首效 57%"，而当前那份是 92 圈、0.5977 mAh、首效 89.45。
+    ★ 规则必须与 `report_pack.load_cell()` 一致（那边也是 live → 正式、同目录取 tids[-1]）——
+      否则同一颗电芯会在页面上和报告里有两个说法，而这**从结果上看不出来**。
+    """
+    full = next((str(r.get("channel") or "") for r in load_manifest(root)
+                 if short_channel(str(r.get("channel") or "")) == short), "")
+    if not full:
+        return None
+    for base in (root / "live", root):
+        d = base / f"channel={full}"
+        if not d.is_dir():
+            continue
+        tids = sorted(int(x.name.split("=")[1]) for x in d.glob("testid=*")
+                      if x.name.split("=")[1].isdigit())
+        if tids:
+            return d / f"testid={tids[-1]}"
+    return None
+
+
+def channel_soh(root: Path, short: str) -> dict:
+    """该通道**当前**数据集的 SOH —— 用 steps.csv **现算**（`probe.soh_preview`），不读缓存值。"""
+    d = latest_dataset(root, short)
+    sp = (d / "steps.csv") if d else None
+    if not sp or not sp.exists():
+        return {}
+    try:
+        rows = load_steps(sp)
+        fresh = soh_preview(rows) if rows else {}
+    except Exception:
+        return {}
+    return fresh if fresh.get("available") else {}
+
+
 def retention_caveat(soh: dict) -> float | None:
     """首圈是化成（预充）循环时，返回「首圈 ÷ 后续圈中位数」的倍数，否则 None。
 

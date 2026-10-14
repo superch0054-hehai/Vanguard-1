@@ -178,6 +178,17 @@ def _json_of(s: str):
         return None
 
 
+def no_md_asterisks(html: str) -> bool:
+    """正文里不许出现裸 `**`（项目纪律 B8：Markdown 加粗没被渲染，会原样显示）。
+
+    ★ 只看**正文**：`<style>`/`<script>` 里的 `**` 是注释与字符串，不显示。
+      （2026-10-15 自己写说明行时又写了一次 `**当前**`，真机上就那样显示出来了。）
+    """
+    t = re.sub(r"<style[\s\S]*?</style>", "", html)
+    t = re.sub(r"<script[\s\S]*?</script>", "", t)
+    return "**" not in t
+
+
 def test_shell() -> int:
     c = Checker()
     print(BAR); print("① 统一外壳"); print(BAR)
@@ -292,6 +303,15 @@ def test_home() -> int:
          "★ 深色模式给了整页底色与标题墨色（否则标题在白底上变白、看不见）")
     c.ok(home.count("#0b2d45") == 1,
          "★ 标题色只在 :root 里定义一次，其余一律 var(--ink)", str(home.count("#0b2d45")))
+    # 一大三小的对齐：大卡要撑满整行、三张小卡保持内容高度。
+    # ⚠ 这条只是"防手滑改回去"的警戒线 —— 真正的效果（左右齐不齐、有没有留白）只能肉眼看：
+    #   2026-10-15 真机截图才发现大卡比右列矮 85px、右下空一块。
+    # ⚠ 只查 `.aicards{…}` 这条规则本身 —— 别拿整页找关键字：CSS 注释里也写着 align-items:start
+    #   （第一版就这么写的，于是恒红，等于把注释当证据）。
+    _cards = re.search(r"\.aicards\{[^}]*\}", home)
+    c.ok(_cards is not None and "align-items:start" not in _cards.group(0)
+         and ".aiside3{display:grid;gap:10px;align-content:start}" in home,
+         "★ 一大三小：大卡撑满整行、小卡保持内容高度（改了要重新肉眼验一遍）")
     return c.report()
 
 
@@ -617,6 +637,51 @@ def test_metrics() -> int:
          str(html.count("data-cell=")))
     c.ok(">循环数<" in html and "mAh" in html and "mΩ" in html and "%" in html,
          "行名与三个单位都在")
+    return c.report()
+
+
+def test_metrics_newest_dataset() -> int:
+    """★ 一个通道有多份数据集时，指标表必须用**当前**那份 —— 不是 manifest 里的第一条。
+
+    2026-10-15 真机踩到：盒子上 10-1 有 247/263/282 三份，"第一条"是最老那份
+    ⇒ 页面显示「1 圈 / 0.0009 mAh」，而当前那份是 92 圈 / 0.5977 mAh（跟报告打架，
+    而且**从页面上看不出来是哪份**）。这条测试把"取当前那份"钉死。
+    """
+    c = Checker()
+    print(BAR); print("㉓ 指标表取「当前那份」数据集（不是最老的）"); print(BAR)
+    root = Path("_console_test_pick")
+    shutil.rmtree(root, ignore_errors=True)
+    root.mkdir(parents=True)
+
+    def mk(tid: int, cap: float, cyc: int) -> dict:
+        d = root / "channel=27-188-10-9" / f"testid={tid}"
+        d.mkdir(parents=True)
+        lines = ["startseqid,endseqid,stepid,cycleid,steptype,cap,eng,dcir"]
+        for i in range(1, cyc + 1):
+            lines.append(f"{i*2},{i*2},1,{i},dc,{cap},0.001,1000")
+            lines.append(f"{i*2+1},{i*2+1},2,{i},cc,{cap},0.001,1000")
+        (d / "steps.csv").write_text("\n".join(lines) + "\n", encoding="utf-8")
+        return {"key": f"27-188-10-9|{tid}", "channel": "27-188-10-9",
+                "testid": str(tid), "dir": f"channel=27-188-10-9/testid={tid}",
+                "collected_at": "2026-01-01T00:00:00", "barcode": ""}
+
+    old = mk(247, 0.000947, 1)      # 老那份：1 圈 + 容量极小（真机上"最老数据"的样子）
+    new = mk(282, 0.597, 5)         # 当前那份：5 圈 + 正常容量
+    (root / "manifest.jsonl").write_text(
+        "\n".join(json.dumps(r, ensure_ascii=False) for r in (old, new)) + "\n",
+        encoding="utf-8")
+
+    rows = ui_ai.metrics_rows(root, ["10-9"])
+    c.ok(rows[0][1] == "5", "★ 循环数取当前那份（5），不是最老那份（1）", rows[0][1])
+    c.ok(rows[1][1] == "597.0", "★ 首圈容量也是当前那份的（0.597 Ah → 597.0 mAh）", rows[1][1])
+    c.ok(ui_ai.dataset_labels(root, ["10-9"]) == "10-9/282",
+         "★ 表头写清用的是哪一份（一个通道好几份时，页面上必须说得出）",
+         ui_ai.dataset_labels(root, ["10-9"]))
+    c.ok("10-9/282" in ui_ai.metrics_html(root, ["10-9"]),
+         "那句说明真的渲染进了 HTML")
+    c.ok(no_md_asterisks(ui_ai.metrics_html(root, ["10-9"])),
+         "★ 指标表正文里没有裸 `**`（B8：会被原样显示出来）")
+    shutil.rmtree(root, ignore_errors=True)
     return c.report()
 
 
@@ -1545,7 +1610,8 @@ if __name__ == "__main__":
           | test_pick_panel() | test_pick_panel_empty() | test_run_start()
           | test_run_page() | test_run_page_aimods()
           | test_run_js_behaviour() | test_aimods_escaping()
-          | test_metrics() | test_metrics_in_page() | test_figures()
+          | test_metrics() | test_metrics_newest_dataset() | test_metrics_in_page()
+          | test_figures()
           | test_cancel_logic() | test_pid_is_report_task() | test_cancel_e2e()
           | test_data_and_reports() | test_report_link())
     raise SystemExit(rc)

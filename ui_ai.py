@@ -57,7 +57,7 @@ REPORT_DIRS = ("报告任务", "报告任务-正式数据集")
 #     两条路由都已落地（Task 5 / Task 10）。
 ACTIONS = [
     {"id": "report", "title": "生成 SOH 分析报告",
-     "desc": "读取最新数据 → 计算指标 → 大模型撰写判断 → 校验 → 生成完整报告。约 1 分半，过程可见。",
+     "desc": "读取最新数据 → 计算指标 → 大模型撰写判断 → 校验 → 生成完整报告。约 1~2 分钟，过程可见。",
      "href": "/ai/run", "primary": True},
     {"id": "data", "title": "电池数据总览",
      "desc": "逐圈曲线、容量与库伦效率", "href": "/"},
@@ -289,8 +289,11 @@ HOME_CSS = """
 .aigq button:hover{filter:brightness(1.08)}
 .aiqtip{text-align:center;color:var(--mut);font-size:12.5px;margin:9px 0 0}
 .aisec-t{text-align:center;font-size:14px;font-weight:700;color:var(--ink);margin:26px 0 12px}
-.aicards{display:grid;grid-template-columns:1.15fr 1fr;gap:10px;align-items:start}
-.aiside3{display:grid;gap:10px}
+/* 一大三小：大卡**撑满整行**（按钮因此落到底部）、三张小卡保持内容高度。
+   ⚠ 2026-10-15 真机截图才发现：原来写了 align-items:start，大卡只有 155px 而右列 240px
+     → 大卡下方空着一块、左右不齐。这条只能靠肉眼看，静态断言看不出来。 */
+.aicards{display:grid;grid-template-columns:1.15fr 1fr;gap:10px}
+.aiside3{display:grid;gap:10px;align-content:start}
 .aicardmain{background:linear-gradient(150deg,#e6f3fc,#f2f9fe);border:1px solid #cfe6f6;
             border-radius:14px;padding:16px;display:flex;flex-direction:column;
             justify-content:space-between}
@@ -571,7 +574,8 @@ def _card_body(a: dict, primary: bool, can_run: bool = True) -> str:
             btn = ("<button type='button' class='aibtn' disabled "
                    "title='还没有采集到任何数据，无法开始分析'"
                    ">暂无数据，无法开始</button>")
-    return f"<div class='{cls}' data-action='{_esc(a['id'])}'>{head}{body}{btn}</div>"
+    return (f"<div class='{cls}' data-action='{_esc(a['id'])}'>"
+            f"<div class='aicardtop'>{head}{body}</div>{btn}</div>")
 
 
 # 每个角色下拉的默认通道（口径与已移除的旧报告卡片一致：对① 长循环 10-1/10-2，
@@ -1064,14 +1068,13 @@ _METRIC_ROWS = (("循环数", "cycle_count", 0),
 
 
 def _soh_by_channel(root: Path, chs: list[str]) -> dict:
-    """{短通道名: resolve_soh(...)}。取不到数据集就记 {}（缺值一律显示 —）。"""
+    """{短通道名: console.channel_soh(...)}。
+
+    ★ 走 channel_soh（该通道**当前**那份数据集、现算），不是"manifest 第一条匹配的" ——
+      一个通道历史上有很多次测试，第一条是最老那份（见 metrics_rows 的注释）。
+    """
     c = _c()
-    out: dict = {}
-    for short in chs:
-        rec = next((r for r in c.load_manifest(root)
-                    if c.short_channel(str(r.get("channel") or "")) == short), None)
-        out[short] = c.resolve_soh(root, rec) if rec else {}
-    return out
+    return {short: c.channel_soh(root, short) for short in chs}
 
 
 def metrics_rows(root: Path, chs: list[str]) -> list[list[str]]:
@@ -1079,8 +1082,11 @@ def metrics_rows(root: Path, chs: list[str]) -> list[list[str]]:
 
     ★ 比容量（mAh·g⁻¹）要质量，而质量在本项目是"人给的 / 报告里暂定 2 mg"，
       页面**不擅自折算**（AGENTS.md 五、数据口径）。
-    ★ 数据来源 = console.resolve_soh()：它优先用 steps.csv **现算**（probe.soh_preview），
-      所以这里的数和报告 / 数据集页永远一致 —— 口径只有一处，别在这儿重算。
+    ★ 数据来源 = console.channel_soh()：它取该通道**当前**那个数据集（live 优先、同目录取最大
+      testid —— 与 report_pack.load_cell 同口径）、并用 steps.csv **现算**（probe.soh_preview）。
+      ⚠ 2026-10-15 真机踩到：原来取的是"manifest 里第一条匹配该通道的"记录，而一个通道
+        历史上有很多次测试（10-1 有 247/263/282 三个）⇒ 页面显示的是**最老**那份的数字，
+        与报告对不上（10-1 显示 1 圈 / 0.0009 mAh，实际 92 圈 / 0.5977 mAh）。
     ★ 缺值一律 "—"（不许拿默认值凑、不许显示 None）。
     """
     soh = _soh_by_channel(root, chs)
@@ -1091,14 +1097,25 @@ def metrics_rows(root: Path, chs: list[str]) -> list[list[str]]:
             return "—"
         return f"{float(v):.0f}" if nd == 0 else f"{float(v):.{nd}f}"
 
+    def big(v) -> str:
+        """内阻这类量可能是 1e5~1e6 —— 用千分位，别掉进科学计数法（2.40028e+06 没人看得懂）。"""
+        return "—" if v is None else f"{float(v):,.0f}"
+
     out = [[name, *[num(s, key, nd) for s in chs]] for name, key, nd in _METRIC_ROWS]
     out.append(["内阻 DCIR 首→末 / mΩ",
-                *["—" if soh[s].get("dcir_first_mohm") is None
-                  else f"{float(soh[s]['dcir_first_mohm']):g} → "
-                       + ("—" if soh[s].get("dcir_last_mohm") is None
-                          else f"{float(soh[s]['dcir_last_mohm']):g}")
+                *[f"{big(soh[s].get('dcir_first_mohm'))} → {big(soh[s].get('dcir_last_mohm'))}"
                   for s in chs]])
     return out
+
+
+def dataset_labels(root: Path, chs: list[str]) -> str:
+    """表头那句"数据取自哪一份" —— 一个通道有好几个数据集，必须说清用的是哪一个。"""
+    c = _c()
+    parts = []
+    for s in chs:
+        d = c.latest_dataset(root, s)
+        parts.append(f"{s}/{d.name.split('=')[-1]}" if d else f"{s}/—")
+    return "、".join(parts)
 
 
 def metrics_html(root: Path, chs: list[str]) -> str:
@@ -1112,8 +1129,9 @@ def metrics_html(root: Path, chs: list[str]) -> str:
         for r in rows)
     return (f"<div class='aimet' id='aimet' hidden><h5>四颗电芯关键指标</h5>"
             f"<table class='aimett'><tr><th>指标</th>{head}</tr>{body}</table>"
-            f"<div class='aimetnote'>比容量（mAh·g⁻¹）需要活性物质质量，本页不折算；"
-            f"报告里按工艺参数折算。数字由当前数据现算，与报告、数据集页同源。</div></div>")
+            f"<div class='aimetnote'>数据取自各通道「当前」那份数据集："
+            f"{_esc(dataset_labels(root, chs))}（与报告的取数口径一致）。"
+            f"比容量（mAh·g⁻¹）需要活性物质质量，本页不折算、报告里按工艺参数折算。</div></div>")
 
 
 # ---------------------------------------------------------------------------
