@@ -28,3 +28,5 @@ __pycache__/
 .vscode/
 .idea/
 .DS_Store
+# 头脑风暴演示（brainstorm 可视化伴侣的临时会话目录）
+.superpowers/
