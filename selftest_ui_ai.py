@@ -1,12 +1,34 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """ui_ai.py 的离线测试。复用 selftest_console 的 Checker 与相对路径常量。"""
+import subprocess
+import sys
+import time
+
 import console
 import ui_ai
-from selftest_console import Checker, DATA, SHARE
+from selftest_console import Checker, DATA, SHARE, free_port, get
 
 BAR = "=" * 66
 ui_ai.bind(console)
+
+
+def start_server(port: int):
+    return subprocess.Popen(
+        [sys.executable, "console.py", "--data-dir", str(DATA),
+         "--share-dir", str(SHARE), "--port", str(port)],
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+
+
+def wait_up(base: str) -> bool:
+    for _ in range(50):
+        try:
+            if get(base + "/health")[0] == 200:
+                return True
+        except Exception:
+            pass
+        time.sleep(0.2)
+    return False
 
 
 def test_shell() -> int:
@@ -58,6 +80,25 @@ def test_modules() -> int:
     return c.report()
 
 
+def test_routes() -> int:
+    c = Checker()
+    port = free_port(); base = f"http://127.0.0.1:{port}"
+    proc = start_server(port)
+    try:
+        if not wait_up(base):
+            c.ok(False, "服务起不来"); return c.report()
+        print(BAR); print("③ 路由：/ai 通了吗"); print(BAR)
+        code, home = get(base + "/ai")
+        c.ok(code == 200, "/ai 返回 200", str(code))
+        c.ok(ui_ai.BRAND in home, "/ai 页头有平台名")
+        c.ok("</html>" in home, "/ai 是完整页面")
+        code2, home2 = get(base + "/")
+        c.ok(code2 == 200 and "27-188-10-1" in home2, "旧的 / 没被弄坏（数据集仍列出来）")
+    finally:
+        proc.terminate(); proc.wait(timeout=5)
+    return c.report()
+
+
 if __name__ == "__main__":
-    rc = test_shell() | test_modules()
+    rc = test_shell() | test_modules() | test_routes()
     raise SystemExit(rc)

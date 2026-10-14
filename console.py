@@ -40,6 +40,7 @@ from figures import (MASS_G, CycleChart, ce_never_healthy, cycles_of, load_steps
 from make_share import first_cycle_outlier_ratio
 from neware_client import STEPTYPE_NAMES
 from probe import soh_preview
+import ui_ai
 
 VERSION = "1.0"
 DEFAULT_PORT = 8090
@@ -951,6 +952,8 @@ class Handler(BaseHTTPRequestHandler):
             self._export(q)
         elif path == "/dataset":
             self._show_dataset(q.get("channel", ""), q.get("testid", ""))
+        elif path == "/ai":
+            self._send(ui_ai.render_ai_home(self.data_dir, self.share_dir))
         elif path == "/report/status":
             self._json(report_status(self.data_dir, self.share_dir, int(q.get("since") or 0)))
         elif path == "/report/file":
@@ -1473,6 +1476,12 @@ _SEAL_PNG_B64 = "iVBORw0KGgoAAAANSUhEUgAABAAAAAQACAMAAABIw9uxAAADAFBMVEUNca3///8
 def seal_uri() -> str:
     """校徽的 data URI（没生成过就返回空串 —— 页面自动退回无校徽的朴素样式）。"""
     return ("data:image/png;base64," + _SEAL_PNG_B64) if _SEAL_PNG_B64 else ""
+
+
+# ★ ui_ai 不反向 import 本模块 —— 由这里把**当前模块对象**递给它。
+#   直接让 ui_ai `import console` 的话，在"以 __main__ 运行"时会把本文件当另一个模块再执行一遍
+#   （于是存在两份 REPORT_STAGES，进度条与自检各看一份）。
+ui_ai.bind(sys.modules[__name__])
 
 
 # ★ 入口守卫必须放在**文件最后**：main() 会一直阻塞在 HTTP 服务上，
