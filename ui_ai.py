@@ -78,7 +78,8 @@ SHELL_CSS = """
    结构学参考截图：无边框淡灰卡、大圆角、圆形图标；颜色是自家的。 */
 :root{--bg:#f7fbfe;--panel:#fff;--fg:#1b2430;--mut:#7d8b99;--line:#e3eef7;
       --ok:#1a7f37;--warn:#9a6700;--bad:#b42318;
-      --accent:#0d71ad;--accent2:#3aa8dd;--tint:#eef7fd;--seal:url("__SEAL__");}
+      --accent:#0d71ad;--accent2:#3aa8dd;--tint:#eef7fd;--ink:#0b2d45;
+      --seal:url("__SEAL__");}
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--fg);
      font:15px/1.65 ui-sans-serif,-apple-system,"Segoe UI","Microsoft YaHei",sans-serif}
@@ -90,7 +91,7 @@ body{margin:0;background:var(--bg);color:var(--fg);
 .aiside{display:flex;align-items:center;gap:10px}
 .aiside .seal{width:30px;height:30px;border-radius:8px;
               background:var(--seal) center/contain no-repeat}
-.aiside b{font-size:15.5px;color:#0b2d45}
+.aiside b{font-size:15.5px;color:var(--ink)}
 .ainav{display:flex;gap:20px;font-size:14px}
 .ainav a{color:var(--mut);text-decoration:none;padding-bottom:13px;border-bottom:2px solid transparent}
 .ainav a.on{color:var(--accent);font-weight:600;border-bottom-color:var(--accent)}
@@ -103,7 +104,7 @@ footer{display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;
        color:var(--mut);font-size:12.5px}
 a{color:var(--accent)}
 .aihero{text-align:center;padding:34px 0 6px}
-.aihero h1{margin:0 0 6px;font-size:30px;letter-spacing:.5px;color:#0b2d45}
+.aihero h1{margin:0 0 6px;font-size:30px;letter-spacing:.5px;color:var(--ink)}
 .aihero .sub{color:var(--mut);margin:0}
 .aigq{display:flex;gap:8px;max-width:760px;margin:18px auto 0}
 .aigq input{flex:1;border:1px solid #dceaf5;background:#fff;border-radius:999px;
@@ -113,7 +114,7 @@ a{color:var(--accent)}
              color:#fff;font-size:16px;cursor:pointer;flex:0 0 auto}
 .aigq button:hover{filter:brightness(1.08)}
 .aiqtip{text-align:center;color:var(--mut);font-size:12.5px;margin:9px 0 0}
-.aisec-t{text-align:center;font-size:14px;font-weight:700;color:#0b2d45;margin:26px 0 12px}
+.aisec-t{text-align:center;font-size:14px;font-weight:700;color:var(--ink);margin:26px 0 12px}
 .aicards{display:grid;grid-template-columns:1.15fr 1fr;gap:10px;align-items:start}
 .aiside3{display:grid;gap:10px}
 .aicardmain{background:linear-gradient(150deg,#e6f3fc,#f2f9fe);border:1px solid #cfe6f6;
@@ -121,7 +122,7 @@ a{color:var(--accent)}
             justify-content:space-between}
 .aicard{background:var(--tint);border-radius:14px;padding:11px 13px}
 .aicardh{display:flex;align-items:center;gap:9px}
-.aicardh b{font-size:13px;color:#0b2d45}
+.aicardh b{font-size:13px;color:var(--ink)}
 .aicardmain .aicardh b{font-size:15px}
 .aiico{width:26px;height:26px;border-radius:8px;background:#dceafa;color:var(--accent);
        display:inline-flex;align-items:center;justify-content:center;flex:0 0 auto}
@@ -132,11 +133,15 @@ a{color:var(--accent)}
 .aimsg{text-align:center;color:var(--mut);font-size:13px;margin-top:10px;min-height:1.2em}
 @media (max-width:640px){.aicards{grid-template-columns:1fr}}
 @media (prefers-color-scheme:dark){
-  .aicardmain{background:#16222e;border-color:#243444}
-  .aicard{background:#1b2733}
-  .aicardh b,.aisec-t{color:#eef2f7}
+  :root{--bg:#11161d;--panel:#171e27;--fg:#eef2f7;--mut:#9aa7b6;--line:#28323e;
+        --ok:#3fb950;--warn:#d29922;--bad:#f85149;--accent:#6cb6e0;--tint:#16222e;
+        --ink:#eef2f7}
+  .wm{opacity:.10}
+  .aicardmain{background:linear-gradient(150deg,#16222e,#1b2733);border-color:#243444}
   .aicardmain .aicardd{color:#9aa7b6}
   .aiico{background:#1c2b3a}
+  .aigq input{background:#171e27;border-color:#28323e;color:var(--fg)}
+  .aigq button,.aibtn{color:#0b1a24}
 }
 """
 

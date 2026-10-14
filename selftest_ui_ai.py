@@ -121,6 +121,11 @@ def test_home() -> int:
     c.ok("#0f1720" not in home, "★ 首页没有黑底")
     c.ok("<svg" in home, "卡片用的是线性 SVG 图标")
     c.ok("prefers-color-scheme" in home, "有深色模式适配")
+    _dark = home.split("@media (prefers-color-scheme:dark)")[-1]
+    c.ok("--bg:" in _dark and "--ink:" in _dark,
+         "★ 深色模式给了整页底色与标题墨色（否则标题在白底上变白、看不见）")
+    c.ok(home.count("#0b2d45") == 1,
+         "★ 标题色只在 :root 里定义一次，其余一律 var(--ink)", str(home.count("#0b2d45")))
     return c.report()
 
 
