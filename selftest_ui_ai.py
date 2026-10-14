@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """ui_ai.py 的离线测试。复用 selftest_console 的 Checker 与相对路径常量。"""
+import json
 import re
 import subprocess
 import sys
 import time
+import urllib.error
+import urllib.request
 
 import console
 import ui_ai
@@ -41,9 +44,11 @@ def _dark_blocks(css: str) -> str:
 
 
 def start_server(port: int):
+    # ★ 传**绝对路径**：真机上 --share-dir 就是绝对路径，而假入口脚本是被 bash 直接执行的，
+    #   相对路径（且带反斜杠）在 Git-Bash 下找不到文件 —— 用绝对路径才与真机同形。
     return subprocess.Popen(
-        [sys.executable, "console.py", "--data-dir", str(DATA),
-         "--share-dir", str(SHARE), "--port", str(port)],
+        [sys.executable, "console.py", "--data-dir", str(DATA.resolve()),
+         "--share-dir", str(SHARE.resolve()), "--port", str(port)],
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
@@ -56,6 +61,50 @@ def wait_up(base: str) -> bool:
             pass
         time.sleep(0.2)
     return False
+
+
+# ---------------------------------------------------------------------------
+# 假入口脚本：让 POST /ai/run 能**真跑完**，而完全不碰真机。
+#
+# report_start() 会去 share_dir 找 `换通道出报告.sh` 并执行它。我们在**测试夹具**里
+# 放一个同名脚本，只 echo 出真实的阶段标记就退出 —— 于是：
+#   · 起任务、状态机、阶段推进、日志轮询、取消 —— 全都能真测；
+#   · 一次都不会 ssh、不会调模型、不会覆盖报告产物。
+# ⚠ 标记串必须与 console.REPORT_STAGES 对得上（否则阶段推进测不出来）。
+# ---------------------------------------------------------------------------
+_FAKE_ENTRY = [
+    "#!/bin/sh",
+    "echo '✓ 运行环境自检通过（脚本 · 行尾符 · 依赖）'",
+    "echo '✓ 报告工程已同步并核对一致（模板 · 校验器 · 提示词）'",
+    "echo '── ① 重建任务包 ──'",
+    "echo '  本次对比：长循环实验样 vs 长循环对比样（通道 10-1 / 10-2）'",
+    "echo '── ① 程序段按最新数据重填 ──'",
+    "echo '── ② AI 撰写判断类章节（共 21 段）──'",
+    "echo '  ✍ 本地大模型撰写 20 段判断正文 · 提示词 2.5 万字'",
+    "echo '  ✓ 20 段逐一落盘并即时校验'",
+    "echo '── ③④ 校验 ──'",
+    "echo '  ✅ 全文校验通过：37/37 段（硬性 0 · 告警 0）'",
+    "echo '── ⑤ 渲染 ──'",
+    "echo '  ✓ 报告渲染完成：SOH分析报告_10-1_vs_10-2_vs_10-3_vs_10-4.html'",
+    "echo '── ③ 验收闸门 ──'",
+    "echo '  ✓ 占位 0 · 硬性不合格 0'",
+    "exit 0",
+]
+
+
+def add_fake_entry() -> None:
+    """把假入口脚本放进假共享目录（被 report_start 找到并执行）。"""
+    (SHARE / "换通道出报告.sh").write_text("\n".join(_FAKE_ENTRY) + "\n", encoding="utf-8")
+
+
+def post(url: str) -> tuple[int, str]:
+    """POST 一个小工具（起任务用；注意本文件里**只有**它会产生副作用）。"""
+    req = urllib.request.Request(url, method="POST", data=b"")
+    try:
+        with urllib.request.urlopen(req, timeout=20) as r:
+            return r.status, r.read().decode("utf-8", "replace")
+    except urllib.error.HTTPError as e:
+        return e.code, e.read().decode("utf-8", "replace")
 
 
 def test_shell() -> int:
@@ -243,6 +292,69 @@ def test_chat_wired() -> int:
     return c.report()
 
 
+def test_pick_panel() -> int:
+    c = Checker()
+    home = ui_ai.render_ai_home(DATA, SHARE).decode("utf-8")
+    print(BAR); print("⑧ 选通道浮层"); print(BAR)
+    c.ok(home.count("id='pick_") == 4, "★ 四个通道下拉（a/b/c/d）", str(home.count("id='pick_")))
+    for role in ("a", "b", "c", "d"):
+        c.ok(f"id='pick_{role}'" in home, f"下拉 {role} 在")
+    c.ok("value='10-1' selected" in home, "★ 默认值已填好并选中（10-1）")
+    # ⚠ 不能用裸 "display:none"：CSS 的 .aimask 里也有这一串，那样等于恒真。
+    #   要钉的是**行内**那一条（浮层默认收起）。
+    c.ok("id='aimask' style='display:none'" in home, "★ 浮层默认收起（不挡首页）")
+    c.ok("fetch('/ai/run?" in home and "method:'POST'" in home, "★ 确认后真的 POST /ai/run")
+    c.ok("四个通道必须各不相同" in home, "前端有「不许重复」提示")
+    c.ok("aiOpen()" in home, "★ 主卡按钮接到打开浮层（不再是空实现）")
+    c.ok("由 Task 5 接上" not in home, "★ Task 3/4 留下的过渡注释已消失")
+    return c.report()
+
+
+def test_run_start() -> int:
+    """真起一次任务 —— 跑的是**假入口脚本**，不碰真机。"""
+    c = Checker()
+    add_fake_entry()
+    port = free_port(); base = f"http://127.0.0.1:{port}"
+    proc = start_server(port)
+    try:
+        if not wait_up(base):
+            c.ok(False, "服务起不来"); return c.report()
+        print(BAR); print("⑨ 起任务（跑假脚本）/ 服务端校验"); print(BAR)
+        code, body = get(base + "/ai/run?a=10-1&b=10-2&c=10-3&d=10-4")
+        c.ok(code == 200 and "电芯 SOH 分析进度" in body, "/ai/run 页面 200 且有标题", str(code))
+        c.ok("本次对比：10-1 vs 10-2 vs 10-3 vs 10-4" in body,
+             "本次对比的四个通道都写出来了（顺序也对）")
+        # ① 服务端不许信任前端：空通道必须拒绝，且**不许起进程**
+        _c1, js1 = post(base + "/ai/run?a=&b=&c=&d=")
+        c.ok(json.loads(js1).get("ok") is False, "★ 空通道被服务端拒绝", js1)
+        st0 = json.loads(get(base + "/report/status")[1])
+        c.ok(st0["state"] != "running", "★ 被拒绝时一个进程都没起", str(st0.get("state")))
+        # ② 重复通道也要拒
+        _c2, js2 = post(base + "/ai/run?a=10-1&b=10-1&c=10-3&d=10-4")
+        c.ok(json.loads(js2).get("ok") is False, "★ 重复通道被拒绝", js2)
+        # ③ 合法四通道 → 真起（假脚本秒完）
+        _c3, js3 = post(base + "/ai/run?a=10-1&b=10-2&c=10-3&d=10-4")
+        d3 = json.loads(js3)
+        c.ok(d3.get("ok") is True, "★ 合法四通道 → 起任务成功", js3)
+        st = {}
+        for _ in range(60):
+            st = json.loads(get(base + "/report/status?since=0")[1])
+            if st.get("state") != "running":
+                break
+            time.sleep(0.2)
+        c.ok(st.get("state") == "done", f"★ 假任务跑完（state={st.get('state')}）", str(st.get("state")))
+        c.ok(st.get("stage") == len(console.REPORT_STAGES) - 1,
+             f"★ 阶段推进到最后一格（stage={st.get('stage')}）", str(st.get("stage")))
+        c.ok(st.get("report") is True, "★ 产物出现（报告链接会亮）")
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+    return c.report()
+
+
 if __name__ == "__main__":
     # ★ 夹具由本文件自己造：selftest_console.py 的 make_fake_data / make_fake_share 会写
     #   _console_test_data 与 _console_test_share。不自己造的话，在干净检出上单独跑本文件
@@ -250,5 +362,6 @@ if __name__ == "__main__":
     make_fake_data()
     make_fake_share()
     rc = (test_shell() | test_modules() | test_routes() | test_home()
-          | test_chat_contract() | test_chat_routing() | test_chat_wired())
+          | test_chat_contract() | test_chat_routing() | test_chat_wired()
+          | test_pick_panel() | test_run_start())
     raise SystemExit(rc)

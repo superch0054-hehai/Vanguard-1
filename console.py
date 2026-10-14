@@ -28,6 +28,7 @@ import html
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 from datetime import datetime
@@ -958,6 +959,9 @@ class Handler(BaseHTTPRequestHandler):
             # ★ 聊天的唯一出口：契约与话术都在 ui_ai.chat_reply()，这里只转发。
             #   将来把它换成 agent 调用时，本路由与前端都不用动。
             self._json(ui_ai.chat_reply(q.get("q", "")))
+        elif path == "/ai/run":
+            # ★ 只读页面：进度页骨架（Task 6 填内容）。**起任务**是 POST 那条。
+            self._send(ui_ai.render_ai_run(self.data_dir, self.share_dir, q))
         elif path == "/report/status":
             self._json(report_status(self.data_dir, self.share_dir, int(q.get("since") or 0)))
         elif path == "/report/file":
@@ -1018,6 +1022,14 @@ class Handler(BaseHTTPRequestHandler):
                 if "=" in kv:
                     k, v = kv.split("=", 1)
                     q0[k] = unquote(v)
+        if u0.path == "/ai/run":
+            # ★ 首页浮层确认后走这里：与 /report/start 同一个 report_start()，
+            #   校验与"一次只准一个"的规矩完全共用（不另起一套）。
+            ok, msg = report_start(self.data_dir, self.share_dir,
+                                   q0.get("a", "").strip(), q0.get("b", "").strip(),
+                                   "auto", q0.get("c", "").strip(), q0.get("d", "").strip())
+            self._json({"ok": ok, "msg": msg})
+            return
         if u0.path == "/report/start":
             ok, msg = report_start(self.data_dir, self.share_dir, q0.get("a", "").strip(),
                                    q0.get("b", "").strip(),
@@ -1351,6 +1363,15 @@ def report_start(data_dir: Path, share_dir: Path | None, ch_a: str, ch_b: str,
     script = share_dir / "换通道出报告.sh"
     if not script.exists():
         return False, f"找不到 {script}"
+    # ★ 服务端不许信任前端：空通道会让入口脚本带着空参数跑（起一个注定失败的任务）。
+    #   注意保持老调用方式可用：a/b 必填，c/d **要么都给要么都不给**（两通道流程仍然合法）。
+    if not ch_a or not ch_b:
+        return False, "至少要给前两个通道（a、b），否则任务会带着空参数跑。"
+    if bool(ch_c) != bool(ch_d):
+        return False, "第三/四个通道要么都给、要么都不给（现在是只给了一个）。"
+    _given = [x for x in (ch_a, ch_b, ch_c, ch_d) if x]
+    if len(set(_given)) != len(_given):
+        return False, "四个通道不能重复（同一个通道不能既是实验样又是对比样）。"
     st = report_state(data_dir)
     if st.get("state") == "running":
         return False, (f"已经有一个报告任务在跑（{st.get('ch_a')} vs {st.get('ch_b')}，"
@@ -1376,7 +1397,13 @@ def report_start(data_dir: Path, share_dir: Path | None, ch_a: str, ch_b: str,
             #   而 os.kill(pid,0) 对僵尸**返回成功** → 状态永远卡在 running
             #   （实测：报告早跑完了、界面却一直"进行中"、还不让点第二次）。
             cmd = '"$1" "$2" "$3" "$4" ; rc=$? ; printf "\n[DONE] rc=%s\n" "$rc" >> "$5"'
-            proc = subprocess.Popen(["bash", "-c", cmd, "run", str(script),
+            # ★ 用**绝对路径**的 bash（盒子/Linux 上 which("bash") = /bin/bash，语义不变）。
+            #   为什么不能只写 "bash"：在 Windows 上由原生进程按**裸名**拉起 Git-Bash 时，
+            #   它会把 `-c` 之后的定位参数整段丢掉（实测 $1..$5 全空 → 脚本根本没被执行、
+            #   日志里只有 ": command not found"），于是本地自检永远起不来任务。
+            #   给 argv[0] 一个路径就正常了；找不到就退回裸名（与原来一致，不新增失败面）。
+            _bash = shutil.which("bash") or "bash"
+            proc = subprocess.Popen([_bash, "-c", cmd, "run", str(script),
                                     ch_a, ch_b, source, str(log_p)],
                                     cwd=str(share_dir), stdout=fh,
                                     stderr=subprocess.STDOUT, env=env,

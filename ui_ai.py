@@ -286,14 +286,35 @@ HOME_CSS = """
 .aibtn2{border:1px solid var(--accent);border-radius:8px;padding:6px 12px;
         font-size:13px;text-decoration:none}
 .aibtn2:hover{background:var(--tint)}
+/* ---- 选通道浮层（点主卡「开始分析」弹出）：先确认四个通道，再开跑 ---- */
+.aimask{position:fixed;inset:0;z-index:40;background:rgba(11,45,69,.38);
+        display:none;align-items:center;justify-content:center;padding:20px}
+.aidlg{background:var(--panel);border-radius:14px;padding:18px 20px;
+       width:min(440px,100%);box-shadow:0 18px 50px rgba(11,45,69,.28)}
+.aidlg h3{margin:0 0 12px;font-size:16px;color:var(--ink)}
+.airows{display:grid;gap:9px}
+.aipk{display:flex;align-items:center;justify-content:space-between;gap:10px;
+      font-size:13.5px;color:var(--fg)}
+.aipk select{font:inherit;font-size:13.5px;padding:5px 8px;border-radius:8px;
+             border:1px solid var(--line);background:var(--tint);
+             color:var(--fg);min-width:108px}
+.aifoot{display:flex;justify-content:flex-end;gap:8px;margin-top:14px}
+.aifoot button{border:0;border-radius:9px;padding:8px 15px;font:inherit;
+               font-size:13px;font-weight:600;cursor:pointer}
+.aifoot .ghost{background:transparent;color:var(--mut);border:1px solid var(--line)}
+.aifoot button:not(.ghost){background:var(--accent);color:#fff}
+.aimsg2{color:var(--bad);font-size:12.5px;margin-top:8px;min-height:1.1em}
 @media (max-width:640px){.aicards{grid-template-columns:1fr}}
-/* 深色下首页专属覆盖（整页底色在外壳 ④，这里只改卡片/输入框/按钮） */
+/* 深色下首页专属覆盖（整页底色在外壳 ④，这里只改卡片/输入框/按钮/浮层） */
 @media (prefers-color-scheme:dark){
   .aicardmain{background:linear-gradient(150deg,#16222e,#1b2733);border-color:#243444}
   .aicardmain .aicardd{color:#9aa7b6}
   .aiico{background:#1c2b3a}
   .aigq input{background:#171e27;border-color:#28323e;color:var(--fg)}
   .aigq button,.aibtn{color:#0b1a24}
+  .aidlg{box-shadow:0 18px 50px rgba(0,0,0,.55)}
+  .aifoot button:not(.ghost){color:#0b1a24}
+  .aipk select{background:#1c2b3a;border-color:#28323e}
 }
 """
 
@@ -340,20 +361,81 @@ def _card_body(a: dict, primary: bool) -> str:
     return f"<div class='{cls}' data-action='{_esc(a['id'])}'>{head}{body}{btn}</div>"
 
 
+# 每个角色下拉的默认通道（与 console.ROLE_DEFAULTS 同一口径：对① 长循环 10-1/10-2，
+# 对② 倍率 10-3/10-4）。只当"预填值"用 —— 数据里没有这个通道时该下拉不预选。
+DEFAULT_PICK = {"a": "10-1", "b": "10-2", "c": "10-3", "d": "10-4"}
+_ROLE_LABEL = {"a": "长循环 · 实验样", "b": "长循环 · 对比样",
+               "c": "倍率 · 实验样", "d": "倍率 · 对比样"}
+
+
+def pick_panel(root: Path) -> str:
+    """选通道浮层：四个下拉、默认值已填、默认收起。
+
+    ★ 这是"先确认再开跑"的那一步（用户选的方案 B）：点主卡 → 浮层 → 开始分析。
+      下拉里的通道全部来自**真实数据集**（load_manifest + short_channel），
+      数据集为空就整块不渲染（返回 ""），免得给一个选不出东西的空浮层。
+    """
+    c = _c()
+    chans = sorted({c.short_channel(str(r.get("channel") or "")) for r in c.load_manifest(root)}
+                   - {""})
+    if not chans:
+        return ""
+
+    def opts(want: str) -> str:
+        return "".join(
+            f"<option value='{_esc(x)}'{' selected' if x == want else ''}>{_esc(x)}</option>"
+            for x in chans)
+
+    rows = "".join(
+        f"<label class='aipk'>{_esc(_ROLE_LABEL[k])}"
+        f"<select id='pick_{k}'>{opts(DEFAULT_PICK[k])}</select></label>"
+        for k in ("a", "b", "c", "d"))
+    return (f"<div class='aimask' id='aimask' style='display:none'>"
+            f"<div class='aidlg' role='dialog' aria-label='确认这次对比的四个通道'>"
+            f"<h3>确认这次对比的四个通道</h3>"
+            f"<div class='airows'>{rows}</div>"
+            f"<div class='aifoot'>"
+            f"<button type='button' class='ghost' onclick='aiClose()'>先不跑</button>"
+            f"<button type='button' onclick='aiStart()'>开始分析</button></div>"
+            f"<div class='aimsg2' id='aimsg2'></div></div></div>")
+
+
 def home_js() -> str:
     """首页的一点点交互。
 
     ★ aiAsk() 真的去调 GET /ai/chat（Task 4 接上）—— 契约只在 ui_ai.chat_reply()，
       前端只认 {"text", "actions"} 这个结构：回话按帧逐字吐、动作渲染成可点链接。
       界面**不猜也不编**（本地不做任何判断），答什么全由服务端给。
-    ★ aiPick() 还是**空实现** —— 选通道浮层与 POST /ai/run 由 Task 5 接上；
-      别删：首页主卡那个「开始分析」按钮的 onclick 还指着它。
+    ★ aiPick() 打开**选通道浮层**（Task 5 接上）：点主卡「开始分析」→ 确认四个通道
+      → aiStart() 才 POST /ai/run 真起任务。前端这两条校验（都要选、不许重复）只是
+      "早说一句"；**真正的把关在服务端**（report_start 同样拒绝空/重复通道）。
 
     ⚠ 将来要往这段 <script> 里插任何**动态值**（通道名、用户输入等）**必须走
       json.dumps(...) 再嵌入，绝不能 f-string 直接拼** —— 否则就是 XSS。
     """
     return """
-function aiPick(){ /* 选通道浮层由 Task 5 接上（POST /ai/run 还没通） */ }
+function aiPick(){ aiOpen(); }
+function aiOpen(){ document.getElementById('aimask').style.display = 'flex'; }
+function aiClose(){ document.getElementById('aimask').style.display = 'none'; }
+function aiStart(){
+  var q = {}, roles = ['a','b','c','d'];
+  roles.forEach(function(k){ q[k] = document.getElementById('pick_' + k).value; });
+  var m = document.getElementById('aimsg2'), all = roles.map(function(k){ return q[k]; });
+  if (all.some(function(x){ return !x; })){ m.textContent = '四个通道都要选'; return; }
+  if (new Set(all).size !== 4){ m.textContent = '四个通道必须各不相同'; return; }
+  m.textContent = '正在开始…';
+  fetch('/ai/run?a=' + encodeURIComponent(q.a) + '&b=' + encodeURIComponent(q.b)
+        + '&c=' + encodeURIComponent(q.c) + '&d=' + encodeURIComponent(q.d), {method:'POST'})
+    .then(function(r){ if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
+    .then(function(d){
+      m.textContent = d.msg;
+      if (d.ok){
+        location.href = '/ai/run?a=' + encodeURIComponent(q.a) + '&b=' + encodeURIComponent(q.b)
+                      + '&c=' + encodeURIComponent(q.c) + '&d=' + encodeURIComponent(q.d);
+      }
+    })
+    .catch(function(e){ m.textContent = '起不来：' + e; });
+}
 function aiEsc(s){
   return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;')
                   .replace(/>/g,'&gt;').replace(/"/g,'&quot;')
@@ -420,5 +502,20 @@ def render_ai_home(root: Path, share_dir) -> bytes:
         f"<div class='aiside3'>{''.join(_card_body(a, False) for a in smalls)}</div>"
         f"</div>"
         f"<div class='aimsg' id='aimsg'></div>"
+        f"{pick_panel(root)}"
         f"<script>{home_js()}</script>")
     return shell(root, BRAND, "/ai", body, extra_css=HOME_CSS)
+
+
+# ---------------------------------------------------------------------------
+# 分析进度页 /ai/run
+#   ★ 本任务（Task 5）只给**骨架**：标题 + 本次对比的那几颗通道。
+#     模块条、实时日志、思考过程、完成后的报告链接都在 Task 6 填。
+# ---------------------------------------------------------------------------
+def render_ai_run(root: Path, share_dir, query: dict) -> bytes:
+    """分析进度页。骨架：标题 + 本次对比（谁 vs 谁）。"""
+    chs = [query.get(k, "") for k in ("a", "b", "c", "d")]
+    shown = " vs ".join(_esc(x) for x in chs if x)
+    body = (f"<h1>电芯 SOH 分析进度</h1>"
+            f"<div class='airunsum'>本次对比：{shown}</div>")
+    return shell(root, "电芯 SOH 分析进度", "/ai", body)
