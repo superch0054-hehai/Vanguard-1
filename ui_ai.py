@@ -105,6 +105,39 @@ a{color:var(--accent)}
 .aihero{text-align:center;padding:34px 0 6px}
 .aihero h1{margin:0 0 6px;font-size:30px;letter-spacing:.5px;color:#0b2d45}
 .aihero .sub{color:var(--mut);margin:0}
+.aigq{display:flex;gap:8px;max-width:760px;margin:18px auto 0}
+.aigq input{flex:1;border:1px solid #dceaf5;background:#fff;border-radius:999px;
+            padding:11px 18px;font:inherit;font-size:14px;color:var(--fg)}
+.aigq input:focus{outline:none;border-color:var(--accent)}
+.aigq button{width:42px;height:42px;border-radius:50%;border:0;background:var(--accent);
+             color:#fff;font-size:16px;cursor:pointer;flex:0 0 auto}
+.aigq button:hover{filter:brightness(1.08)}
+.aiqtip{text-align:center;color:var(--mut);font-size:12.5px;margin:9px 0 0}
+.aisec-t{text-align:center;font-size:14px;font-weight:700;color:#0b2d45;margin:26px 0 12px}
+.aicards{display:grid;grid-template-columns:1.15fr 1fr;gap:10px;align-items:start}
+.aiside3{display:grid;gap:10px}
+.aicardmain{background:linear-gradient(150deg,#e6f3fc,#f2f9fe);border:1px solid #cfe6f6;
+            border-radius:14px;padding:16px;display:flex;flex-direction:column;
+            justify-content:space-between}
+.aicard{background:var(--tint);border-radius:14px;padding:11px 13px}
+.aicardh{display:flex;align-items:center;gap:9px}
+.aicardh b{font-size:13px;color:#0b2d45}
+.aicardmain .aicardh b{font-size:15px}
+.aiico{width:26px;height:26px;border-radius:8px;background:#dceafa;color:var(--accent);
+       display:inline-flex;align-items:center;justify-content:center;flex:0 0 auto}
+.aicardd{font-size:12px;color:var(--mut);margin-top:6px;line-height:1.6}
+.aicardmain .aicardd{font-size:12.5px;color:#5f7285}
+.aibtn{margin-top:12px;background:var(--accent);color:#fff;border:0;border-radius:9px;
+       padding:8px;font:inherit;font-size:13px;font-weight:600;cursor:pointer}
+.aimsg{text-align:center;color:var(--mut);font-size:13px;margin-top:10px;min-height:1.2em}
+@media (max-width:640px){.aicards{grid-template-columns:1fr}}
+@media (prefers-color-scheme:dark){
+  .aicardmain{background:#16222e;border-color:#243444}
+  .aicard{background:#1b2733}
+  .aicardh b,.aisec-t{color:#eef2f7}
+  .aicardmain .aicardd{color:#9aa7b6}
+  .aiico{background:#1c2b3a}
+}
 """
 
 PAGE = """<!doctype html>
@@ -151,13 +184,74 @@ def shell(root: Path, title: str, active: str, body: str) -> bytes:
                        body=body, BRAND=_esc(BRAND)).encode("utf-8")
 
 
-def render_ai_home(root: Path, share_dir) -> bytes:
-    """首页骨架。
+_ICON_OF = {"report": "doc", "data": "chart", "live": "pulse", "reports": "clock"}
 
-    ★ 契约：所有页面函数都用同一个签名 ``(root, share_dir)``，由路由统一分派 ——
-    即便某一页暂时用不到 ``share_dir`` 也保留该参数，**不要**当成漏删而删掉。
-    本任务只给骨架；首页正文与卡片在后续任务填。
+
+def _icon(kind: str) -> str:
+    """线性 SVG 图标（stroke 走 currentColor）：文档 / 折线 / 脉冲 / 时钟。"""
+    p = {
+        "doc": "<path d='M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z'/>"
+               "<path d='M14 3v5h5'/><path d='M9 13h6M9 17h4'/>",
+        "chart": "<path d='M4 19V5'/><path d='M4 19h16'/><path d='M7 15l4-4 3 3 5-6'/>",
+        "pulse": "<path d='M3 12h4l2-5 3 10 2.5-5H21'/>",
+        "clock": "<circle cx='12' cy='12' r='8'/><path d='M12 8v4l3 2'/>",
+    }[kind]
+    return ("<svg viewBox='0 0 24 24' width='16' height='16' fill='none' "
+            "stroke='currentColor' stroke-width='1.8' stroke-linecap='round' "
+            f"stroke-linejoin='round' aria-hidden='true'>{p}</svg>")
+
+
+def _card_body(a: dict, primary: bool) -> str:
+    """一张快捷操作卡。primary=True 是那张“一大三小”里的大卡。
+
+    ★ 卡片一律从 ACTIONS 生成（标题/说明只有一处出处）；
+      data-action 让测试能精确断言“哪四条动作被渲染出来了”。
     """
-    body = ("<div class='aihero'><h1>" + _esc(BRAND) + "</h1>"
-            "<p class='sub'>" + _esc(SUB) + "</p></div>")
+    cls = "aicardmain" if primary else "aicard"
+    head = (f"<div class='aicardh'><span class='aiico'>{_icon(_ICON_OF[a['id']])}</span>"
+            f"<b>{_esc(a['title'])}</b></div>")
+    body = f"<div class='aicardd'>{_esc(a['desc'])}</div>"
+    btn = "<button class='aibtn' onclick='aiPick()'>开始分析</button>" if primary else ""
+    return f"<div class='{cls}' data-action='{_esc(a['id'])}'>{head}{body}{btn}</div>"
+
+
+def home_js() -> str:
+    """首页的一点点交互。
+
+    ★ aiPick() 现在是**空实现** —— 选通道浮层与 POST /ai/run 在下一个任务接上。
+      同一轮实现内、还没上盒子，所以不会有人点到一个“假装能用”的按钮；
+      下个任务会把它换成真正打开浮层。
+    ★ aiAsk() 里那句“（问答接口由后面的任务接上）”是**过渡**：Task 4 会把它换成
+      fetch('/ai/chat?q=…')。这里先只把输入回显到 #aimsg，别装作能问答。
+    """
+    return """
+function aiPick(){ /* 选通道浮层由下一个任务接上（POST /ai/run 还没通） */ }
+function aiAsk(){
+  var q = document.getElementById('aigq').value;
+  document.getElementById('aimsg').textContent = q ? ('（问答接口由后面的任务接上）' + q) : '';
+}
+"""
+
+
+def render_ai_home(root: Path, share_dir) -> bytes:
+    """对话式首页。
+
+    ★ 所有页面函数统一用 (root, share_dir) 签名，便于路由统一分派；
+      share_dir 这个参数暂时用不到，**不是漏删的**，别删。
+    """
+    primary = next(a for a in ACTIONS if a.get("primary"))
+    smalls = [a for a in ACTIONS if not a.get("primary")]
+    body = (
+        f"<div class='aihero'><h1>{_esc(BRAND)}</h1>"
+        f"<p class='sub'>{_esc(SUB)}</p></div>"
+        f"<div class='aigq'><input id='aigq' type='text' autocomplete='off' "
+        f"placeholder='请输入您的问题或指令…'>"
+        f"<button id='aisend' title='发送' onclick='aiAsk()'>➤</button></div>"
+        f"<div class='aiqtip'>提示：可以输入“生成 SOH 分析报告”、“查看电池数据”…</div>"
+        f"<div class='aisec-t'>快捷操作</div>"
+        f"<div class='aicards'>{_card_body(primary, True)}"
+        f"<div class='aiside3'>{''.join(_card_body(a, False) for a in smalls)}</div>"
+        f"</div>"
+        f"<div class='aimsg' id='aimsg'></div>"
+        f"<script>{home_js()}</script>")
     return shell(root, BRAND, "/ai", body)

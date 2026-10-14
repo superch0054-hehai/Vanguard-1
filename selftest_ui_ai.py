@@ -99,6 +99,31 @@ def test_routes() -> int:
     return c.report()
 
 
+def test_home() -> int:
+    c = Checker()
+    home = ui_ai.render_ai_home(DATA, SHARE).decode("utf-8")
+    print(BAR); print("④ 对话式首页"); print(BAR)
+    c.ok("<h1>" in home and ui_ai.BRAND in home, "有大标题（平台名）")
+    c.ok(ui_ai.SUB in home, "有一句平台定位")
+    c.ok("id='aigq'" in home and "请输入您的问题或指令" in home, "有输入框 + 提示语")
+    c.ok("id='aisend'" in home, "有发送按钮")
+    c.ok("快捷操作" in home, "有「快捷操作」区")
+    for a in ui_ai.ACTIONS:
+        c.ok(a["title"] in home, f"卡片「{a['title']}」在首页")
+        c.ok(f"data-action='{a['id']}'" in home, f"卡片带 data-action='{a['id']}'")
+    c.ok(home.count("data-action=") == len(ui_ai.ACTIONS),
+         f"卡片数 == ACTIONS 条数（{len(ui_ai.ACTIONS)}）")
+    # 主卡的断言必须带引号收口：CSS 里也有 5 处 `.aicardmain` 选择器，
+    # 直接数裸串会恒 >1（小卡那条用 "aicard'" 收口，同理）。
+    c.ok(home.count("class='aicardmain'") == 1, "★ 主卡只有一张（一大三小）")
+    c.ok(home.count("aicard'") == len(ui_ai.ACTIONS) - 1, "★ 三张小卡")
+    c.ok("开始分析" in home, "主卡有「开始分析」按钮")
+    c.ok("#0f1720" not in home, "★ 首页没有黑底")
+    c.ok("<svg" in home, "卡片用的是线性 SVG 图标")
+    c.ok("prefers-color-scheme" in home, "有深色模式适配")
+    return c.report()
+
+
 if __name__ == "__main__":
-    rc = test_shell() | test_modules() | test_routes()
+    rc = test_shell() | test_modules() | test_routes() | test_home()
     raise SystemExit(rc)
