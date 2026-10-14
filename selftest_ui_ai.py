@@ -332,11 +332,6 @@ def test_chat_contract() -> int:
              f"「{q}」每个动作字段恰好 {{id,title,desc,href}}")
         c.ok({a["id"] for a in r["actions"]} <= ids,
              f"「{q}」动作 id 全在 ACTIONS 登记表里")
-    # ★ 自洽性：防将来随手改串（少一个 id = chat_reply 当场 KeyError → 路由 500）
-    c.ok({aid for aid, _ in ui_ai._RULES} <= ids,
-         "★ _RULES 里的每个 id 都在 ACTIONS 登记表里")
-    c.ok(set(ui_ai._CHAT_SAY) == {aid for aid, _ in ui_ai._RULES},
-         "★ _CHAT_SAY 与 _RULES 一一对应（少一个就是 KeyError/500）")
     return c.report()
 
 
@@ -364,6 +359,14 @@ def test_chat_routing() -> int:
         c.ok(re.search(r"\d", t) is None,
              f"★「{q}」的回话里没有任何数字（结构上不可能编数据结论）", t)
         c.ok(t and len(t) < 120, f"「{q}」回话是一句话，不是一篇文章")
+    # ★ 自洽性：防将来随手改串（少一个 id = chat_reply 当场 KeyError → 路由 500）。
+    #   这两条引用了 _RULES/_CHAT_SAY，属**当前实现**的细节 —— 换 agent 后这组要重写，
+    #   所以从契约组（⑤）挪到这里（契约组必须"换 agent 后继续全绿"）。
+    ids = {a["id"] for a in ui_ai.ACTIONS}
+    c.ok({aid for aid, _ in ui_ai._RULES} <= ids,
+         "★ _RULES 里的每个 id 都在 ACTIONS 登记表里")
+    c.ok(set(ui_ai._CHAT_SAY) == {aid for aid, _ in ui_ai._RULES},
+         "★ _CHAT_SAY 与 _RULES 一一对应（少一个就是 KeyError/500）")
     return c.report()
 
 
@@ -380,6 +383,15 @@ def test_chat_wired() -> int:
     c.ok("aiEsc(" in home, "回话文本插入 DOM 前过了转义（防注入）")
     c.ok("aiStopTyping(" in home, "★ 发送/回话前都清旧定时器（连点两次不叠字）")
     c.ok("encodeURIComponent" in home, "参数做了 URL 编码")
+    # ★ H3：聊天里「生成报告」的动作必须先带用户**确认四个通道** —— 锚点 '#pick' 由
+    #   前端拦下默认跳转、改调 aiOpen() 打开浮层；裸 GET /ai/run 是空参、永远"准备中"。
+    _rep = next(a for a in ui_ai.chat_reply("生成一份报告")["actions"] if a["id"] == "report")
+    c.ok(_rep["href"] == "#pick",
+         "★ 聊天里 report 动作的 href 是 '#pick'（去开选通道浮层，不是空参 /ai/run）",
+         _rep["href"])
+    c.ok("abox.querySelectorAll('a.aibtn2')" in home
+         and "if (h.charAt(0) === '#'){ e.preventDefault(); aiOpen(); }" in home,
+         "★ 锚点动作（href 以 # 开头）拦掉默认跳转、改调 aiOpen() 打开浮层")
     return c.report()
 
 
@@ -637,6 +649,22 @@ def test_metrics() -> int:
          str(html.count("data-cell=")))
     c.ok(">循环数<" in html and "mAh" in html and "mΩ" in html and "%" in html,
          "行名与三个单位都在")
+    # ★ H2：行名写明基准 + 表注说清与报告口径不同（原来那句"与报告的取数口径一致"是假话：
+    #   本表保持率相对第 1 圈，报告用 BASELINE_CYCLE=4）。
+    c.ok("容量保持率（相对第 1 圈）/ %" in names,
+         "★ 保持率行名写明基准（相对第 1 圈）", str(names))
+    c.ok("以第 1 圈为基准" in html and "第 4 圈" in html and "不可直接对比" in html,
+         "★ 表注如实写明两处保持率口径不同、不可直接对比")
+    c.ok("与报告的取数口径一致" not in html,
+         "★ 删掉了「与报告的取数口径一致」那句假话")
+    # ★ H4：表题跟**真实列数**走；没有通道就整表不渲染。
+    html2 = ui_ai.metrics_html(DATA, ["10-1", "10-2"])
+    c.ok(">2 颗电芯关键指标</h5>" in html2,
+         "★ 两通道 → 表题是「2 颗电芯关键指标」（不许写死四颗）")
+    c.ok("<th></th>" not in html2 and html2.count("data-cell=") == 6 * 2,
+         "★ 只有 2 个真列、没有空列", str(html2.count("data-cell=")))
+    c.ok(ui_ai.metrics_html(DATA, []) == "" and ui_ai.metrics_html(DATA, ["", "", "", ""]) == "",
+         "★ 一个通道都没有 → 整表不渲染（返回空串）")
     return c.report()
 
 
@@ -1599,6 +1627,73 @@ def test_report_link() -> int:
     return c.report()
 
 
+def test_report_status_failed() -> int:
+    """★ H1：任务失败（rc≠0）时 report 必须是假 —— 不许把共享目录里**同名旧报告**
+    当成这次的产物、亮出"打开报告"（点开是上一轮那份，演示时会被当成刚生成的）。
+
+    ★ 真起服务：造"失败 + 共享目录里已有一份同名旧报告"这个组合。
+    """
+    c = Checker()
+    print(BAR); print("㉔ 失败任务不许亮「打开报告」"); print(BAR)
+    make_fake_share()                         # 保证共享目录里有一份同名旧报告
+    _clear_report_state()
+    log_p, state_p = console.report_paths(DATA.resolve())
+    log_p.parent.mkdir(parents=True, exist_ok=True)
+    # state=running + 日志尾 [DONE] rc=1 → report_state 判 failed（不看 pid；
+    # 这里给一个**活着**且与本任务无关的 pid，模拟真实"进程还在但已报错收尾"）。
+    state_p.write_text(json.dumps(
+        {"state": "running", "pid": os.getpid(), "ch_a": "10-1", "ch_b": "10-2",
+         "ch_c": "10-3", "ch_d": "10-4", "started_at": "2026-01-01T00:00:00"},
+        ensure_ascii=False), encoding="utf-8")
+    log_p.write_text("[DONE] rc=1\n", encoding="utf-8")
+    port = free_port(); base = f"http://127.0.0.1:{port}"
+    proc = start_server(port)
+    try:
+        if not wait_up(base):
+            c.ok(False, "服务起不来"); return c.report()
+        st = _json_of(get(base + "/report/status")[1]) or {}
+        c.ok(st.get("state") == "failed", "★ rc=1 → state=failed", str(st.get("state")))
+        c.ok(not st.get("report"),
+             "★ failed 时 report 为假（不拿共享目录里的同名旧报告冒充这次的产物）",
+             str(st.get("report")))
+        # 反证：同一份共享目录里**确有**同名旧报告 —— 上一条才不是"目录本来就空"的假绿。
+        c.ok(console.find_report(SHARE.resolve(), "10-1", "10-2", "10-3", "10-4") is not None,
+             "★ 反证：共享目录里确有同名旧报告（上一条才不是空目录的假绿）")
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+    _clear_report_state()
+    return c.report()
+
+
+def test_reports_count() -> int:
+    """★ H5：「共 N 份」的 N 必须是**总数** —— 先切片再计数会把 12 份说成"共 10 份"。"""
+    c = Checker()
+    print(BAR); print("㉕ 报告页「共 N 份」报真数"); print(BAR)
+    tmp = Path("_console_test_reports")
+    shutil.rmtree(tmp, ignore_errors=True)
+    (tmp / "报告任务").mkdir(parents=True)
+    for i in range(12):
+        (tmp / "报告任务" / f"SOH分析报告_10-1_vs_10-{i + 1}.html").write_text(
+            "<html><body>x</body></html>", encoding="utf-8")
+    html = ui_ai.render_reports(tmp, tmp).decode("utf-8")
+    c.ok("共 12 份" in html, "★ 12 份就写「共 12 份」（不是列表条数 10）")
+    c.ok("只列出最近 10 份" in html, "★ 文案说清只列出最近 10 份")
+    c.ok(html.count("<tr><td>SOH分析报告") == 10, "★ 列表真的只有 10 条",
+         str(html.count("<tr><td>SOH分析报告")))
+    for p in list((tmp / "报告任务").glob("*.html"))[3:]:     # 只留 3 份 → 总数 ≤ 10
+        p.unlink()
+    html3 = ui_ai.render_reports(tmp, tmp).decode("utf-8")
+    c.ok("共 3 份（最近的排在前面）" in html3,
+         "★ ≤10 份时只说「共 N 份（最近的排在前面）」")
+    c.ok("只列出最近" not in html3, "★ ≤10 份时不出现「只列出最近 10 份」")
+    shutil.rmtree(tmp, ignore_errors=True)
+    return c.report()
+
+
 if __name__ == "__main__":
     # ★ 夹具由本文件自己造：selftest_console.py 的 make_fake_data / make_fake_share 会写
     #   _console_test_data 与 _console_test_share。不自己造的话，在干净检出上单独跑本文件
@@ -1613,5 +1708,6 @@ if __name__ == "__main__":
           | test_metrics() | test_metrics_newest_dataset() | test_metrics_in_page()
           | test_figures()
           | test_cancel_logic() | test_pid_is_report_task() | test_cancel_e2e()
-          | test_data_and_reports() | test_report_link())
+          | test_data_and_reports() | test_report_link()
+          | test_report_status_failed() | test_reports_count())
     raise SystemExit(rc)

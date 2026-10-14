@@ -550,6 +550,8 @@ def render_home(root: Path, share_dir: Path | None, msg: str = "") -> bytes:
     return ui_ai.shell(root, "数据 · " + ui_ai.BRAND, "/", body, extra_css=ui_ai.DATA_CSS)
 
 
+# ⚠ 本轮唯一未套新外壳的页面：详情页仍是旧版（spec §6 原计划要套）。不在演示动线上；
+#   要套壳需另起 DETAIL_CSS。
 def render_dataset(root: Path, rec: dict) -> bytes:
     soh = resolve_soh(root, rec)
     ddir = find_dataset_dirs(root, rec)
@@ -1420,10 +1422,12 @@ def report_status(data_dir: Path, share_dir: Path | None, since: int = 0) -> dic
                 if marker in text:
                     stage = i
     st["stage"] = stage
-    st["stages"] = [lab for _m, lab in REPORT_STAGES]
     st["lines"] = lines
     st["n"] = int(since) + len(lines)
-    if share_dir and st.get("state") in ("done", "failed"):
+    # ★ 只有 done（真跑完、rc=0）才算"有报告"。原来是 done **或 failed** —— failed 时那次
+    #   根本没产出（或产出是半成品），却会让前端亮出"打开报告"，点开是**上一轮**那份同名旧报告
+    #   （演示时会被当成刚生成的）。
+    if share_dir and st.get("state") == "done":
         # 与 _serve_report 的兜底保持一致（**同一个 find_report**）：
         # 否则"报告明明出好了、按钮却不出来"（两边规则不一致就会这样）。
         _p = find_report(share_dir, st.get("ch_a") or "", st.get("ch_b") or "",

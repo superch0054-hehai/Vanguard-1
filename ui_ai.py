@@ -53,12 +53,14 @@ REPORT_DIRS = ("报告任务", "报告任务-正式数据集")
 # ---- 动作登记表：首页卡片、聊天提示、导航都从这里生成（改一处即全改）----
 #   href：给首页**卡片**与聊天回话的**动作按钮**接线。
 #   ★ 首页那四张卡**故意不渲染成链接**（走 onclick / 纯 div），免得出现死链；
-#     而聊天回话按契约会把动作渲染成 <a href>。report→/ai/run、reports→/reports
-#     两条路由都已落地（Task 5 / Task 10）。
+#     而聊天回话按契约会把动作渲染成 <a href>。
+#   ★ report→'#pick'（不是 /ai/run）：聊天里"生成报告"要先带用户**确认四个通道**，
+#     锚点触发前端 aiOpen() 打开选通道浮层；裸 GET /ai/run 是空参、永远"准备中"。
+#     reports→/reports 这条路由已落地。
 ACTIONS = [
     {"id": "report", "title": "生成 SOH 分析报告",
      "desc": "读取最新数据 → 计算指标 → 大模型撰写判断 → 校验 → 生成完整报告。约 1~2 分钟，过程可见。",
-     "href": "/ai/run", "primary": True},
+     "href": "#pick", "primary": True},
     {"id": "data", "title": "电池数据总览",
      "desc": "逐圈曲线、容量与库伦效率", "href": "/"},
     {"id": "live", "title": "进行中的测试",
@@ -688,7 +690,16 @@ function aiSay(d){
   var acts = (d.actions || []).map(function(a){
     return "<a class='aibtn2' href='" + aiEsc(a.href) + "'>" + aiEsc(a.title) + "</a>";
   }).join('');
-  document.getElementById('aido').innerHTML = acts;
+  var abox = document.getElementById('aido');
+  abox.innerHTML = acts;
+  /* ★ 锚点动作（href 以 # 开头，如「生成 SOH 分析报告」的 '#pick'）拦掉默认跳转、
+     改调 aiOpen() 打开选通道浮层 —— 否则点进去是空参页、永远"准备中"。 */
+  abox.querySelectorAll('a.aibtn2').forEach(function(a){
+    a.addEventListener('click', function(e){
+      var h = a.getAttribute('href') || '';
+      if (h.charAt(0) === '#'){ e.preventDefault(); aiOpen(); }
+    });
+  });
   var txt = d.text || '';
   if (AIA_REDUCED){ box.textContent = txt; return; }
   AIA_PEND = txt; box.textContent = '';
@@ -1063,7 +1074,7 @@ aiPoll(0);
 _METRIC_ROWS = (("循环数", "cycle_count", 0),
                 ("首圈放电容量 / mAh", "first_discharge_cap_mah", 1),
                 ("末圈放电容量 / mAh", "last_discharge_cap_mah", 1),
-                ("容量保持率 / %", "capacity_retention_pct", 2),
+                ("容量保持率（相对第 1 圈）/ %", "capacity_retention_pct", 2),
                 ("首次库伦效率 / %", "coulomb_efficiency_first_pct", 2))
 
 
@@ -1083,7 +1094,10 @@ def metrics_rows(root: Path, chs: list[str]) -> list[list[str]]:
     ★ 比容量（mAh·g⁻¹）要质量，而质量在本项目是"人给的 / 报告里暂定 2 mg"，
       页面**不擅自折算**（AGENTS.md 五、数据口径）。
     ★ 数据来源 = console.channel_soh()：它取该通道**当前**那个数据集（live 优先、同目录取最大
-      testid —— 与 report_pack.load_cell 同口径）、并用 steps.csv **现算**（probe.soh_preview）。
+      testid —— 取**哪一份**与 report_pack.load_cell 一致）、并用 steps.csv **现算**
+      （probe.soh_preview）。⚠ 取哪一份与报告一致，但**计算口径**不同：本表的容量保持率以
+      **第 1 圈**为基准，而报告用 report_pack.BASELINE_CYCLE = 4（化成后首个 1C 循环）——
+      同一颗电芯两处数字不可直接对比（页面表注已如实写明）。
       ⚠ 2026-10-15 真机踩到：原来取的是"manifest 里第一条匹配该通道的"记录，而一个通道
         历史上有很多次测试（10-1 有 247/263/282 三个）⇒ 页面显示的是**最老**那份的数字，
         与报告对不上（10-1 显示 1 圈 / 0.0009 mAh，实际 92 圈 / 0.5977 mAh）。
@@ -1119,19 +1133,27 @@ def dataset_labels(root: Path, chs: list[str]) -> str:
 
 
 def metrics_html(root: Path, chs: list[str]) -> str:
-    """指标表 HTML。★ 每个单元格带 data-cell='<行名>|<短通道名>'，供"逐格填"定位。"""
-    rows = metrics_rows(root, chs)
-    head = "".join(f"<th>{_esc(s)}</th>" for s in chs)
+    """指标表 HTML。★ 每个单元格带 data-cell='<行名>|<短通道名>'，供"逐格填"定位。
+
+    ★ 表题按**真实列数**写（"N 颗电芯关键指标"），列只取**非空**通道 —— 否则两通道调用会
+      显示 2 个真列 + 2 个空列、表题却写死"四颗"。一个通道都没有时**整表不渲染**（返回 ""）。
+    """
+    cols = [x for x in chs if x]
+    if not cols:
+        return ""
+    rows = metrics_rows(root, cols)
+    head = "".join(f"<th>{_esc(s)}</th>" for s in cols)
     body = "".join(
         "<tr><th>" + _esc(r[0]) + "</th>"
-        + "".join(f"<td data-cell='{_esc(r[0])}|{_esc(chs[i])}'>{_esc(v)}</td>"
+        + "".join(f"<td data-cell='{_esc(r[0])}|{_esc(cols[i])}'>{_esc(v)}</td>"
                   for i, v in enumerate(r[1:])) + "</tr>"
         for r in rows)
-    return (f"<div class='aimet' id='aimet' hidden><h5>四颗电芯关键指标</h5>"
+    return (f"<div class='aimet' id='aimet' hidden><h5>{len(cols)} 颗电芯关键指标</h5>"
             f"<table class='aimett'><tr><th>指标</th>{head}</tr>{body}</table>"
             f"<div class='aimetnote'>数据取自各通道「当前」那份数据集："
-            f"{_esc(dataset_labels(root, chs))}（与报告的取数口径一致）。"
-            f"比容量（mAh·g⁻¹）需要活性物质质量，本页不折算、报告里按工艺参数折算。</div></div>")
+            f"{_esc(dataset_labels(root, cols))}。"
+            f"⚠ 容量保持率以第 1 圈为基准；报告里的保持率以第 4 圈（化成后首个 1C 循环）为基准，"
+            f"两处数字不可直接对比。比容量（mAh·g⁻¹）需要活性物质质量，本页不折算。</div></div>")
 
 
 # ---------------------------------------------------------------------------
@@ -1212,7 +1234,6 @@ def render_ai_run(root: Path, share_dir, query: dict) -> bytes:
       （用户拍板只留取消）。
     ★ 第 2 段（「数据解析 · 计算指标」）里放**四颗电芯关键指标表**，跑到那一步才显示。
     """
-    c = _c()
     chs = [query.get(k, "") for k in ("a", "b", "c", "d")]
     shown = " vs ".join(_esc(x) for x in chs if x)
     # 第 2 段（「数据解析 · 计算指标」）里放**四颗电芯关键指标表 + 报告图区**：
@@ -1250,13 +1271,18 @@ def render_ai_run(root: Path, share_dir, query: dict) -> bytes:
 #   ★ 列文件名/时间/链接的小件（_report_link / _mtime）在 ⑤。
 # ---------------------------------------------------------------------------
 def render_reports(root: Path, share_dir) -> bytes:
-    """报告页：列出共享目录里最近的产物，给「打开 / 下载」。"""
+    """报告页：列出共享目录里最近的产物，给「打开 / 下载」。
+
+    ★ "共 N 份"的 N 是**总数**，列表最多只显示 10 条 —— 否则 12 份会被写成"共 10 份"
+      （先切片再计数就是把总数说成了显示条数）。
+    """
     items = []
     if share_dir:
         for d in REPORT_DIRS:
             items.extend((Path(share_dir) / d).glob("SOH分析报告*.html"))
         items.sort(key=lambda p: p.stat().st_mtime, reverse=True)
-        items = items[:10]
+    total = len(items)
+    items = items[:10]
     if not items:
         body = ("<h1>历史报告</h1>"
                 "<p class='muted'>还没有生成过报告 —— 去「分析」页跑一次。</p>")
@@ -1266,8 +1292,11 @@ def render_reports(root: Path, share_dir) -> bytes:
             f"<td><a href='{_report_link(p.name)}' target='_blank'>▶ 打开</a>　"
             f"<a href='{_report_link(p.name)}&amp;dl=1'>⬇ 下载</a></td></tr>"
             for p in items)
-        body = ("<h1>历史报告</h1><div class='airunsum'>共 "
-                f"{len(items)} 份（最近的排在前面）</div>"
+        if total > 10:
+            _cnt = f"共 {total} 份（只列出最近 10 份；最近的排在前面）"
+        else:
+            _cnt = f"共 {total} 份（最近的排在前面）"
+        body = (f"<h1>历史报告</h1><div class='airunsum'>{_cnt}</div>"
                 "<table><tr><th>文件</th><th>生成时间</th><th></th></tr>"
                 + rows + "</table>")
     return shell(root, "历史报告", "/reports", body, extra_css=REPORTS_CSS)
