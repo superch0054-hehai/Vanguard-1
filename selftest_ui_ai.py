@@ -183,9 +183,10 @@ def test_chat() -> int:
                     ("哪些通道在跑", "live"), ("上次的报告在哪", "reports"),
                     ("最新的数据怎么样", "data")):   # ★ 歧义用例：不许被「报告」抢走
         r = ui_ai.chat_reply(q)
-        c.ok(isinstance(r, dict) and set(r) >= {"text", "actions"},
-             f"「{q}」返回 {{text, actions}}")
+        c.ok(isinstance(r, dict) and set(r) == {"text", "actions"},
+             f"「{q}」返回结构恰好 {{text, actions}}", str(set(r)))
         c.ok(want in [a["id"] for a in r["actions"]], f"「{q}」指向 {want}")
+        c.ok(len(r["actions"]) == 1, f"「{q}」命中后只给 1 个动作（不是一堆）")
         c.ok({a["id"] for a in r["actions"]} <= ids, f"「{q}」的动作都在登记表里")
         c.ok(set(r["actions"][0]) == {"id", "title", "desc", "href"},
              f"「{q}」动作字段齐全（id/title/desc/href）")
@@ -207,7 +208,9 @@ def test_chat_wired() -> int:
     c.ok("fetch('/ai/chat?q='" in home, "★ 输入框真的去调 /ai/chat")
     c.ok("（问答接口由后面的任务接上）" not in home,
          "★ Task 3 的过渡文案已经消失（不许把过渡态忘在原地）")
-    c.ok("d.actions" in home or "actions" in home, "回话里的动作会被渲染成可点的东西")
+    c.ok("class='aibtn2'" in home and "href='" in home,
+         "★ 回话里的动作渲染成可点链接（a.aibtn2 + href）")
+    c.ok("aiEsc(" in home, "回话文本插入 DOM 前过了转义（防注入）")
     c.ok("encodeURIComponent" in home, "参数做了 URL 编码")
     return c.report()
 
