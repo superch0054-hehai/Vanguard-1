@@ -455,6 +455,69 @@ def test_run_start() -> int:
     return c.report()
 
 
+def test_run_page() -> int:
+    """★ 分析进度页：模块条 / 浅色时间线 / 真实轮询 / 逐字吐 / 贴底 / 完成态。
+
+    只验**页面结构**（渲染出的 HTML），不跑任务 —— 那是 ⑨ 的活。
+    ⚠ 属性串一律单引号（本文件 HTML 属性风格）；数元素只数**带引号的完整属性串**
+      （CSS 在 <head>，裸串 .aimod/.aitl 会先命中样式块，那样等于恒真）。
+    """
+    c = Checker()
+    html = ui_ai.render_ai_run(DATA, SHARE,
+                               {"a": "10-1", "b": "10-2", "c": "10-3", "d": "10-4"}
+                               ).decode("utf-8")
+    print(BAR); print("⑪ 进度页：模块条 / 时间线 / 轮询 / 贴底"); print(BAR)
+    mods = ui_ai.modules()
+    c.ok(html.count("class='aimod'") + html.count("class='aimod ") == len(mods),
+         f"★ 模块节点恰好 {len(mods)} 个", str(html.count("class='aimod'")))
+    for _mk, name in mods:
+        c.ok(name in html, f"模块「{name}」在模块条里")
+    c.ok(html.count("id='sec") == len(mods), "★ 七个分析段都渲染了", str(html.count("id='sec")))
+    c.ok(html.count("id='out") == len(mods), "★ 每段一个产出容器")
+    c.ok("class='aitl'" in html, "思考过程用浅色时间线容器")
+    c.ok("#0f1720" not in html, "★ 绝不用黑底（用户明确要求）")
+    c.ok("id='aibar'" in html and "id='aipct'" in html, "总进度条 + 百分比在")
+    c.ok("role='progressbar'" in html, "进度条有无障碍语义")
+    c.ok("id='ainow'" in html, "有「正在分析：××模块」")
+    c.ok("取消任务" in html and "disabled" in html, "取消按钮在（本任务先 disabled，Task 9 接通）")
+    c.ok("暂停" not in html and "继续" not in html, "★ 没有暂停/继续（用户拍板只留取消）")
+    c.ok("/report/status?since=" in html, "★ 进度与日志来自真实的 /report/status")
+    c.ok("function aiPush(" in html and "function aiTyping(" in html, "★ 逐字吐")
+    c.ok("prefers-reduced-motion" in html and "AIRUN_REDUCED" in html, "尊重「减少动态效果」")
+    c.ok("function aiStick(" in html and "回到最新" in html, "★ 自动贴底 + 上翻时浮出「回到最新」")
+    # ★ 回归（真机上踩到过）：页面自己在长 → 程序化滚动落在旧布局的半路上，
+    #   那一下的 scroll 事件被误判成"用户往上翻" → 贴底被永久关掉（实测卡在 74/364）。
+    #   所以：滚到哪儿要记下来（AIRUN_AT），自己滚的那一下必须跳过。
+    c.ok("AIRUN_AT" in html and "Math.abs(y - AIRUN_AT) < 4" in html,
+         "★ 自己滚的那一下不算「用户往上翻」（贴底不会被页面自己踢掉）")
+    c.ok("var AIMODS = " in html, "模块表以 JSON 嵌进页面（供逐行归段）")
+    c.ok("</script" not in html.split("var AIMODS")[-1][:4000], "★ AIMODS 里不含裸的 </script（防脚本注入/截断）")
+    # ★ 完成态：两个入口复用既有 /report/file（下载加 dl=1），不许另起一套 URL
+    # ⚠ 不能断言 `&dl=1`：JS 里 href 属性按 HTML 规矩写成 `&amp;dl=1`（那串里没有 `&dl`）。
+    c.ok("'/report/file?a='" in html and "dl=1" in html,
+         "★ 完成后的「打开/下载」复用 /report/file（下载走 dl=1）")
+    c.ok("打开报告" in html and "下载报告" in html, "两个按钮的字都在（完成任务后浮出）")
+    c.ok("id='ailink'" in html, "有承接报告链接的容器")
+    # ★ 失败/取消必须大声说，不许静默当成功（需求第八条）
+    c.ok("出错了" in html and "已取消" in html, "★ 失败/取消有明确文案")
+    c.ok("id='aijump'" in html and "function aiJump(" in html, "「回到最新」按钮接线在")
+    return c.report()
+
+
+def test_run_page_aimods() -> int:
+    """★ 嵌进页面的模块表必须与 ui_ai.modules() 逐项一致（唯一出处的回归闸）。"""
+    c = Checker()
+    html = ui_ai.render_ai_run(DATA, SHARE, {"a": "10-1", "b": "10-2"}).decode("utf-8")
+    print(BAR); print("⑫ 模块表嵌入（唯一出处）"); print(BAR)
+    m = re.search(r"var AIMODS = (\[.*?\]);", html, re.S)
+    c.ok(m is not None, "★ 页面里有 AIMODS 定义")
+    if m:
+        got = json.loads(m.group(1))
+        want = [{"mark": mk, "name": nm} for mk, nm in ui_ai.modules()]
+        c.ok(got == want, "★ AIMODS 与 modules() 完全一致", json.dumps(got, ensure_ascii=False)[:200])
+    return c.report()
+
+
 if __name__ == "__main__":
     # ★ 夹具由本文件自己造：selftest_console.py 的 make_fake_data / make_fake_share 会写
     #   _console_test_data 与 _console_test_share。不自己造的话，在干净检出上单独跑本文件
@@ -463,5 +526,6 @@ if __name__ == "__main__":
     make_fake_share()
     rc = (test_shell() | test_modules() | test_routes() | test_home()
           | test_chat_contract() | test_chat_routing() | test_chat_wired()
-          | test_pick_panel() | test_pick_panel_empty() | test_run_start())
+          | test_pick_panel() | test_pick_panel_empty() | test_run_start()
+          | test_run_page() | test_run_page_aimods())
     raise SystemExit(rc)

@@ -17,6 +17,7 @@
   这样后面加进度页 / 报告页时，各自往 ⑥⑦ 各加一段即可，不会再撞成一锅。
 """
 import html
+import json
 from pathlib import Path
 
 
@@ -318,6 +319,91 @@ HOME_CSS = """
 }
 """
 
+# 分析进度页 /ai/run 专属样式。
+# ★ 全页**浅色**：用户明确要求"下面每个过程中的模块正在实时流式产出"，
+#   而"思考过程"那块**绝不能用黑底**（终端那种黑框）。整页不许出现 #0f1720。
+# ★ 进度条沿用 console.py 既有 .pwrap/.pbar/.ppct 的风格（外壳 ④ 里没有这三个类，
+#   所以这里自带一份；类名与首页不冲突）。
+RUN_CSS = """
+/* ---- 分析进度页 /ai/run ---- */
+.airunh{display:flex;align-items:baseline;justify-content:space-between;
+        gap:14px;flex-wrap:wrap}
+.airunh h1{margin:0;font-size:24px;color:var(--ink)}
+.airunnow{font-size:13.5px;font-weight:600;color:var(--accent)}
+.airunnow.bad{color:var(--bad)}
+.airunsum{margin:6px 0 0;color:var(--mut);font-size:13px}
+/* 总进度条：底槽 + 填充 + 百分比 + 取消按钮 */
+.pwrap{display:flex;align-items:center;gap:10px;margin-top:14px}
+.pbar{flex:1;height:10px;background:var(--line);border-radius:999px;overflow:hidden}
+.pbar > i{display:block;height:100%;width:0;background:var(--accent);
+          border-radius:999px;transition:width .35s ease}
+.ppct{flex:0 0 auto;min-width:48px;text-align:right;font-size:12.5px;color:var(--mut)}
+.aicancel{flex:0 0 auto;border:1px solid var(--line);background:transparent;
+          color:var(--mut);border-radius:9px;padding:6px 12px;font:inherit;font-size:12.5px}
+.aicancel:disabled{opacity:.55;cursor:not-allowed}
+/* 模块条：七个圆点横排，一条细线从后面穿过去 */
+.aimods{position:relative;display:flex;justify-content:space-between;gap:6px;
+        margin:24px 0 4px;padding:0 2px}
+.aimods::before{content:'';position:absolute;left:6%;right:6%;top:11px;height:1px;
+                background:var(--line)}
+.aimod{position:relative;z-index:1;flex:1;display:flex;flex-direction:column;
+       align-items:center;gap:5px;text-align:center}
+.aimod i{width:22px;height:22px;border-radius:50%;background:#cbd6e2;color:#fff;
+         font-style:normal;font-size:11px;line-height:1;display:flex;
+         align-items:center;justify-content:center;border:2px solid var(--bg)}
+.aimod span{font-size:10.5px;line-height:1.35;color:var(--mut);max-width:6.8em}
+.aimod.done i{background:var(--ok)}
+.aimod.done span{color:var(--fg)}
+.aimod.on i{background:var(--accent);box-shadow:0 0 0 5px #dceefb}
+.aimod.on span{color:var(--accent);font-weight:600}
+/* 分模块的分析流：一段 = 这一模块的思考过程（时间线）+ 它真正的产出 */
+.aisec{border:1px solid transparent;border-radius:12px;padding:0 10px 4px;margin-top:6px}
+.aisec.open{border-color:var(--line);background:var(--panel)}
+.aisec h4{margin:11px 0 5px;font-size:13.5px;color:var(--ink)}
+/* 浅色时间线：白底 + 左侧一条细线，每行一个状态圆点 */
+.aitl{position:relative;background:var(--panel);border-radius:10px;
+      padding:5px 10px 5px 6px}
+.aitl::before{content:'';position:absolute;left:12px;top:12px;bottom:12px;width:1px;
+              background:var(--line)}
+.ailn{position:relative;padding:3px 0 3px 20px}
+.ailn + .ailn{border-top:1px solid #f1f6fa}
+.ailn > span{position:absolute;left:6px;top:8px;width:12px;height:12px;border-radius:50%;
+             background:#cbd6e2}
+.ailn.ok > span{background:#1a7f37}
+.ailn.warn > span{background:#9a6700}
+.ailn.run > span{background:var(--accent)}
+.ailn p{margin:0;font-size:12.5px;line-height:1.6;color:var(--fg);
+        white-space:pre-wrap;word-break:break-word}
+/* 产出容器：这一模块真正产出的东西（报告链接等留给后续任务往里放） */
+.aiout:not(:empty){margin:6px 0 4px}
+/* 完成后浮出的两个入口 */
+.ailink{display:flex;gap:10px;flex-wrap:wrap;margin-top:16px}
+.ailink:empty{display:none}
+.ailink .btn{border:0;border-radius:9px;padding:8px 15px;font-size:13px;font-weight:600;
+             text-decoration:none;background:var(--accent);color:#fff}
+.ailink .btn.ghost{background:transparent;color:var(--accent);border:1px solid var(--accent)}
+/* ★ 失败/取消要"大声"：一条红边横幅，不静默当成功 */
+.aierr{margin-top:12px;padding:9px 12px;border-radius:10px;font-size:13px;
+       color:var(--bad);background:rgba(180,35,24,.07);border:1px solid var(--bad)}
+/* 「回到最新」浮标：默认不显示，用户往上翻时才浮出来 */
+.aijump{position:fixed;right:24px;bottom:24px;z-index:30;display:none;
+        border:1px solid var(--line);background:var(--panel);color:var(--accent);
+        border-radius:999px;padding:8px 14px;font:inherit;font-size:12.5px;
+        box-shadow:0 6px 18px rgba(11,45,69,.18);cursor:pointer}
+.aijump:hover{filter:brightness(1.06)}
+@media (prefers-reduced-motion:reduce){.pbar > i{transition:none}}
+/* 深色下本页专属覆盖（整页底色在外壳 ④） */
+@media (prefers-color-scheme:dark){
+  .aimod i{color:#0b1a24;border-color:var(--bg)}
+  .aimod.on i{box-shadow:0 0 0 5px #1c3b52}
+  .ailn + .ailn{border-top-color:#1d2733}
+  .ailink .btn{color:#0b1a24}
+  .ailink .btn.ghost{color:var(--accent);background:transparent}
+  .aijump{box-shadow:0 6px 18px rgba(0,0,0,.55)}
+  .aierr{background:rgba(248,81,73,.10)}
+}
+"""
+
 
 # ============================================================================
 # ⑦ 页面函数（每页一个，签名统一 (root, share_dir)；后面各页连在这后面）
@@ -528,13 +614,243 @@ def render_ai_home(root: Path, share_dir) -> bytes:
 
 # ---------------------------------------------------------------------------
 # 分析进度页 /ai/run
-#   ★ 本任务（Task 5）只给**骨架**：标题 + 本次对比的那几颗通道。
-#     模块条、实时日志、思考过程、完成后的报告链接都在 Task 6 填。
+#   ★ 这一屏是整次改版的**核心**：上面总进度条真跑，下面按模块分段把"思考过程"
+#     实时流式吐出来（用户原话：就像一个人在一直画画）。
+#   ★ 状态与日志**全部**来自真实的 GET /report/status（服务端不猜、前端也不猜）。
 # ---------------------------------------------------------------------------
+def module_bar() -> str:
+    """七个模块节点（名字与标记都来自 modules()，唯一出处）。
+
+    ★ 名字**不许**在这里再抄一份：模块表改了（加/删/换标记）这里自动跟着变，
+      而嵌进页面的 AIMODS（见 _aimods_json）也来自同一个 modules()。
+    """
+    out = []
+    for i, (_mk, name) in enumerate(modules(), 1):
+        out.append(f"<div class='aimod' id='aimod{i}'><i>{i}</i>"
+                   f"<span>{_esc(name)}</span></div>")
+    return "<div class='aimods'>" + "".join(out) + "</div>"
+
+
+def _aimods_json() -> str:
+    """模块表嵌进页面（前端要按标记把每行日志归到对应段）。
+
+    ★ 必须 json.dumps + 把 `<` 转成 \\u003c —— 否则标记里万一出现 `</script`
+      会把脚本当场截断（这是"把数据嵌进 <script>"的标准做法，别用 f-string 直接拼）。
+    """
+    data = [{"mark": mk, "name": nm} for mk, nm in modules()]
+    return json.dumps(data, ensure_ascii=False).replace("<", "\\u003c")
+
+
+def run_js() -> str:
+    """进度页的前端：真实轮询 + 逐字吐 + 按标记归段 + 贴底 + 完成态。
+
+    ⚠ 往这段 <script> 里插任何**动态值**必须走 json.dumps（见 _aimods_json），
+      绝不能 f-string 直接拼 —— 那就是 XSS / 脚本截断。
+
+    设计要点（每条都对应需求里的一句话）：
+      · aiPoll：GET /report/status?since=N，1 秒一次；进页面先 since=0 把整段补回来
+        （刷新 / 返回不丢进度）；失败退避 3 秒重试。
+      · aiWhich：**逐行**扫模块标记决定这行进哪一段（不能把一批行全塞进"当前模块"——
+        一次轮询可能同时带来好几个阶段的行，全塞当前段就会出现"数据接入那一格
+        里讲重建任务包的话"）。
+      · aiPush/aiTyping：行先攒进缓冲（AIRUN_Q），再按帧逐字放；尊重
+        prefers-reduced-motion（那种情况一次铺满、不做动画）。
+      · aiStick/aiJump：贴底像 tail -f；用户往上翻就停止贴底并浮出「↓ 回到最新」。
+      · aiPaint：进度条/模块条/「正在分析：××」全按服务端状态上色；失败与取消
+        **大声**显示（红色横幅），绝不静默当成成功。
+    """
+    return """
+/* 分析进度页：状态一律以服务端返回为准（这里不猜、不编）。 */
+var AIRUN_SINCE = 0, AIRUN_TYPING = null, AIRUN_CUR = 0,
+    AIRUN_STICK = true, AIRUN_DONE = false;
+/* AIRUN_Q = 待放的行缓冲；AIRUN_P = 正在逐字吐的那一行的 <p>。 */
+var AIRUN_Q = [], AIRUN_P = null, AIRUN_IT = null, AIRUN_TX = '', AIRUN_N = 0;
+/* AIRUN_AT = 我们上一次**自己**滚到的位置（用来把"自己滚的那一下"和"用户往上翻"分开）。 */
+var AIRUN_AT = -1;
+/* ★ 只在加载时采样一次：会话中途改系统设置不生效（可接受，不值得为它挂 media 监听）。 */
+var AIRUN_REDUCED = !!(window.matchMedia
+      && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+function aiEsc2(s){
+  return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;')
+                  .replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');
+}
+function aiWhich(txt){                 /* 这一行属于第几个模块（从后往前找最靠后的标记） */
+  for (var i = AIMODS.length - 1; i >= 0; i--){
+    if (txt.indexOf(AIMODS[i].mark) >= 0) return i;
+  }
+  return -1;
+}
+function aiLineDot(txt){               /* 时间线圆点的状态（看行首那个符号） */
+  if (txt.indexOf('✓') === 0) return 'ok';
+  if (txt.indexOf('↻') === 0) return 'warn';
+  if (txt.indexOf('✍') === 0) return 'run';
+  return '';
+}
+function aiAdd(it, txt){               /* 把一行落进**它该去的段**（段号随行带着走） */
+  var box = document.getElementById('tl' + it.s);
+  if (!box) return null;
+  box.insertAdjacentHTML('beforeend',
+      "<div class='ailn " + it.c + "'><span></span><p></p></div>");
+  var p = box.lastElementChild.querySelector('p');
+  p.textContent = txt;
+  return p;
+}
+function aiFlush(){                    /* 不做动画：把缓冲一次铺满（reduced-motion / 已收尾） */
+  if (AIRUN_TYPING){ clearInterval(AIRUN_TYPING); AIRUN_TYPING = null; }
+  AIRUN_P = null; AIRUN_TX = '';
+  while (AIRUN_Q.length){ var it = AIRUN_Q.shift(); aiAdd(it, it.t); }
+  aiStick(false);
+}
+function aiPush(lines){
+  for (var k = 0; k < lines.length; k++){
+    var txt = lines[k], j = aiWhich(txt);
+    if (j >= 0) AIRUN_CUR = j;
+    var sec = document.getElementById('sec' + (AIRUN_CUR + 1));
+    if (!sec) continue;
+    sec.classList.add('open');
+    AIRUN_Q.push({c: aiLineDot(txt), t: txt, s: AIRUN_CUR + 1});
+  }
+  if (AIRUN_REDUCED || AIRUN_DONE){ aiFlush(); }
+  else if (!AIRUN_TYPING && AIRUN_Q.length){ AIRUN_TYPING = setInterval(aiTyping, 33); }
+  aiStick(false);
+}
+function aiTyping(){                   /* 按帧往外吐：一行一行吐、行内一字一字吐 */
+  if (!AIRUN_Q.length){
+    if (AIRUN_TYPING){ clearInterval(AIRUN_TYPING); AIRUN_TYPING = null; }
+    AIRUN_P = null; AIRUN_TX = '';
+    return;
+  }
+  if (!AIRUN_P){
+    AIRUN_IT = AIRUN_Q.shift(); AIRUN_TX = AIRUN_IT.t; AIRUN_N = 0;
+    AIRUN_P = aiAdd(AIRUN_IT, '');
+    if (!AIRUN_P){ AIRUN_TX = ''; return; }
+  }
+  var pace = AIRUN_Q.length > 8 ? 6 : 14;      /* 积压越多吐得越快，最多落后一两秒 */
+  var step = Math.max(2, Math.ceil(AIRUN_TX.length / pace));
+  AIRUN_N = Math.min(AIRUN_TX.length, AIRUN_N + step);
+  AIRUN_P.textContent = AIRUN_TX.slice(0, AIRUN_N);
+  if (AIRUN_N >= AIRUN_TX.length){ AIRUN_P = null; AIRUN_TX = ''; }
+  aiStick(false);
+}
+function aiStick(force){               /* 贴底：像 tail -f 一样咬住最新一行 */
+  if (!AIRUN_STICK && !force) return;
+  /* ★ 必须下一帧再滚：刚 insertAdjacentHTML/textContent 完就 scrollTo，
+       浏览器还按**旧**的文档高度夹取，只能滚到半路（实测卡在 74/364），
+       而那一下的 scroll 事件又会被下面误判成"用户往上翻" → 从此不再贴底。 */
+  var to = function(){
+    window.scrollTo(0, document.documentElement.scrollHeight);
+    AIRUN_AT = window.scrollY;         /* 记下落点，供下面区分"谁滚的" */
+  };
+  if (window.requestAnimationFrame){ window.requestAnimationFrame(to); } else { to(); }
+}
+function aiJump(){ AIRUN_STICK = true; aiStick(true); }
+window.addEventListener('scroll', function(){
+  var y = window.scrollY;
+  /* ★ 自己滚的那一下不算"用户往上翻"（否则页面一边长一边把自己踢出贴底状态）。 */
+  if (Math.abs(y - AIRUN_AT) < 4) return;
+  var near = (window.innerHeight + y) > (document.documentElement.scrollHeight - 90);
+  AIRUN_STICK = near;
+  var b = document.getElementById('aijump');
+  if (b) b.style.display = near ? 'none' : 'block';
+});
+function aiPct(st){
+  var n = AIMODS.length || 7;
+  if (st.state === 'done') return 100;
+  var cur = (typeof st.stage === 'number') ? st.stage : -1;
+  if (cur < 0) return AIRUN_SINCE ? 2 : 0;
+  return Math.max(2, Math.min(99, Math.round((cur + 0.5) / n * 100)));
+}
+function aiLinks(st){                  /* 复用既有的 /report/file?a=&b=&c=&d=（下载加 dl=1） */
+  var q = new URLSearchParams(location.search);
+  var u = '/report/file?a=' + encodeURIComponent(q.get('a') || '')
+        + '&b=' + encodeURIComponent(q.get('b') || '')
+        + '&c=' + encodeURIComponent(q.get('c') || '')
+        + '&d=' + encodeURIComponent(q.get('d') || '');
+  var el = document.getElementById('ailink');
+  if (el) el.innerHTML = "<a class='btn' href='" + u + "' target='_blank'>▶ 打开报告</a>"
+                       + "<a class='btn ghost' href='" + u + "&amp;dl=1'>⬇ 下载报告</a>";
+}
+function aiPaint(st){
+  var mods = st.stages || [], cur = st.stage;
+  for (var i = 0; i < AIMODS.length; i++){
+    var el = document.getElementById('aimod' + (i + 1));
+    if (!el) continue;
+    el.className = 'aimod' + (i < cur ? ' done' : (i === cur ? ' on' : ''));
+  }
+  var now = document.getElementById('ainow'), bad = false;
+  if (now){
+    if (st.state === 'running'){
+      now.textContent = (cur >= 0 && mods[cur]) ? ('正在分析：' + mods[cur]) : '准备中';
+    } else if (st.state === 'done'){ now.textContent = '已完成'; }
+    else if (st.state === 'cancelled'){ now.textContent = '已取消（报告没有生成）'; bad = true; }
+    else if (st.state === 'failed'){ now.textContent = '出错了 —— 请看下面的日志'; bad = true; }
+    else { now.textContent = '准备中'; }
+    now.className = 'airunnow' + (bad ? ' bad' : '');
+  }
+  var err = document.getElementById('aierr');
+  if (err){
+    if (st.state === 'failed'){
+      err.style.display = 'block';
+      err.textContent = '分析失败，报告没有生成。请看下面的日志，排好问题后可以重新开始。';
+    } else if (st.state === 'cancelled'){
+      err.style.display = 'block';
+      err.textContent = '任务已取消，报告没有生成。';
+    } else { err.style.display = 'none'; }
+  }
+  var pct = aiPct(st);
+  var f = document.getElementById('aibarfill'), t = document.getElementById('aipct');
+  if (f) f.style.width = pct + '%';
+  if (t) t.textContent = pct + '%';
+  /* ★ 先定"收尾"，再放这一批行 —— 收尾那批直接铺满，不再逐字追。 */
+  if (st.state !== 'running') AIRUN_DONE = true;
+  if (st.lines && st.lines.length) aiPush(st.lines);
+  if (AIRUN_DONE && st.report) aiLinks(st);
+  if (st.state !== 'running' && st.state !== 'idle') aiStick(false);
+}
+function aiPoll(since){
+  fetch('/report/status?since=' + since)
+    .then(function(r){ if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
+    .then(function(st){
+      AIRUN_SINCE = st.n || since;
+      aiPaint(st);
+      /* idle 也一并盯着：允许"先把进度页开着，再在别处点开始分析"（把它当准备中也说得通）。 */
+      if (st.state === 'running' || st.state === 'idle'){
+        setTimeout(function(){ aiPoll(AIRUN_SINCE); }, 1000);
+      }
+    })
+    .catch(function(){ setTimeout(function(){ aiPoll(AIRUN_SINCE); }, 3000); });
+}
+aiPoll(0);
+"""
+
+
 def render_ai_run(root: Path, share_dir, query: dict) -> bytes:
-    """分析进度页。骨架：标题 + 本次对比（谁 vs 谁）。"""
+    """分析进度页：上边进度条真跑，下边按模块分段往外长。
+
+    ★ 七个模块的名字/标记来自 modules()（唯一出处），前端按同一份表把每行日志归段。
+    ★ 取消按钮**本任务先 disabled**（Task 9 才接通）—— 不渲染"暂停/继续"（用户拍板只留取消）。
+    """
     chs = [query.get(k, "") for k in ("a", "b", "c", "d")]
     shown = " vs ".join(_esc(x) for x in chs if x)
-    body = (f"<h1>电芯 SOH 分析进度</h1>"
-            f"<div class='airunsum'>本次对比：{shown}</div>")
-    return shell(root, "电芯 SOH 分析进度", "/ai", body)
+    secs = "".join(
+        f"<section class='aisec' id='sec{i}'><h4>{_esc(name)}</h4>"
+        f"<div class='aitl' id='tl{i}'></div>"
+        f"<div class='aiout' id='out{i}'></div></section>"
+        for i, (_mk, name) in enumerate(modules(), 1))
+    body = (
+        f"<div class='airunh'><h1>电芯 SOH 分析进度</h1>"
+        f"<span class='airunnow' id='ainow'>准备中</span></div>"
+        f"<div class='airunsum'>本次对比：{shown}</div>"
+        f"<div class='pwrap'>"
+        f"<div class='pbar' id='aibar' role='progressbar' aria-valuemin='0' "
+        f"aria-valuemax='100' aria-valuenow='0' aria-label='分析进度'>"
+        f"<i id='aibarfill'></i></div>"
+        f"<span class='ppct' id='aipct'>0%</span>"
+        f"<button type='button' class='aicancel' id='aicancel' disabled "
+        f"title='取消功能在下一个任务接上'>取消任务</button></div>"
+        f"{module_bar()}{secs}"
+        f"<div id='aierr' class='aierr' style='display:none'></div>"
+        f"<div id='ailink' class='ailink'></div>"
+        f"<button type='button' class='aijump' id='aijump' onclick='aiJump()'>↓ 回到最新</button>"
+        f"<script>var AIMODS = {_aimods_json()};{run_js()}</script>")
+    return shell(root, "电芯 SOH 分析进度", "/ai", body, extra_css=RUN_CSS)
