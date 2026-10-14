@@ -175,21 +175,48 @@ def test_home() -> int:
     return c.report()
 
 
-def test_chat() -> int:
+def test_chat_contract() -> int:
+    """★ 契约组：换 agent 后**这组必须继续全绿**（它只验结构，不验今天怎么指路）。"""
     c = Checker()
-    print(BAR); print("⑤ 聊天契约（只指路、不编答案）"); print(BAR)
+    print(BAR); print("⑤ 聊天契约（结构，换 agent 也不许变）"); print(BAR)
     ids = {a["id"] for a in ui_ai.ACTIONS}
-    for q, want in (("生成一份报告", "report"), ("看看电池数据", "data"),
-                    ("哪些通道在跑", "live"), ("上次的报告在哪", "reports"),
-                    ("最新的数据怎么样", "data")):   # ★ 歧义用例：不许被「报告」抢走
+    for q in ("生成一份报告", "看看电池数据", "哪些通道在跑", "上次的报告在哪",
+              "最新的数据怎么样", "报告在哪", "查看测试", "随便聊聊", "", "   ",
+              "asdf123"):
         r = ui_ai.chat_reply(q)
         c.ok(isinstance(r, dict) and set(r) == {"text", "actions"},
-             f"「{q}」返回结构恰好 {{text, actions}}", str(set(r)))
+             f"「{q}」返回结构恰好 {{text, actions}}",
+             str(set(r) if isinstance(r, dict) else r))
+        c.ok(isinstance(r["text"], str) and r["text"], f"「{q}」text 是非空字符串")
+        c.ok(all(set(a) == {"id", "title", "desc", "href"} for a in r["actions"]),
+             f"「{q}」每个动作字段恰好 {{id,title,desc,href}}")
+        c.ok({a["id"] for a in r["actions"]} <= ids,
+             f"「{q}」动作 id 全在 ACTIONS 登记表里")
+    # ★ 自洽性：防将来随手改串（少一个 id = chat_reply 当场 KeyError → 路由 500）
+    c.ok({aid for aid, _ in ui_ai._RULES} <= ids,
+         "★ _RULES 里的每个 id 都在 ACTIONS 登记表里")
+    c.ok(set(ui_ai._CHAT_SAY) == {aid for aid, _ in ui_ai._RULES},
+         "★ _CHAT_SAY 与 _RULES 一一对应（少一个就是 KeyError/500）")
+    return c.report()
+
+
+def test_chat_routing() -> int:
+    """★ 当前实现组：验**这个关键词路由器**的行为。
+    换 agent 后**这一组应当整组重写或删除**（那时"指路规则"不存在了）。"""
+    c = Checker()
+    print(BAR); print("⑥ 关键词指路（当前实现，换 agent 后重写）"); print(BAR)
+    for q, want in (("生成一份报告", "report"), ("看看电池数据", "data"),
+                    ("哪些通道在跑", "live"), ("上次的报告在哪", "reports"),
+                    ("最新的数据怎么样", "data"),      # 歧义：不许被「报告」抢
+                    ("报告在哪", "reports"),           # ★ 结构性反转：看报告 ≠ 生成报告
+                    ("有哪些报告", "reports"),
+                    ("查看报告", "reports"),
+                    ("查看测试", "live"),              # ★ 「查看」不许抢 live
+                    ("查看进行中的测试", "live"),
+                    ("在跑的数据", "live")):
+        r = ui_ai.chat_reply(q)
         c.ok(want in [a["id"] for a in r["actions"]], f"「{q}」指向 {want}")
         c.ok(len(r["actions"]) == 1, f"「{q}」命中后只给 1 个动作（不是一堆）")
-        c.ok({a["id"] for a in r["actions"]} <= ids, f"「{q}」的动作都在登记表里")
-        c.ok(set(r["actions"][0]) == {"id", "title", "desc", "href"},
-             f"「{q}」动作字段齐全（id/title/desc/href）")
     r0 = ui_ai.chat_reply("")
     c.ok(len(r0["actions"]) == len(ui_ai.ACTIONS), "空输入 → 给出全部动作")
     for q in ("生成一份报告", "电池状态好不好", "随便聊聊", "", "   ", "asdf123"):
@@ -204,13 +231,14 @@ def test_chat_wired() -> int:
     """首页输入框必须真的接上 /ai/chat，且 Task 3 的过渡实现已被换掉。"""
     c = Checker()
     home = ui_ai.render_ai_home(DATA, SHARE).decode("utf-8")
-    print(BAR); print("⑥ 首页输入框接上聊天"); print(BAR)
+    print(BAR); print("⑦ 首页输入框接上聊天"); print(BAR)
     c.ok("fetch('/ai/chat?q='" in home, "★ 输入框真的去调 /ai/chat")
     c.ok("（问答接口由后面的任务接上）" not in home,
          "★ Task 3 的过渡文案已经消失（不许把过渡态忘在原地）")
-    c.ok("class='aibtn2'" in home and "href='" in home,
-         "★ 回话里的动作渲染成可点链接（a.aibtn2 + href）")
+    c.ok("\"<a class='aibtn2' href='\" +" in home,
+         "★ 动作真的被拼成 <a class='aibtn2' href=…>（不是只存在字面量）")
     c.ok("aiEsc(" in home, "回话文本插入 DOM 前过了转义（防注入）")
+    c.ok("aiStopTyping(" in home, "★ 发送/回话前都清旧定时器（连点两次不叠字）")
     c.ok("encodeURIComponent" in home, "参数做了 URL 编码")
     return c.report()
 
@@ -222,5 +250,5 @@ if __name__ == "__main__":
     make_fake_data()
     make_fake_share()
     rc = (test_shell() | test_modules() | test_routes() | test_home()
-          | test_chat() | test_chat_wired())
+          | test_chat_contract() | test_chat_routing() | test_chat_wired())
     raise SystemExit(rc)

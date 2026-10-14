@@ -94,14 +94,21 @@ _CHAT_SAY = {
     "reports": "带你看已经出过的报告，可以打开也可以下载。",
 }
 # ★ 规则**先到先得**（命中即返回），所以顺序是有意的、别随手调：
-#   reports 排第一，因为"上次的报告在哪""之前的报告下载"这类话里同时含「报告」，
-#   而用户真正想去的是"找历史报告"那一页；若 report 在前，这些话会被抢去"生成"。
-#   关键词只放**明确**的词：「最新」这种太泛的不能放
-#   （"最新的数据"会被误指到报告页，演示时当场就能看见）。
-_RULES = (("reports", ("下载", "历史", "上次", "之前")),   # ★ 放第一位：见上面注释
-          ("report", ("报告", "分析", "生成", "出报告")),
-          ("data", ("数据", "曲线", "容量", "效率", "查看")),
-          ("live", ("在跑", "进行中", "进度", "测试")))
+#   1) reports 排第一：「上次的报告在哪」「有哪些报告」「报告在哪」里都含「报告」，
+#      而用户真正想去的是"找历史报告"那一页 —— 这是最容易被抢的一类说法。
+#   2) report 只认"要生成"的动词，**不再**只凭「报告」二字（否则"看报告"会被引去生成）。
+#   3) live 排在 data 前面：「查看测试」「查看进度」里既有 live 的词又有 data 的「查看」，
+#      而"在跑 / 在测"比"查看"明确得多。
+# ⚠ 已知权衡（宁可落到"我能做这几件事"那句菜单，也不猜错）：关键词路由天生分不清
+#   「历史曲线 / 下载曲线 / 上次生成的数据」这类"要数据却被弱词（历史/下载/上次）抢走"的情况。
+#   真要把这些分开得做带权重的语义匹配 —— 那正是将来 agent 该干的活。
+_RULES = (
+    ("reports", ("下载", "历史", "上次", "之前", "有哪些报告", "报告在哪", "看报告",
+                 "查看报告", "找报告", "最近报告")),
+    ("report", ("生成", "出一份", "跑一份", "做一份", "出报告", "重新生成", "分析报告")),
+    ("live", ("在跑", "在测", "进行中", "进度", "测试")),
+    ("data", ("数据", "曲线", "容量", "效率", "查看")),
+)
 
 
 def _action_of(aid: str) -> dict:
@@ -349,22 +356,27 @@ def home_js() -> str:
 function aiPick(){ /* 选通道浮层由 Task 5 接上（POST /ai/run 还没通） */ }
 function aiEsc(s){
   return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;')
-                  .replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+                  .replace(/>/g,'&gt;').replace(/"/g,'&quot;')
+                  .replace(/'/g,'&#39;');
 }
 var AIA_T = null, AIA_PEND = '';
+/* ★ 只在加载时采样一次：会话中途改系统设置不生效 —— 可接受，不值得为它挂 media 监听。 */
 var AIA_REDUCED = !!(window.matchMedia
       && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+function aiStopTyping(){ if (AIA_T){ clearInterval(AIA_T); AIA_T = null; } AIA_PEND = ''; }
 function aiAsk(){
   var el = document.getElementById('aigq'), m = document.getElementById('aimsg');
   var q = (el.value || '').trim();
   if (!q) return;
+  aiStopTyping();
   m.innerHTML = "<div class='aido' id='aido'></div><div class='aians' id='aians'>…</div>";
   fetch('/ai/chat?q=' + encodeURIComponent(q))
-    .then(function(r){ return r.json(); })
+    .then(function(r){ if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
     .then(function(d){ aiSay(d); })
-    .catch(function(e){ document.getElementById('aians').textContent = '问不了：' + e; });
+    .catch(function(e){ document.getElementById('aians').textContent = '问不了，稍后再试'; });
 }
 function aiSay(d){
+  aiStopTyping();
   var box = document.getElementById('aians');
   var acts = (d.actions || []).map(function(a){
     return "<a class='aibtn2' href='" + aiEsc(a.href) + "'>" + aiEsc(a.title) + "</a>";
