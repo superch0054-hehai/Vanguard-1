@@ -1187,6 +1187,10 @@ def test_cancel_logic() -> int:
         # ② pid 0/1/负 → 一律拒
         for bad in (0, 1, -5):
             calls.clear()
+            # ★ 每轮把状态重置干净：否则某一轮（坏版本里）泄漏出的 CANCEL_MARK 会把状态
+            #   变成 cancelled，后续几轮就"因为别的理由"返回 —— 侥幸保持绿色、没真被评估。
+            _clear_report_state()
+            _write_running_state(os.getpid())
             okx, _mx = console.report_cancel(DATA, SHARE, _pid=bad,
                                              _verify=lambda p: True,
                                              _kill=lambda p: calls.append(p))
@@ -1213,8 +1217,77 @@ def test_cancel_logic() -> int:
         _write_running_state(os.getpid())
         c.ok(console.report_state(DATA).get("state") == "cancelled",
              "★ 同一份日志里 CANCEL_MARK 优先于 [DONE] rc=143（判 cancelled 不判 failed）")
+        # ⑥ pid 脏值：不许打崩接口（HTTP 500）、更不许误杀 —— 一律明确拒绝
+        calls.clear()
+        _clear_report_state(); _write_running_state(os.getpid())
+        okd, md = console.report_cancel(DATA, SHARE, _pid="abc",
+                                        _verify=lambda p: True,
+                                        _kill=lambda p: calls.append(p))
+        c.ok(not okd and calls == [], "★ 注入 pid='abc' → 明确拒绝、不杀", md)
+        for _dirty in ("abc", 10 ** 30):        # 状态文件里 pid 本身是脏值
+            calls.clear()
+            _lp2, _sp2 = console.report_paths(DATA)
+            _lp2.parent.mkdir(parents=True, exist_ok=True)
+            _lp2.write_text("起来了\n", encoding="utf-8")     # 无收尾标记
+            _sp2.write_text(json.dumps({"state": "running", "pid": _dirty}),
+                            encoding="utf-8")
+            try:
+                okd2, md2 = console.report_cancel(DATA, SHARE,
+                                                  _kill=lambda p: calls.append(p))
+            except Exception as exc:            # HTTP 500 会在这里以异常露出来
+                okd2, md2 = True, f"RAISED {type(exc).__name__}: {exc}"
+            c.ok(not okd2 and calls == [],
+                 f"★ 状态文件 pid={_dirty!r} → 不杀、不打崩（不是 500）", md2)
     finally:
         _clear_report_state()
+    return c.report()
+
+
+def test_pid_is_report_task() -> int:
+    """⑳ 身份核对：只认「有一个参数**恰好**指向本次入口脚本」+「它是自己的进程组组长」。
+
+    ⚠ 本机没有 /proc（Windows）→ 真实的 _pid_is_report_task 永远返回 False，本地就只会
+      测到"核对不过"那一支。所以这里**注入一个假的 /proc**（_proc=）与"是不是组组长"
+      （_pgid=），把这条真正承重的身份核对逻辑在本机也**真跑起来**。
+    """
+    c = Checker()
+    print(BAR); print("⑳ 身份核对：只认「恰好指向入口脚本」的那一个 pid"); print(BAR)
+    fake = Path("_console_test_proc")
+    shutil.rmtree(fake, ignore_errors=True)
+    share = SHARE.resolve()
+    script = str(share / "换通道出报告.sh")     # 与实现同一种拼法，保证逐字符相等
+    d = fake / "424242"
+    IsLeader = lambda p: p                       # 模拟"该 pid 是自己的进程组组长"
+
+    def _write(argv):
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "cmdline").write_bytes(b"\x00".join(a.encode() for a in argv) + b"\x00")
+
+    try:
+        _write(["bash", "-c", "…", "run", script, "10-1"])       # 真任务的样子
+        c.ok(console._pid_is_report_task(424242, share, _proc=str(fake), _pgid=IsLeader),
+             "★ 参数里恰好是本次入口脚本 + 是自己进程组组长 → 认")
+        # ① 参数里没有"恰好等于入口脚本"的那一项 → 拒（哪怕整条命令行提到了这个文件名）
+        for argv, why in ((["grep", "换通道出报告.sh"], "只提到文件名（grep）"),
+                          (["cat", "换通道出报告.sh"], "只提到文件名（cat）"),
+                          (["bash", "-c", script + ".bak"], "指向的是别的文件（.bak）")):
+            _write(argv)
+            c.ok(not console._pid_is_report_task(424242, share, _proc=str(fake), _pgid=IsLeader),
+                 f"★ 拒绝：{why}")
+        # ② 参数恰好命中，但**不是自己的进程组组长**（如 vim 打开这个脚本）→ 拒
+        #    （否则 killpg 会打到别人的进程组）
+        _write(["vim", script])
+        c.ok(not console._pid_is_report_task(424242, share, _proc=str(fake),
+                                             _pgid=lambda p: p + 1),
+             "★ argv 恰好命中但不是自己进程组组长 → 拒")
+        c.ok(not console._pid_is_report_task(424242, share, _proc="_no_such_proc",
+                                             _pgid=IsLeader), "读不到 /proc → 否")
+        c.ok(not console._pid_is_report_task(1, share, _proc=str(fake), _pgid=IsLeader),
+             "pid<=1 → 否")
+        c.ok(not console._pid_is_report_task(424242, share, _proc=str(fake)),
+             "默认走真实 getpgid；假 pid 没有进程组 → 否（真实 pgid 不可伪造）")
+    finally:
+        shutil.rmtree(fake, ignore_errors=True)
     return c.report()
 
 
@@ -1333,5 +1406,5 @@ if __name__ == "__main__":
           | test_run_page() | test_run_page_aimods()
           | test_run_js_behaviour() | test_aimods_escaping()
           | test_metrics() | test_metrics_in_page() | test_figures()
-          | test_cancel_logic() | test_cancel_e2e())
+          | test_cancel_logic() | test_pid_is_report_task() | test_cancel_e2e())
     raise SystemExit(rc)

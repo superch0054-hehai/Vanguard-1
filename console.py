@@ -1356,31 +1356,45 @@ def report_paths(data_dir: Path) -> tuple[Path, Path]:
 CANCEL_MARK = "[CANCELLED]"
 
 
-def _pid_is_report_task(pid: int, share_dir: Path | None) -> bool:
-    """这个 pid 到底是不是我们的报告任务？—— **只认 cmdline 里带入口脚本名**。
+def _pid_is_report_task(pid: int, share_dir: Path | None, _proc: str = "/proc",
+                        _pgid=None) -> bool:
+    """这个 pid 到底是不是我们的报告任务？
 
     ★ 为什么不能用 `pkill -f`：那会连执行它的 ssh 会话一起杀掉（项目里踩过两次）。
     ★ 为什么不能只看 pidfile：pid 会被复用，可能杀到别人的进程。
-    ★ 非 Linux（没有 /proc）一律返回 False —— 宁可拒绝取消，也不误杀。
+    ★ 核对两件事（都比"子串命中"强）：
+      ① cmdline 里**有一个参数**恰好指向本次那个入口脚本（`share_dir/换通道出报告.sh`）；
+      ② 该 pid 是**自己的进程组组长**（`getpgid(pid) == pid`）—— report_start 用
+         start_new_session=True 起的，所以成立；这条保证 killpg 打不到别人的组。
+    ★ 读不到 /proc（非 Linux）一律 False —— 宁可拒绝取消，也不误杀。
+    _proc/_pgid 只为测试注入（造假 /proc、模拟"它是自己进程组组长"）。
     """
     if pid <= 1:
         return False
     try:
-        cmd = Path(f"/proc/{int(pid)}/cmdline").read_bytes()
+        raw = Path(_proc, str(int(pid)), "cmdline").read_bytes()
+        argv = [a for a in raw.split(b"\x00") if a]
     except (OSError, ValueError):
         return False
-    return "换通道出报告.sh" in cmd.replace(b"\x00", b" ").decode("utf-8", "replace")
+    want = str(Path(share_dir) / "换通道出报告.sh") if share_dir else ""
+    if not want or not any(a.decode("utf-8", "replace") == want for a in argv):
+        return False
+    try:
+        return (_pgid or os.getpgid)(pid) == pid   # 非 POSIX 没有 getpgid → 直接判否
+    except (AttributeError, OSError):
+        return False
 
 
 def _kill_group(pid: int) -> None:
     """整组杀掉（report_start 用 start_new_session=True 起的，pgid == pid）。
 
-    非 POSIX 平台没有 killpg —— 退回单进程 kill，够开发机上用；生产是 Linux。
+    ★ 非 POSIX 平台**不做兜底**：Windows 上 os.kill 是无条件强杀（TerminateProcess），
+      拿它当"退回单进程 kill"会把一个带身份校验的动作变成硬杀 —— 宁可不支持。
+      生产是 Linux（Debian 12），这条路走不到。
     """
-    if hasattr(os, "killpg"):
-        os.killpg(pid, signal.SIGTERM)
-    else:
-        os.kill(pid, signal.SIGTERM)
+    if not hasattr(os, "killpg"):
+        raise RuntimeError("取消任务需要 POSIX 的 killpg（本机不是 POSIX，已拒绝）")
+    os.killpg(pid, signal.SIGTERM)
 
 
 def report_cancel(data_dir: Path, share_dir: Path | None, _pid=None,
@@ -1390,17 +1404,21 @@ def report_cancel(data_dir: Path, share_dir: Path | None, _pid=None,
     st = report_state(data_dir)
     if st.get("state") != "running":
         return False, "现在没有任务在跑。"
-    pid = int(_pid if _pid is not None else (st.get("pid") or 0))
+    try:
+        pid = int(_pid if _pid is not None else (st.get("pid") or 0))
+    except (TypeError, ValueError, OverflowError):
+        # 状态文件里的 pid 是脏值（"abc"/超大浮点/…）：明确拒绝，别让 int() 抛成 HTTP 500。
+        return False, "状态文件里的任务 pid 读不出来，为安全起见不杀。"
     if pid <= 1:
         return False, "任务 pid 看着不对，为安全起见不杀。"
-    # ★ 注入的 _verify 只吃 pid（"这个 pid 是不是我们的任务？"）；真实实现还要 share_dir，
-    #   所以两者分开调，别合成一句 (…)(pid, share_dir) —— 那样注入的 1 参钩子会 TypeError。
+    # ★ 注入的 _verify 只吃 pid（"这个 pid 是不是我们的任务？"）；真实的
+    #   _pid_is_report_task 还要 share_dir 去比对入口脚本路径，所以两者分开调。
     verified = _verify(pid) if _verify is not None else _pid_is_report_task(pid, share_dir)
     if not verified:
         return False, "这个 pid 不是本次报告任务（可能已经结束或被复用），为安全起见不杀。"
     try:
         (_kill or _kill_group)(pid)
-    except OSError as exc:
+    except (OSError, RuntimeError) as exc:
         return False, f"发信号失败：{exc}"
     # ★ 必须自己写收尾标记：进程被杀后可能变僵尸，而 kill(pid,0) 对僵尸**返回成功**
     #   ⇒ 只看"进程还在不在"会让状态永远卡在 running。日志标记是既有机制里最可靠的那条。
@@ -1416,7 +1434,9 @@ def _pid_alive(pid: int) -> bool:
     try:
         os.kill(pid, 0)
         return True
-    except (OSError, ProcessLookupError):
+    except (OSError, ProcessLookupError, OverflowError, TypeError, ValueError):
+        # ★ 脏 pid（超大整数/非整数）会让 os.kill 抛 OverflowError/TypeError —— 那是
+        #   "这个 pid 不是活着的任务进程"，不是"服务出错"，所以并入 False（否则 HTTP 500）。
         return False
 
 
@@ -1447,10 +1467,20 @@ def report_state(data_dir: Path) -> dict:
             st["state"] = "done" if _rc == "0" else "failed"
             st["finished"] = True
             st["rc"] = _rc
-        elif not _pid_alive(int(st.get("pid") or 0)):
-            st["state"] = "done"      # 进程没了 → 就当结束（兜底，不看 rc）
-            st["finished"] = True
+        else:
+            # ★ pid 可能是脏值（状态文件被写坏）：`int()` 会抛 ValueError/OverflowError。
+            #   那**不能**把整个接口打崩（HTTP 500）—— 读不出来就"不据此判死"（保持 running），
+            #   让 report_cancel 走它那条"pid 读不出来 → 明确拒绝"的路（绝不误杀）。
+            try:
+                _alive = _pid_alive(int(st.get("pid") or 0))
+            except (TypeError, ValueError, OverflowError):
+                _alive = True
+            if not _alive:
+                st["state"] = "done"      # 进程没了 → 就当结束（兜底，不看 rc）
+                st["finished"] = True
         return st
+    # ⚠ 此处**不可达**（上面 `state == "running"` 的分支已经 return 过）。保留只是为了
+    #   语义兜底，别当它是活的判断 —— 免得下一个人误以为还有第二条 running 收尾路径。
     if st.get("state") == "running" and not _pid_alive(int(st.get("pid") or 0)):
         st["state"] = "done"
         st["finished"] = True
