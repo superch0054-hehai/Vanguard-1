@@ -1,17 +1,9 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""ui_ai.py 的离线测试。复用 selftest_console 的 Checker 与假数据工厂。"""
-import json
-import re
-import subprocess
-import sys
-import time
-from pathlib import Path
-
+"""ui_ai.py 的离线测试。复用 selftest_console 的 Checker 与相对路径常量。"""
 import console
 import ui_ai
-from selftest_console import (Checker, DATA, SHARE, free_port, get, get_full,
-                              make_fake_data, make_fake_share)
+from selftest_console import Checker, DATA, SHARE
 
 BAR = "=" * 66
 ui_ai.bind(console)
@@ -28,6 +20,16 @@ def test_shell() -> int:
     c.ok(home.count("data:image/png;base64,") == 1, "★ 校徽整页只内嵌一份")
     c.ok("个人中心" not in home, "★ 没有假「个人中心」")
     c.ok("<footer" in home and "河海大学" in home, "页脚仍在")
+    # 没 bind() 时必须明确报错，而不是到渲染时才莫名其妙地崩
+    saved, ui_ai._C = ui_ai._C, None
+    try:
+        try:
+            ui_ai.render_ai_home(DATA, None); c.ok(False, "没 bind 却没报错")
+        except RuntimeError:
+            c.ok(True, "★ 没 bind() → 当场 RuntimeError")
+    finally:
+        ui_ai._C = saved
+    c.ok(ui_ai._esc("<b>&'") == "&lt;b&gt;&amp;&#x27;", "★ _esc 转义 < & '")
     return c.report()
 
 
@@ -35,12 +37,24 @@ def test_modules() -> int:
     c = Checker()
     print(BAR); print("② 模块表与真实阶段一一对应"); print(BAR)
     mods = ui_ai.modules()
-    c.ok(len(mods) == len(console.REPORT_STAGES),
-         f"模块数 == REPORT_STAGES 数（{len(mods)}）")
-    marks = [m for m, _ in mods]
     real = [m for m, _ in console.REPORT_STAGES]
-    c.ok(marks == real, "★ 每个模块的日志标记都取自 REPORT_STAGES（单一出处）", str(marks))
-    c.ok(all(name and name != mk for mk, name in mods), "每个模块都有独立展示名")
+    c.ok([m for m, _ in mods] == real, "★ 标记逐个来自 REPORT_STAGES 且顺序一致", str(mods))
+    # ★ 钉住具体映射：错配时这两条会当场红（旧写法是恒真的，等于没测）
+    c.ok(dict(mods).get("✓ 报告工程已同步") == "环境自检 · 工程同步",
+         "第一条：工程同步 → 环境自检 · 工程同步")
+    c.ok(dict(mods).get("── ② AI 撰写判断类章节") == "大模型撰写判断正文",
+         "大模型那一步的名字钉住了")
+    c.ok(len(mods) == len(real), f"模块数一致（{len(mods)}）")
+    # ★ 标记对不上时必须当场报错，不许静默
+    old = console.REPORT_STAGES
+    try:
+        console.REPORT_STAGES = old + [("── ⑨ 新加的一步", "某步")]
+        try:
+            ui_ai.modules(); c.ok(False, "插了一步却没报错（应当 ValueError）")
+        except ValueError:
+            c.ok(True, "★ 插了一步 → 当场 ValueError（不会静默配错）")
+    finally:
+        console.REPORT_STAGES = old
     return c.report()
 
 

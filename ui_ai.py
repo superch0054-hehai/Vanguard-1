@@ -45,17 +45,31 @@ ACTIONS = [
      "desc": "打开或下载最近生成的报告", "href": "/reports"},
 ]
 
-# 展示名只说人话，但每个都必须对应一件真事
-MODULE_NAMES = ["数据接入与校验", "解析数据 · 计算指标", "生成分析图表",
-                "大模型分析", "自动校验 · 回灌重写", "渲染报告", "验收 · 成品自检"]
+# 展示名只说人话，但每个都必须对应一件真事。
+# 键 = console.REPORT_STAGES 里的**日志标记串**；值 = 界面上说给人听的名字。
+# 用"标记→名字"的字典（而不是按位置 zip），是因为插/删一步时名字会静默错配。
+MODULE_BY_MARK = {
+    "✓ 报告工程已同步": "环境自检 · 工程同步",
+    "── ① 重建任务包": "数据解析 · 计算指标",
+    "── ① 程序段按最新数据重填": "段落按最新数据重填",
+    "── ② AI 撰写判断类章节": "大模型撰写判断正文",
+    "── ③④ 校验": "自动校验 · 回灌重写",
+    "── ⑤ 渲染": "渲染报告",
+    "── ③ 验收闸门": "验收 · 成品自检",
+}
 
 
 def modules() -> list[tuple[str, str]]:
-    """[(日志标记, 展示名)] —— 标记**必须**来自 console.REPORT_STAGES（单一出处）。"""
-    real = [(m, lab) for m, lab in _c().REPORT_STAGES]
-    if len(real) != len(MODULE_NAMES):
-        raise ValueError(f"模块数与 REPORT_STAGES 不一致：{len(real)} vs {len(MODULE_NAMES)}")
-    return list(zip([m for m, _ in real], MODULE_NAMES))
+    """[(日志标记, 展示名)] —— 标记直接取自 console.REPORT_STAGES（单一出处）。
+
+    名字按**标记**查表：多了/少了/改了标记都会当场 ValueError，不会静默配错。
+    """
+    real = [m for m, _ in _c().REPORT_STAGES]
+    missing = [m for m in real if m not in MODULE_BY_MARK]
+    extra = [m for m in MODULE_BY_MARK if m not in real]
+    if missing or extra:
+        raise ValueError(f"模块名与 REPORT_STAGES 对不上：缺名字 {missing}；多出来的键 {extra}")
+    return [(m, MODULE_BY_MARK[m]) for m in real]
 
 
 # ---- 外壳 ----
@@ -130,14 +144,20 @@ def top_bar(root: Path, active: str) -> str:
             f"<span>数据截至 {_esc(st.get('updated_at') or '—')}</span></div></div>")
 
 
-def shell(title: str, active: str, body: str, brand_top: str) -> bytes:
+def shell(root: Path, title: str, active: str, body: str) -> bytes:
+    """所有页面统一入口：外壳 + 页头（页头由这里拼，避免两处传 active 写岔）。"""
     css = SHELL_CSS.replace("__SEAL__", _c().seal_uri())
-    return PAGE.format(title=_esc(title), css=css, top=brand_top,
+    return PAGE.format(title=_esc(title), css=css, top=top_bar(root, active),
                        body=body, BRAND=_esc(BRAND)).encode("utf-8")
 
 
 def render_ai_home(root: Path, share_dir) -> bytes:
-    """本任务只给骨架；首页正文与卡片在后续任务填。"""
+    """首页骨架。
+
+    ★ 契约：所有页面函数都用同一个签名 ``(root, share_dir)``，由路由统一分派 ——
+    即便某一页暂时用不到 ``share_dir`` 也保留该参数，**不要**当成漏删而删掉。
+    本任务只给骨架；首页正文与卡片在后续任务填。
+    """
     body = ("<div class='aihero'><h1>" + _esc(BRAND) + "</h1>"
             "<p class='sub'>" + _esc(SUB) + "</p></div>")
-    return shell(BRAND, "/ai", body, top_bar(root, "/ai"))
+    return shell(root, BRAND, "/ai", body)
