@@ -474,10 +474,23 @@ RUN_CSS = """
 .ailive[hidden]{display:none}
 .aifigs:empty{display:none}
 .aifigs figure{margin:0;background:var(--panel);border:1px solid var(--line);
-               border-radius:10px;padding:8px;width:calc(33.333% - 7px);min-width:150px}
+               border-radius:10px;padding:8px;width:calc(50% - 5px);min-width:220px}
 .aifigs img{display:block;width:100%;height:auto;border-radius:6px}
-.aifigs figcaption{margin-top:5px;font-size:11px;color:var(--mut);text-align:center;
+.aifigs figcaption{margin-top:5px;font-size:12px;color:var(--ink);text-align:center;
                    white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+/* 图区提示：还在按节拍往外放时露一行字（点一下可立刻铺完） */
+.aifighint{font-size:11.5px;color:var(--mut);margin:4px 0 0}
+.aifighint[hidden]{display:none}
+/* 每步真实耗时 —— "0.2 秒"这种小数字本身就是"它有多快"的证据 */
+.aimod em{font-style:normal;font-size:10px;color:var(--mut);margin-top:1px}
+.airunspent{font-size:12.5px;color:var(--mut);margin-left:10px;font-variant-numeric:tabular-nums}
+.aimod.done em{color:var(--ok)}
+/* 完成时短促确认一下；当前那一步缓慢呼吸（reduced-motion 下都不做） */
+@keyframes aipop{0%{transform:scale(.72)}60%{transform:scale(1.12)}100%{transform:scale(1)}}
+@keyframes aibreathe{0%,100%{box-shadow:0 0 0 4px #dceefb}50%{box-shadow:0 0 0 8px #dceefb}}
+.aimod.done i{animation:aipop .45s ease-out}
+.aimod.on i{animation:aibreathe 1.8s ease-in-out infinite}
+@media (prefers-reduced-motion:reduce){.aimod.done i,.aimod.on i{animation:none}}
 /* 只在用户**没有**勾"减少动态效果"时做淡入（勾了就直接摆上，不做动画）。 */
 @media (prefers-reduced-motion:no-preference){
   .aifigs figure{animation:aifigIn .3s ease both}
@@ -899,7 +912,25 @@ var AIRUN_AT = -1, AIRUN_IDLE = 0;
    aiNow() 是**唯一的取时间口子** —— 测试用假时钟注入它，才能确定性地验证"同一步内
    随时间递增、又永远越不过下一步的边界"（换成到处 Date.now() 就没法测了）。 */
 var AIRUN_STAGE0 = 0, AIRUN_LASTSTAGE = -99;
-function aiNow(){ return Date.now(); }
+function aiNow(){ return Date.now(); }                    /* 唯一的取时间口子（测试注入假时钟） */
+var AIRUN_SECS = {};                            /* 第 N 步的真实耗时（秒）；没看到的步就没有值 */
+/* 每个模块那格下面跟一行真实耗时：跑完的显示"1.2 秒"，正在跑的显示"已 3 秒"。
+   ★ 只在**本页亲眼看到过那一步的起止**时才显示 —— 刷新后没看到的步宁可不写，
+     也不编一个数（数字错比没有更糟）。 */
+function aiStepSecs(el, st, i, cur, allDone){
+  var em = null;
+  for (var k = 0; k < el.children.length; k++){
+    if (el.children[k].tagName === 'EM') em = el.children[k];
+  }
+  if (!em){ em = document.createElement('em'); el.appendChild(em); }
+  var v = null;
+  if (i < cur || (allDone && AIRUN_SECS[i] !== undefined)) v = AIRUN_SECS[i];
+  else if (i === cur && st.state === 'running') v = (aiNow() - AIRUN_STAGE0) / 1000;
+  if (v === null || v === undefined || v < 0 || isNaN(v)){ em.textContent = ''; return; }
+  em.textContent = (i === cur && st.state === 'running')
+                 ? ('已 ' + Math.round(v) + ' 秒')
+                 : (v < 10 ? v.toFixed(1) + ' 秒' : Math.round(v) + ' 秒');
+}
 /* ★ 只在加载时采样一次：会话中途改系统设置不生效（可接受，不值得为它挂 media 监听）。 */
 var AIRUN_REDUCED = !!(window.matchMedia
       && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
@@ -1023,32 +1054,58 @@ function aiShowMetrics(){               /* 四颗电芯关键指标表：跑到�
   if (!AIRUN_REDUCED && box.classList) box.classList.add('on');
 }
 var AIRUN_FIGS = {};                     /* 已经画出来的图名（去重必须**按名字**，不是按下标） */
-function aiFigs(){                       /* 拉一次图列表，把**还没画过**的名字补上（已有的不动） */
+var AIRUN_FIGQ = [], AIRUN_FIGT = null;  /* 待放的图队列 + 放图的定时器（一张一张出来的节拍） */
+function aiFigs(){        /* 拉一次图列表：新的图进**队列**，由定时器一张一张放出来 */
   fetch('/ai/figs').then(function(r){ if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
     .then(function(d){
-      var box = document.getElementById('aifigs'); if (!box) return;
-      var names = (d && d.names) || [];
-      /* ★ 按下标去重是错的：figure_names() 返回的是 sorted(stem)，新名字可能插在**中间**，
-         换用下标会"漏掉插进来的那张、还把最后一张重复画一遍"。所以按**名字**记。 */
-      for (var i = 0; i < names.length; i++){
-        var n = names[i];
-        if (AIRUN_FIGS[n]) continue;                 /* 已在 → 跳过 */
+      var arr = (d && d.figs) || [];
+      for (var i = 0; i < arr.length; i++){
+        var n = arr[i] && arr[i].name;
+        if (!n || AIRUN_FIGS[n]) continue;        /* 已在 → 跳过（按**名字**去重，不按下标） */
         AIRUN_FIGS[n] = true;
-        var f = document.createElement('figure');
-        var im = document.createElement('img');
-        im.src = '/ai/fig?name=' + encodeURIComponent(n);
-        im.alt = n;
-        /* ★ 加载失败要**允许下次再试**：图可能只是还没写完（一次拉取时半成品）。
-           所以失败时把名字从"已画"里删掉、并把这张先撤下 —— 下轮轮询再补。 */
-        im.onerror = (function(nm, node){ return function(){
-          delete AIRUN_FIGS[nm];
-          if (node.parentNode) node.parentNode.removeChild(node);
-        }; })(n, f);
-        var cap = document.createElement('figcaption');
-        cap.textContent = n;                         /* ★ 一律 textContent（绝不当 HTML 插） */
-        f.appendChild(im); f.appendChild(cap); box.appendChild(f);
+        AIRUN_FIGQ.push({ name: n, title: (arr[i] && arr[i].title) || n });
       }
+      aiFigTick();
     }).catch(function(){});
+}
+/* ★ 一张一张出来（节奏）：内容其实早就在服务器上了，这里只是**按节拍放** ——
+   跟 PPT 动画一个性质，不声称"某张正在生成"。点一下图区可立刻铺完（和日志一样的做法）。 */
+function aiFigAdd(item){
+  var box = document.getElementById('aifigs'); if (!box) return;
+  var f = document.createElement('figure');
+  var im = document.createElement('img');
+  im.src = '/ai/fig?name=' + encodeURIComponent(item.name);
+  im.alt = item.title;
+  /* ★ 加载失败允许下次再试：图可能只是还没写完；失败时从"已画"里删掉，下轮轮询再补。 */
+  im.onerror = (function(nm, node){ return function(){
+    delete AIRUN_FIGS[nm];
+    if (node.parentNode) node.parentNode.removeChild(node);
+  }; })(item.name, f);
+  var cap = document.createElement('figcaption');
+  cap.textContent = item.title;                  /* ★ 用**中文图题**（不是文件名） */
+  f.appendChild(im); f.appendChild(cap);
+  box.appendChild(f);
+}
+function aiFigTick(){
+  var hint = document.getElementById('aifighint');
+  if (AIRUN_REDUCED){                            /* 尊重"减少动态效果"：一次铺完 */
+    while (AIRUN_FIGQ.length) aiFigAdd(AIRUN_FIGQ.shift());
+  } else if (!AIRUN_FIGT && AIRUN_FIGQ.length){
+    aiFigAdd(AIRUN_FIGQ.shift());                /* 第一张**立刻**出来（不让人干等） */
+    if (AIRUN_FIGQ.length){
+      AIRUN_FIGT = setInterval(function(){
+        if (!AIRUN_FIGQ.length){ clearInterval(AIRUN_FIGT); AIRUN_FIGT = null;
+          if (hint) hint.hidden = true; return; }
+        aiFigAdd(AIRUN_FIGQ.shift());
+        if (hint) hint.hidden = !AIRUN_FIGQ.length;
+      }, 520);
+    }
+  }
+  if (hint) hint.hidden = !AIRUN_FIGQ.length;
+}
+function aiFigFlush(){                           /* 点一下图区：不等节拍，立刻铺完 */
+  while (AIRUN_FIGQ.length) aiFigAdd(AIRUN_FIGQ.shift());
+  aiFigTick();
 }
 function aiLinks(st){                  /* 复用既有的 /report/file?a=&b=&c=&d=（下载加 dl=1） */
   var q = new URLSearchParams(location.search);
@@ -1079,12 +1136,33 @@ function aiCancel(){
 }
 function aiPaint(st){
   var cur = st.stage, allDone = (st.state === 'done');
+  /* ★ 每一步的真实耗时：换步/收尾时把上一步的用时记下来（时间只从 aiNow() 走）。
+     显示它是因为"它有多快"本身就是这轮的卖点（读取数据那步实测 1~2 秒）。 */
+  if (st.state === 'running'){
+    if (cur !== AIRUN_LASTSTAGE){
+      if (AIRUN_LASTSTAGE >= 0 && AIRUN_SECS[AIRUN_LASTSTAGE] === undefined){
+        AIRUN_SECS[AIRUN_LASTSTAGE] = (aiNow() - AIRUN_STAGE0) / 1000;
+      }
+      AIRUN_LASTSTAGE = cur; AIRUN_STAGE0 = aiNow();
+    }
+  } else if (st.state !== 'idle' && AIRUN_LASTSTAGE >= 0
+             && AIRUN_SECS[AIRUN_LASTSTAGE] === undefined){
+    AIRUN_SECS[AIRUN_LASTSTAGE] = (aiNow() - AIRUN_STAGE0) / 1000;
+  }
   for (var i = 0; i < AIMODS.length; i++){
     var el = document.getElementById('aimod' + (i + 1));
     if (!el) continue;
     /* ★ done 时七个点全部置绿：report_status 的 stage 会停在最后一格，
        不特判的话尾巴那个点永远是蓝的（"跑完了还留着一个在转"）。 */
     el.className = 'aimod' + ((allDone || i < cur) ? ' done' : (i === cur ? ' on' : ''));
+    aiStepSecs(el, st, i, cur, allDone);
+  }
+  var el2 = document.getElementById('airunspent');
+  if (el2){
+    /* 总用时**由服务端算**（started_at → 跑着就"到现在"、结束就用日志最后一次写入的时刻）——
+       页面自己计时的话，刷新一次就从头算、还受两边时钟差影响。 */
+    var es = (typeof st.elapsed_s === 'number') ? st.elapsed_s : null;
+    el2.textContent = (es === null) ? '' : ('总用时 ' + es.toFixed(1) + ' 秒');
   }
   var now = document.getElementById('ainow'), bad = false;
   if (now){
@@ -1167,6 +1245,8 @@ function aiPoll(since){
     })
     .catch(function(){ setTimeout(function(){ aiPoll(AIRUN_SINCE); }, 3000); });
 }
+/* 点一下图区：不等节拍，立刻把待放的图铺完（和日志那个"点一下铺完"一致） */
+(function(){ var el = document.getElementById('aifigs'); if (el) el.onclick = aiFigFlush; })();
 aiPoll(0);
 """
 
@@ -1277,6 +1357,27 @@ def metrics_html(root: Path, chs: list[str]) -> str:
 # ---------------------------------------------------------------------------
 FIG_SUBDIR = ("报告任务", "图")        # 图只可能在这儿（与 report_build 的产物位置一致）
 
+# 报告的**图题与图序** —— 必须与 `report_build.py` 的 `_FIG_ZH`（以及它出图的插入顺序）一致。
+# ★ 这是第二处写法（页面要用中文图题、还要按报告里的"图 1~6"排）；两边一致由
+#   selftest_ui_ai 的一条断言钉住（它直接读 report_build.py 里那张表来比）。
+# ★ 为什么非得排：原来页面用 sorted(文件名)，于是 dQdV 那两张排到最前、对比图排到后面，
+#   跟报告里的"图 1~6"完全对不上（用户 2026-10-15 看出六张挤在一起、顺序也是乱的）。
+FIG_TITLES = (("对比_长循环", "长循环性能对比"),
+              ("对比_倍率", "倍率性能对比"),
+              ("对比_首效VQ", "首圈效率与比容量曲线"),
+              ("对比_平均电压", "平均电压与电压滞后"))
+DQDV_PREFIX = "dQdV_"
+
+
+def fig_ordered(share_dir) -> list[dict]:
+    """[{name, title}]：按**报告里的图序**排好，图题用中文（不是文件名）。"""
+    names = figure_names(share_dir)          # 仍按文件名排序（稳定），再由下面重排
+    out = [{"name": n, "title": title}
+           for pre, title in FIG_TITLES for n in names if n.startswith(pre)]
+    out += [{"name": n, "title": f"dQ/dV 逐圈图谱 · {n[len(DQDV_PREFIX):]}"}
+            for n in names if n.startswith(DQDV_PREFIX)]
+    return out
+
 
 def _fig_dir(share_dir):
     """图目录（不存在 / 没共享目录 → None）。"""
@@ -1346,7 +1447,8 @@ def render_ai_run(root: Path, share_dir, query: dict) -> bytes:
     def _out(i: int) -> str:
         """第 i 个模块的**产出区**（1-based）。别的模块暂时没有静态产出。"""
         if i == 2:      # 「读取数据 · 计算指标」：指标表 + 报告图区（跑到那步才长出来）
-            return metrics_html(root, chs) + "<div class='aifigs' id='aifigs'></div>"
+            hint = "<div class='aifighint' id='aifighint' hidden>图会一张一张出来（点一下可立刻铺完）</div>"
+            return metrics_html(root, chs) + "<div class='aifigs' id='aifigs'></div>" + hint
         if i == AI_MODULE_NO:   # 「大模型撰写分析结论」：一块"正在写"（由 JS 填）
             return "<div class='ailive' id='ailive' hidden></div>"
         return ""
@@ -1359,7 +1461,8 @@ def render_ai_run(root: Path, share_dir, query: dict) -> bytes:
         for i, (_mk, name) in enumerate(modules(), 1))
     body = (
         f"<div class='airunh'><h1>电芯 SOH 分析进度</h1>"
-        f"<span class='airunnow' id='ainow'>准备中</span></div>"
+        f"<span class='airunnow' id='ainow'>准备中</span>"
+        f"<span class='airunspent' id='airunspent'></span></div>"
         f"<div class='airunsum'>本次对比：{shown}</div>"
         f"<div class='pwrap'>"
         f"<div class='pbar' id='aibar' role='progressbar' aria-valuemin='0' "

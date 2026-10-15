@@ -827,6 +827,31 @@ def test_entries_and_links() -> int:
     return c.report()
 
 
+def test_fig_titles_match_report() -> int:
+    """★ 页面上的**图题与图序**必须与报告一致（report_build.py 的 _FIG_ZH）。
+
+    两处写法是刻意的（页面要用中文图题 + 按报告图序）；一致靠这条断言钉住 ——
+    改了一边没改另一边，页面就会出现"图名跟报告不一样 / 顺序对不上"，
+    而且**从别处看不出来**。
+    """
+    c = Checker()
+    print(BAR); print("㉛ 图题与图序：与 report_build 同源"); print(BAR)
+    src = Path("report_build.py").read_text(encoding="utf-8")
+    i = src.index("_FIG_ZH = (")
+    j = src.index(")", src.index("对比_平均电压", i))
+    block = src[i:j + 1]
+    c.ok("长循环性能对比" in block, "真的读到了 report_build 里的那张表（防读错地方）", block[:60])
+    for pre, title in ui_ai.FIG_TITLES:
+        c.ok(f'("{pre}", "{title}")' in block,
+             f"图题一致：{pre} → {title}")
+    c.ok(len(ui_ai.FIG_TITLES) == block.count('("'),
+         "条目数一致（report_build 里加/减一条这里也得跟）",
+         "页面 %d 条 / report_build %d 条" % (len(ui_ai.FIG_TITLES), block.count('("')))
+    c.ok(ui_ai.DQDV_PREFIX == "dQdV_", "dQdV 前缀两处一致（report_build 按它命名）",
+         ui_ai.DQDV_PREFIX)
+    return c.report()
+
+
 def test_run_page_aimods() -> int:
     """★ 嵌进页面的模块表必须与 ui_ai.modules() 逐项一致（唯一出处的回归闸）。"""
     c = Checker()
@@ -1034,10 +1059,17 @@ def test_figures() -> int:
         csp = hdrs.get("Content-Security-Policy") or ""
         c.ok("default-src 'none'" in csp and "style-src 'unsafe-inline'" in csp,
              "★ 带收紧的 CSP（default-src 'none'）", csp)
-        # ② 列表接口
+        # ② 列表接口：要带**中文图题**，而且按报告里的图序排
         code2, js2 = get(base + "/ai/figs")
-        c.ok(code2 == 200 and sorted(json.loads(js2).get("names") or []) == sorted(names),
-             "★ /ai/figs 返回当前图名列表", js2[:120])
+        got2 = (json.loads(js2) or {}).get("figs") or []
+        c.ok(code2 == 200 and sorted(x.get("name") for x in got2) == sorted(names),
+             "★ /ai/figs 返回当前的图", js2[:140])
+        c.ok([x.get("name") for x in got2] == [x["name"] for x in ui_ai.fig_ordered(SHARE)],
+             "★ 顺序与 fig_ordered() 一致（按报告里的图序，不是文件名排序）",
+             str([x.get("name") for x in got2]))
+        c.ok(all(x.get("title") and not x["title"].startswith("对比_")
+                 and not x["title"].startswith("dQdV_") for x in got2),
+             "★ 每张都有中文图题（不是文件名）", str([x.get("title") for x in got2]))
         # ③ 目录穿越：一律拒绝（★ 这是本任务的验收重点，逐条真跑）
         bad = ["../../console.py", "../console.py", "..%2F..%2Fconsole.py", "/etc/passwd",
                "x.svg/../y", "..", ".", "", "  ", "对比_长循环/../../console.py",
@@ -1162,7 +1194,7 @@ function boot(opts) {
     ['sec', 'tl', 'out', 'aimod'].forEach((p) => { els[p + i] = makeEl(p + i); });
   }
   ['ainow', 'aibar', 'aibarfill', 'aipct', 'aicancel', 'aijump', 'ailink', 'aierr', 'aifigs',
-   'ailive']
+   'ailive', 'aifighint', 'airunspent']
     .forEach((id) => { els[id] = makeEl(id); });
   els.aibar.setAttribute('aria-valuenow', '0');
   /* 指标表：初始带 hidden（服务端渲染时就藏着），里面塞一个带 data-cell 的格子，
@@ -1209,8 +1241,8 @@ function boot(opts) {
       /* /ai/figs 立刻结算（同步 thenable）：这样"逐个出现"能在同一次 paint 里观测到。
          其它 URL（/report/status 等）保持"永不结算"，与旧桩一致（那些由 aiPaint 直接喂）。 */
       if (String(url).indexOf('/ai/figs') === 0) {
-        const names = figQueue.length ? figQueue.shift() : [];
-        return thenable({ ok: true, status: 200, json: () => thenable({ names: names }) });
+        const figs = figQueue.length ? figQueue.shift() : [];
+        return thenable({ ok: true, status: 200, json: () => thenable({ figs: figs }) });
       }
       const p = { then: () => p, catch: () => p };
       return p;
@@ -1326,17 +1358,27 @@ const out = {};
   out.metrics_stage1_cells = h.els.aimet.children.length;
   out.metrics_stage1_on = h.els.aimet.className.indexOf('on') >= 0;
 }
-{ /* ⑫ 报告图：stage=0 不拉；stage>=1 拉到就长出来；★ 名字插在中间时不许漏、不许重复 */
-  const h = boot({ figs: [['figA', 'figC'], ['figA', 'figB', 'figC']] });
+{ /* ⑫ 报告图：stage=0 不拉；拉到是**一张一张**出来（第一张立刻）；名字插在中间不许漏不许重复 */
+  const F = (n, t) => ({ name: n, title: t });
+  const h = boot({ figs: [[F('figA', '图甲'), F('figB', '图乙'), F('figC', '图丙')],
+                          [F('figA', '图甲'), F('figB', '图乙'), F('figC', '图丙'), F('figD', '图丁')]] });
   paint(h, { state: 'running', stage: 0, stages: STAGES, lines: [], n: 0 });
   out.figs_stage0 = { n: h.els.aifigs.children.length };
   paint(h, { state: 'running', stage: 1, stages: STAGES, lines: [], n: 0 });
-  out.figs_stage1 = {
+  out.figs_first = {
     n: h.els.aifigs.children.length,
     tags: h.els.aifigs.children.map((f) => f.tagName),
     srcs: h.els.aifigs.children.map((f) => (f.children[0] ? f.children[0].src : '')),
     caps: h.els.aifigs.children.map((f) => (f.children[1] ? f.children[1].textContent : '')),
+    hint: h.els.aifighint.hidden,
   };
+  h.tick();                                  /* 按一次节拍 → 再多一张（不是一次全来） */
+  out.figs_one_tick = { n: h.els.aifigs.children.length,
+                        caps: h.els.aifigs.children.map((f) => (f.children[1] ? f.children[1].textContent : '')) };
+  h.tickAll();                               /* 把剩下的放完 */
+  out.figs_all = { n: h.els.aifigs.children.length,
+                   caps: h.els.aifigs.children.map((f) => (f.children[1] ? f.children[1].textContent : '')),
+                   hint: h.els.aifighint.hidden };
   paint(h, { state: 'running', stage: 1, stages: STAGES, lines: [], n: 0 });
   out.figs_second = { n: h.els.aifigs.children.length,
                       srcs: h.els.aifigs.children.map((f) => (f.children[0] ? f.children[0].src : '')) };
@@ -1375,6 +1417,22 @@ const out = {};
   out.live_other_step = { hidden: h.els.ailive.hidden, text: h.els.ailive.textContent };
   paint(h, { state: 'done', stage: 6, stages: STAGES, lines: [], n: 0, live: '收尾残留' });
   out.live_done = { hidden: h.els.ailive.hidden, text: h.els.ailive.textContent };
+}
+{ /* ㉗ 每步真实耗时 / 总用时（总用时用服务端给的 elapsed_s） */
+  const h = boot();
+  const em = (id) => { const el = h.els[id];
+    for (let k = 0; k < el.children.length; k++) if (el.children[k].tagName === 'EM') return el.children[k].textContent;
+    return null; };
+  paint(h, { state: 'running', stage: 0, stages: STAGES, lines: [], n: 0, elapsed_s: 1.0 });
+  h.setNow(2000);                                   /* 第 1 步跑了 2.0 秒 */
+  paint(h, { state: 'running', stage: 1, stages: STAGES, lines: [], n: 0, elapsed_s: 2.0 });
+  out.secs_done_step = em('aimod1');
+  h.setNow(5000);                                   /* 第 2 步到此刻跑了 3 秒 */
+  paint(h, { state: 'running', stage: 1, stages: STAGES, lines: [], n: 0, elapsed_s: 5.0 });
+  out.secs_running_step = em('aimod2');
+  out.spent_running = h.els.airunspent.textContent;
+  paint(h, { state: 'done', stage: 6, stages: STAGES, lines: [], n: 0, elapsed_s: 33.2 });
+  out.spent_done = h.els.airunspent.textContent;
 }
 console.log('RESULT ' + JSON.stringify(out));
 """
@@ -1496,20 +1554,34 @@ def test_run_js_behaviour() -> int:
     # ⑫ 报告图：跑到第 2 个模块才拉、按名字去重、新名字插在中间也不许漏/重复
     c.ok(o["figs_stage0"]["n"] == 0,
          "★ stage=0（还没跑到那一步）→ 不去拉图（#aifigs 空）", str(o["figs_stage0"]))
-    c.ok(o["figs_stage1"]["n"] == 2 and o["figs_stage1"]["tags"] == ["FIGURE", "FIGURE"],
-         "★ stage>=1 拉到 2 张 → #aifigs 里出现 2 个 figure",
-         json.dumps(o["figs_stage1"], ensure_ascii=False))
-    c.ok(o["figs_stage1"]["srcs"] == ["/ai/fig?name=figA", "/ai/fig?name=figC"],
-         "★ 每个 figure 的 img.src 走 /ai/fig?name=（名字已编码）", str(o["figs_stage1"]["srcs"]))
-    c.ok(o["figs_stage1"]["caps"] == ["figA", "figC"], "★ 图注就是图名",
-         str(o["figs_stage1"]["caps"]))
-    # ★ 核心：第二轮 figB **插在中间**。按下标去重会漏掉 figB、还把 figC 重复画一遍。
-    c.ok(o["figs_second"]["n"] == 3 and len(set(o["figs_second"]["srcs"])) == 3,
-         "★ 第二轮新名字插在中间 → 仍是 3 个 figure 且不重复（下标去重会漏 figB + 重复 figC）",
+    # ★ 逐张出现（2026-10-15 用户："六张堆在一起拥挤"）：
+    #   第一张**立刻**出来，剩下的按节拍；点一下可立刻铺完。
+    c.ok(o["figs_first"]["n"] == 1 and o["figs_first"]["tags"] == ["FIGURE"],
+         "★ 第一张立刻出来（不让人干等）", json.dumps(o["figs_first"], ensure_ascii=False))
+    c.ok(o["figs_first"]["caps"] == ["图甲"], "★ 图注用服务端给的中文图题（不是文件名）",
+         str(o["figs_first"]["caps"]))
+    c.ok(o["figs_first"]["srcs"] == ["/ai/fig?name=figA"],
+         "★ img.src 走 /ai/fig?name=（名字已编码）", str(o["figs_first"]["srcs"]))
+    c.ok(o["figs_first"]["hint"] is False, "★ 还有图待放时露出提示（点一下可立刻铺完）",
+         str(o["figs_first"]["hint"]))
+    c.ok(o["figs_one_tick"]["n"] == 2,
+         "★ 走一个节拍只多一张（不是一次全塞进来）", json.dumps(o["figs_one_tick"], ensure_ascii=False))
+    c.ok(o["figs_all"]["n"] == 3 and o["figs_all"]["caps"] == ["图甲", "图乙", "图丙"],
+         "★ 放完是 3 张、顺序就是服务端给的顺序", json.dumps(o["figs_all"], ensure_ascii=False))
+    c.ok(o["figs_all"]["hint"] is True, "★ 放完就把提示收起来", str(o["figs_all"]["hint"]))
+    # ★ 按**名字**去重：第二轮 figB 插在中间，下标去重会漏 figB、还把最后一张重复画一遍。
+    c.ok(o["figs_second"]["n"] == 4 and len(set(o["figs_second"]["srcs"])) == 4,
+         "★ 第二轮新名字插在中间 → 只补缺的那张、不重复",
          json.dumps(o["figs_second"], ensure_ascii=False))
-    c.ok(o["figs_second"]["srcs"] == ["/ai/fig?name=figA", "/ai/fig?name=figC",
-                                      "/ai/fig?name=figB"],
-         "★ 只补了缺的 figB（追加在尾部），已在的两张原样不动", str(o["figs_second"]["srcs"]))
+    c.ok(o["figs_second"]["srcs"] == ["/ai/fig?name=figA", "/ai/fig?name=figB",
+                                      "/ai/fig?name=figC", "/ai/fig?name=figD"],
+         "★ 已在的图原样不动，新补的按服务器顺序追加在尾部", str(o["figs_second"]["srcs"]))
+    c.ok(o["secs_done_step"] == "2.0 秒", "★ 跑完那一步显示真实耗时", str(o["secs_done_step"]))
+    c.ok(o["secs_running_step"] == "已 3 秒", "★ 正在跑那一步显示已等多久", str(o["secs_running_step"]))
+    c.ok(o["spent_running"] == "总用时 5.0 秒", "★ 总用时跟着服务端的 elapsed_s 走",
+         str(o["spent_running"]))
+    c.ok(o["spent_done"] == "总用时 33.2 秒", "★ 跑完后停住不再涨（数字来自服务端）",
+         str(o["spent_done"]))
     # ⑬ 取消按钮：按状态开关 + 取消态进度条染红（Task 9）
     c.ok(o["cancel_running"] is False, "★ running 时取消按钮可点（disabled=false）",
          str(o["cancel_running"]))
@@ -1967,7 +2039,7 @@ if __name__ == "__main__":
     rc = (test_shell() | test_modules() | test_routes() | test_home()
           | test_chat_contract() | test_chat_routing() | test_chat_wired()
           | test_pick_panel() | test_pick_panel_empty() | test_run_start()
-          | test_run_page() | test_live_text() | test_no_jargon() | test_entries_and_links() | test_dataset_page()
+          | test_run_page() | test_live_text() | test_no_jargon() | test_entries_and_links() | test_fig_titles_match_report() | test_dataset_page()
           | test_run_page_aimods()
           | test_run_js_behaviour() | test_aimods_escaping()
           | test_metrics() | test_metrics_newest_dataset() | test_metrics_in_page()

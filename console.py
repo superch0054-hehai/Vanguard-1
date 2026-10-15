@@ -1044,8 +1044,9 @@ class Handler(BaseHTTPRequestHandler):
             # ★ 转发报告图（只读，白名单在 ui_ai.figure_rel：只能读 图/ 底下的 .svg）。
             self._serve_ai_figure(q.get("name", ""))
         elif path == "/ai/figs":
-            # ★ 当前有哪些图 —— 前端运行时来问（页面加载时 图/ 目录可能还是空的）。
-            self._json({"names": ui_ai.figure_names(self.share_dir)})
+            # ★ 当前有哪些图 + **中文图题**，而且按报告里的图序排好 ——
+            #   原来只回文件名（页面用文件名当图注、还按字母序排，跟报告对不上）。
+            self._json({"figs": ui_ai.fig_ordered(self.share_dir)})
         elif path == "/report/status":
             self._json(report_status(self.data_dir, self.share_dir, int(q.get("since") or 0)))
         elif path == "/report/file":
@@ -1492,6 +1493,18 @@ def report_status(data_dir: Path, share_dir: Path | None, since: int = 0) -> dic
     st["lines"] = lines
     st["n"] = int(since) + len(lines)
     st["live"] = live_text(share_dir)
+    # 任务用时（秒）：跑着就"到现在"，结束了就拿**日志最后一次写入**当收尾时刻
+    # （写下 [DONE] 的那一刻）。页面显示"总用时 N 秒"用它 —— 由服务端算，
+    # 刷新页面不会从头计、也不受浏览器与盒子时钟差影响。
+    _t0 = st.get("started_at")
+    if _t0:
+        try:
+            _s = datetime.fromisoformat(str(_t0))
+            _p, _ = report_paths(data_dir)
+            _end = datetime.now() if st.get("state") == "running" else datetime.fromtimestamp(_p.stat().st_mtime)
+            st["elapsed_s"] = round((_end - _s).total_seconds(), 1)
+        except (ValueError, OSError):
+            pass
     # ★ 只有 done（真跑完、rc=0）才算"有报告"。原来是 done **或 failed** —— failed 时那次
     #   根本没产出（或产出是半成品），却会让前端亮出"打开报告"，点开是**上一轮**那份同名旧报告
     #   （演示时会被当成刚生成的）。
