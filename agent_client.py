@@ -16,16 +16,28 @@
   它能跑 shell。收紧方案见 `docs/Agent接入-前置准备.md` §十（容器挂载 / 它自己的治理层 / 我们的代理层）。
   本模块只负责"问答"，**任何"动作"都不经过 agent**，这是这一版的底线。
 
-──── 实测事实（2026-10-15，盒子 8088，qwenpaw 2.2.1）────
+──── 实测事实（2026-10-15 盒子 8088，qwenpaw 2.2.1）────
 请求：POST /api/console/chat   {"input":[{"role":"user","content":[{"type":"text","text":…}]}],
                               "session_id":…, "user_id":…}
 响应：text/event-stream，`data: ` 后是 JSON，实测到的五种帧：
   {"object":"response","status":"created|in_progress|completed|failed"}   ← failed 带 error{code,message}
   {"object":"message","type":"message","role":"assistant"}                 ← 消息开始
   {"object":"content","type":"text","delta":true,"text":"我是一个"}         ← ★ 逐字正文
-  {"object":"message","type":"plugin_call","data":{"name":…,"arguments":…}} ← 工具调用（本版忽略）
-  {"object":"message","type":"plugin_call_output","data":{"output":…}}      ← 工具返回（本版忽略）
+  {"object":"message","type":"plugin_call", …}                             ← 工具调用（见下）
+  {"object":"message","type":"plugin_call_output", …}                      ← 工具返回
 多轮上下文由 `session_id` 在服务端管（不用回传历史）。
+
+★ 工具调用帧的**真实形状**（2026-10-16 抓下来的原文，别再照"直觉形状"写解析）：
+    ① 先来一帧"开始了"：{"type":"plugin_call","status":"in_progress","content":[]}
+       —— 它**没有** data 字段；
+    ② 再来一帧"调了什么"：{"type":"plugin_call","status":"completed",
+         "content":[{"type":"data","data":{"name":"lab-actions__lab_cell_summary",
+                                           "arguments":"{\"channel\": \"10-2\"}"}}]}
+       —— 名字在 content[0].data.name 里，**不是**顶层 data.name；
+    ③ 返回："type":"plugin_call_output"，同样嵌在 content[0].data.output。
+  名字带**客户端前缀**：`lab-actions__lab_cell_summary`（= client_key + 双下划线 + 工具名）。
+  所以按名字认工具时必须**剥前缀**，否则永远匹配不上、界面只会说通用那句
+  （2026-10-16 踩过：真机上一路显示"正在查平台上的数据…"）。
 """
 import json
 import os
@@ -62,6 +74,29 @@ TOOL_SAY = {
     "lab_cell_summary": "正在查这颗电芯的数据…",
 }
 TOOL_SAY_FALLBACK = "正在查平台上的数据…"
+
+
+def _tool_name(frame: dict) -> str:
+    """从工具调用帧里取**工具名**（剥掉 QwenPaw 加的客户端前缀）。
+
+    实测形状（见模块头）：名字常在 `content[0].data.name`，且带 `client_key__` 前缀；
+    顶层 `data.name` 那种形状一并认（老服务端/别的 agent 可能是它）。
+    取不到就回空串 —— 由调用方退回通用措辞，**不许因此不发事件**。
+    """
+    cands: list[str] = []
+    top = frame.get("data")
+    if isinstance(top, dict) and top.get("name"):
+        cands.append(str(top["name"]))
+    for c in (frame.get("content") or []):
+        if not isinstance(c, dict):
+            continue
+        cdata = c.get("data")
+        if isinstance(cdata, dict) and cdata.get("name"):
+            cands.append(str(cdata["name"]))
+    if not cands:
+        return ""
+    nm = cands[0]
+    return nm.split("__")[-1]        # lab-actions__lab_cell_summary → lab_cell_summary
 
 
 def frames(text: str, session_id: str = "", user_id: str = "lab"):
@@ -118,7 +153,9 @@ def frames(text: str, session_id: str = "", user_id: str = "lab"):
                 elif obj == "message" and d.get("type") == "plugin_call":
                     # ★ 它去调工具了 —— 只把"在做哪件事"发出去（名字查登记表，不认得的走通用措辞）。
                     #   参数与返回值**不外发**（中间过程，且可能带现场信息）。
-                    nm = str((d.get("data") or {}).get("name") or "")
+                    #   ⚠ 名字**必须先剥客户端前缀**（lab-actions__lab_cell_summary）——
+                    #     不剥就永远匹配不上登记表，界面只会说通用那句（真机踩过）。
+                    nm = _tool_name(d)
                     yield ("tool", TOOL_SAY.get(nm, TOOL_SAY_FALLBACK))
                 elif obj == "response":
                     st = d.get("status")

@@ -968,26 +968,43 @@ def test_agent_client() -> int:
              "★ 正常流：逐字片段 + 整段", str(ev))
 
         # ★ 它去调工具：界面要知道"它在查数据"（否则正文一个字没到，看着像卡住）。
-        #   同时钉住**不发参数**（arguments 里有通道名这类现场信息，界面不需要）。
+        #   ⚠ 下面的帧是**真机抓下来的原文形状**（2026-10-16）：名字在 content[0].data.name、
+        #     而且带 QwenPaw 的客户端前缀 `lab-actions__`；先来一帧没有 data 的"开始了"。
+        #     我第一版按"直觉形状"（顶层 data.name、无前缀）写，真机上一路显示通用那句 ——
+        #     所以这里必须照抄真机，不许再自己编。
+        def _pc(name=None, out=None):
+            """拼一帧工具调用/返回（与真机同形）。"""
+            if out is not None:
+                return d({"object": "message", "type": "plugin_call_output", "role": "tool",
+                          "status": "completed",
+                          "content": [{"type": "data", "data": {"name": name, "output": out}}]})
+            return d({"object": "message", "type": "plugin_call", "role": "assistant",
+                      "status": "completed",
+                      "content": [{"type": "data",
+                                   "data": {"name": name, "arguments": "{\"channel\": \"10-2\"}"}}]})
+
         urllib.request.urlopen = fake([
-            d({"object": "message", "type": "plugin_call",
-               "data": {"name": "lab_cell_summary", "arguments": "{\"channel\":\"10-2\"}"}}),
-            d({"object": "message", "type": "plugin_call_output",
-               "data": {"name": "lab_cell_summary", "output": "容量保持率 17.32%"}}),
-            d({"object": "content", "type": "text", "delta": True, "text": "保持率 17.32%"}),
+            d({"object": "message", "type": "plugin_call", "role": "assistant",
+               "status": "in_progress", "content": []}),          # ← 这一帧没有 data
+            _pc("lab-actions__lab_cell_summary"),                  # ← 带前缀
+            _pc("lab-actions__lab_cell_summary", out="容量保持率 83.32%"),   # 返回帧不外发
+            d({"object": "content", "type": "text", "delta": True, "text": "保持率 83.32%"}),
             d({"object": "response", "status": "completed"})])
         evt = list(A.frames("问题"))
-        c.ok(evt == [("tool", "正在查这颗电芯的数据…"), ("delta", "保持率 17.32%"),
-                     ("done", "保持率 17.32%")],
-             "★ 工具调用 → 只说「在做哪件事」（不带参数/返回值）", str(evt))
+        c.ok(evt == [("tool", A.TOOL_SAY_FALLBACK), ("tool", "正在查这颗电芯的数据…"),
+                     ("delta", "保持率 83.32%"), ("done", "保持率 83.32%")],
+             "★ 工具调用 → 只说「在做哪件事」；名字剥前缀后认得出来（不带参数/返回值）", str(evt))
         urllib.request.urlopen = fake([
-            d({"object": "message", "type": "plugin_call", "data": {"name": "lab_list_datasets"}}),
-            d({"object": "message", "type": "plugin_call", "data": {"name": "没见过的新工具"}}),
+            _pc("lab-actions__lab_list_datasets"),
+            _pc("lab-actions__没见过的新工具"),
+            d({"object": "message", "type": "plugin_call", "status": "completed",
+               "data": {"name": "lab_cell_summary"}}),             # ← 老形状也认
             d({"object": "response", "status": "completed"})])
         evu = list(A.frames("问题"))
         c.ok([x for x in evu if x[0] == "tool"] ==
-             [("tool", "正在查已采集的数据集…"), ("tool", A.TOOL_SAY_FALLBACK)],
-             "工具名没登记也照样说一句话（界面不会卡住不动）", str(evu))
+             [("tool", "正在查已采集的数据集…"), ("tool", A.TOOL_SAY_FALLBACK),
+              ("tool", "正在查这颗电芯的数据…")],
+             "工具名没登记也照样说一句话（界面不会卡住不动）；顶层 data.name 形状也认", str(evu))
         # ★ 开场白点名的那两个工具，必须真在 mcp_actions 的工具表里（两边改名不同步 = 静默失效）
         import mcp_actions as MA
         named = [t for t in MA.tool_names() if t in A.PREAMBLE]
@@ -1052,8 +1069,14 @@ def test_ai_ask_route() -> int:
     import agent_client as A
 
     frames = [
-        {"object": "message", "type": "plugin_call",
-         "data": {"name": "lab_cell_summary", "arguments": "{\"channel\":\"10-2\"}"}},
+        # 真机同形（见 agent_client 模块头）：一帧"开始了" + 一帧"调了什么"（名字在
+        # content[0].data.name、带客户端前缀）。**编形状**曾让真机一路显示通用措辞 ——
+        # 这里的用例必须照抄真机，才挡得住这类"看起来对、其实没匹配上"。
+        {"object": "message", "type": "plugin_call", "role": "assistant",
+         "status": "in_progress", "content": []},
+        {"object": "message", "type": "plugin_call", "role": "assistant", "status": "completed",
+         "content": [{"type": "data", "data": {"name": "lab-actions__lab_cell_summary",
+                                              "arguments": "{\"channel\": \"10-2\"}"}}]},
         {"object": "content", "type": "text", "delta": True, "text": "我是"},
         {"object": "content", "type": "text", "delta": True, "text": "电池平台的助手"},
         {"object": "response", "status": "completed"},
