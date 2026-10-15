@@ -882,6 +882,23 @@ def test_agent_client() -> int:
         ev5 = list(A.frames("问题"))
         c.ok(ev5 and ev5[0][0] == "error" and ev5[0][1] == "AGENT_EMPTY",
              "一个字都没有 → AGENT_EMPTY（不假装有回答）", str(ev5))
+
+        # ★ 真机形状（2026-10-15 实测）：先逐字发片段，**最后再发一帧 delta=false 的完整值**。
+        #   不加判断会把整段话拼两遍（界面看起来像它说了两遍）—— 这条专门钉住。
+        urllib.request.urlopen = fake([
+            d({"object": "content", "type": "text", "delta": True, "text": "我看不到"}),
+            d({"object": "content", "type": "text", "delta": True, "text": "具体数据"}),
+            d({"object": "content", "type": "text", "delta": False, "text": "我看不到具体数据"}),
+            d({"object": "response", "status": "completed"})])
+        ev6 = list(A.frames("问题"))
+        c.ok(ev6 == [("delta", "我看不到"), ("delta", "具体数据"), ("done", "我看不到具体数据")],
+             "★ 最后那帧 delta=false 的完整值**不加第二遍**（否则正文会重复）", str(ev6))
+        # 片段一个都没收到时（异常流）→ 退回那帧完整值，而不是报"空"
+        urllib.request.urlopen = fake([
+            d({"object": "content", "type": "text", "delta": False, "text": "只有完整值"}),
+            d({"object": "response", "status": "completed"})])
+        ev7 = list(A.frames("问题"))
+        c.ok(ev7 == [("done", "只有完整值")], "只有完整值时也能给出回答", str(ev7))
     finally:
         urllib.request.urlopen = real
     return c.report()

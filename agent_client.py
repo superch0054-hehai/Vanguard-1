@@ -71,6 +71,7 @@ def frames(text: str, session_id: str = "", user_id: str = "lab"):
         headers={"Content-Type": "application/json", "X-Agent-Id": AGENT_ID},
     )
     got: list[str] = []
+    full = ""            # 服务端在最后还会发一帧"完整值"（delta=false），这里接住它备用
     try:
         with urllib.request.urlopen(req, timeout=ASK_TIMEOUT) as r:
             for raw in r:
@@ -86,9 +87,16 @@ def frames(text: str, session_id: str = "", user_id: str = "lab"):
                 obj = d.get("object")
                 if obj == "content" and d.get("type") == "text":
                     piece = d.get("text") or ""
-                    if piece:
+                    if not piece:
+                        continue
+                    if d.get("delta"):
                         got.append(piece)
                         yield ("delta", piece)
+                    else:
+                        # ★ delta:false 表示"这是**完整值**"，不是增量 —— 别再加一遍！
+                        #   实测 QwenPaw 就是先逐字发完、最后再发一帧完整值；
+                        #   不加这个判断会把整段话拼两遍（界面看起来像"它说了两遍"）。
+                        full = piece
                 elif obj == "response":
                     st = d.get("status")
                     if st == "failed":
@@ -99,8 +107,11 @@ def frames(text: str, session_id: str = "", user_id: str = "lab"):
                     if st == "completed":
                         # ★ 一个字都没有也算失败：agent 说"完成"但正文是空的（比如它只调了工具、
                         #   或者模板把正文吃掉了）—— 当成成功返回空字符串会**从界面上看不出来**。
-                        if got:
-                            yield ("done", "".join(got))
+                        # ★ 优先用逐字片段拼出来的；片段一个都没收到时（老服务端/异常流），
+                        #   退回那帧"完整值"。
+                        out = "".join(got) or full
+                        if out:
+                            yield ("done", out)
                         else:
                             yield ("error", "AGENT_EMPTY", "分析助手这一轮没有返回内容")
                         return
@@ -108,7 +119,7 @@ def frames(text: str, session_id: str = "", user_id: str = "lab"):
         yield ("error", "AGENT_UNREACHABLE", f"连不上分析助手（{type(exc).__name__}）")
         return
     # 流断了但没等到 completed：**有正文就照常给出来**（并说明它是不完整的）
-    if got:
-        yield ("done", "".join(got))
+    if got or full:
+        yield ("done", "".join(got) or full)
     else:
         yield ("error", "AGENT_EMPTY", "分析助手没有返回内容（流可能断了）")
