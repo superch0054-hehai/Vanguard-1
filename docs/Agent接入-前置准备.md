@@ -1,0 +1,118 @@
+# 把"对话框"接到盒子上的 Agent —— 前置准备（事实与决策）
+
+> 2026-10-15 ｜ 目的：**先把事实和规范摸清，再决定怎么改**（用户要求：用好一点、规范一点的方式，别一个个乱解）
+> 本文只写**实测到的事实**（带证据）与**待你拍板的决策**；不含实现方案细节。
+
+---
+
+## 一、盒子上的 Agent 是什么（已核实）
+
+| 项 | 事实 | 来源 |
+|---|---|---|
+| 是什么 | **QwenPaw**（AgentScope 团队出品，Apache 2.0 的**公开项目**） | GitHub `agentscope-ai/QwenPaw`；文档 `qwenpaw.agentscope.io` |
+| 容器版本 | `qwenpaw 2.2.1`（PyPI 已 2.2.2）；底座 `agentscope 2.0.7.post1` + `agent-client-protocol 0.10.1` | 容器内 `pyproject/egg-info` |
+| 它自称的架构 | "AgentScope 2.0 based ground-up rewrite delivering the **Agent OS architecture**"；**"Agent OS" 是它自己的叫法**（内核 = AgentScope 2.0），与别的同名说法不互通 | 容器 `/app/README.md` + 官方 architecture 页 |
+| 跑在哪 | 容器 `qwenpaw`（镜像 `agentscope-registry…/qwenpaw:latest`），supervisord 起 `qwenpaw app --host 0.0.0.0 --port 8088` | `docker ps` + 容器内源码 |
+| 认证 | **现在是关的**：`GET /api/auth/status` → `{"enabled": false, "has_users": false}`；且文档说明**来自 localhost 的请求自动免认证** | 实测 |
+
+## 二、它给"网页前端"用的规范接口（已核实）
+
+**路由全挂在 `/api` 下**（`_app.py: app.include_router(api_router, prefix="/api")`）。控制台那一路的关键端点（源码 `app/routers/console.py`）：
+
+| 端点 | 用途 |
+|---|---|
+| `POST /api/console/chat` | **对话主入口**：请求体 = `AgentRequest`，响应 = **SSE**（`text/event-stream`）。源码注明"**断开后这一轮仍在后台跑**，用 `body.reconnect=true` 可重连到正在跑的流" |
+| `POST /api/console/chat/stop` | 停止当前这一轮 |
+| `POST /api/console/upload` | 传文件（对话框附件用） |
+| `GET /api/console/push-messages` / `inbox/*` | 服务端主动推送/收件箱 |
+
+**请求体**（`schemas.py: class AgentRequest`）：
+
+```json
+{"input": [{"role": "user", "content": [{"type": "text", "text": "…"}]}],
+ "session_id": "…", "user_id": "…", "stream": true}
+```
+另外 `extra="allow"`（未知字段不报错），`metadata` 可选。
+
+**响应帧**（我实发一条抓到的原文，`data: ` 后是 JSON）：
+
+```json
+{"id": "response_…", "output": [], "status": "created",     "object": "response", "sequence_number": 1, "session_id": "…"}
+{"id": "response_…", "output": [], "status": "in_progress", "object": "response", "sequence_number": 2, "session_id": "…"}
+{"id": "response_…", "output": [], "status": "completed",   "object": "response", "sequence_number": 3, "session_id": "…"}
+```
+**多轮上下文由 `session_id` + `user_id` 在服务端管**（不用我们把历史回传）。失败时同一路帧里多一个：
+```json
+"status": "failed", "error": {"code": "MODEL_EXECUTION_ERROR", "message": "…"}
+```
+
+## 三、★ 阻断项：模型服务没开工具调用（必须先修）
+
+**实测**（发一条最小的 "say OK"）：0.5 秒内回 `status: failed`，错误原文：
+
+```
+MODEL_EXECUTION_ERROR: Model 'Qwen3.8-27B-AWQ-INT4' execution failed.
+Reason: "auto" tool choice requires --enable-auto-tool-choice and --tool-call-parser to be set
+```
+
+**含义**：agent 带着工具去问模型（`tool_choice: "auto"`），而我们的 vLLM（`qwen36` 容器）启动时**没有开工具调用**，所以 **agent 现在任何一轮都跑不起来**（不是偶发，是必然）。
+
+**官方给的写法**（天数 TY1100 镜像文档 `6_image_info.html#vllm`，逐字）：
+
+```
+--enable-auto-tool-choice  --tool-call-parser qwen3_coder
+```
+
+**修法与代价**：这两个参数加进 `模型运维/启动_qwen36.sh`（**参数唯一出处**）→ 重启 `qwen36` 容器 → **模型服务会中断约 1~2 分钟**；重启后要重跑 `模型自检.py`（确认关思考/速度/别名都还在）+ 一次真报告（确认报告链路没受影响）。
+
+另一处**名不副实但无害**：agent 绑的模型名是旧别名 `Qwen3.8-27B-AWQ-INT4`；我们的 vLLM 用 `--served-model-name` 同时挂了两个名字，**实际服务的就是 35B 那颗**。要不要把 QwenPaw 里这个名字也改成 35B（更不容易让人误会），是另一个小决定。
+
+## 四、该怎么接（按"规范"而不是"能跑就行"）
+
+三种通行做法里，**选第 ③ 种：前端 → 我们自己的后端 → Agent**：
+
+| 做法 | 结论 |
+|---|---|
+| ① agent 暴露 OpenAI 兼容端点，前端直连 | **不用**：QwenPaw 没有这个端点；且会丢掉会话/工具/中断这些语义 |
+| ② 走"agent ↔ UI"的专门协议（AG-UI / A2A / ACP） | **不用**：AG-UI 前端要引入协议栈；A2A 是 agent↔agent；ACP 是编辑器↔agent（且主形态是 stdio 子进程）—— 我们都不是 |
+| ③ **前端只调自家后端，后端调 agent 并把结果转出去** | **用**：我们的 console 本来就在盒子上（与 QwenPaw 同机、localhost 免认证）——**token 与 agent 地址只留在服务端**，浏览器只认我们自己的契约；失败可降级 |
+
+> 分工的口径（业界通行）：**MCP = agent↔工具**，**A2A = agent↔agent**，**AG-UI = agent↔UI**。所以"给 agent 挂我们数据的工具"是 MCP 的事，"把回答流给界面"是我们后端的事 —— 两件事分开做，别混。
+
+## 五、对话框"完善"该包含什么（清单，供你勾）
+
+1. **流式显示**：我们的后端把 QwenPaw 的 SSE 转成自己的流（沿用进度页那套"一个字一个字吐"），而不是等整段回来。
+2. **多轮会话**：服务端按 `session_id` 记；页面上给"新对话"，并能显示当前会话（可选：历史列表）。
+3. **中间步骤要不要露**：agent 会调用工具/思考，QwenPaw 的事件流里可能带这些（**本轮没验证到**——因为工具调用还没开；开了以后再抓一次才知道形状）。露出来像"思考过程"那样，是很强的演示效果；不露就是纯对话。
+4. **停止**：接 `POST /api/console/chat/stop`（对应"取消"那一套做法）。
+5. **错误如实显示**：像今天这样把 `error.code/message` 原样说出来，**不许降级成"我暂时不知道"糊过去**。
+6. **降级**：agent 不可用时，回到今天的**规则后端**（关键词指路），界面上说明"现在走的是简版"。
+7. **★ 权限边界（这条最重要，要你拍板）**：QwenPaw 是**有 shell/文件工具的**（它自己的 workspace/sandbox）。而本项目的红线是"**共享目录只放数据；Agent 有 shell 权限 = 等于给它停测试的能力**"。所以要么
+   - (a) **只给它只读的数据工具**（走 MCP 挂我们导出的摘要/CSV，**不给 shell**），对话框只能"问答 + 指路"；
+   - (b) 允许它自己写文件/跑命令（演示更"厉害"，但要接受"它可能动到不该动的东西"）；
+   - (c) 折中：只读工具 + 明确白名单动作（比如"生成报告"这种我们自己的接口，由**我们的后端**执行，agent 只负责判断意图）。
+   我倾向 **(c)**：动作永远由我们的后端执行（有白名单、有审计），agent 只出"意图 + 话术"。
+
+## 六、待你拍板（三个）
+
+1. **修 vLLM 的两个参数**（会停模型服务 1~2 分钟）—— 现在修，还是等演示前统一修？
+2. **权限边界**选 (a) / (b) / (c)（我推荐 c）。
+3. **对话框的目标形态**：只做"问答 + 指路"，还是希望它能替你**触发真实动作**（出报告、看数据）？后者是 (c) 的具体落地。
+
+## 七、下一步顺序（前置做完了就按这个走）
+
+1. 加两个 vLLM 参数 → 重启 `qwen36` → 跑 `模型自检.py` + 一次真报告（**确认没碰坏现有东西**）。
+2. 再发一条最小消息给 agent → **这次应该能跑通**；抓一次完整事件流，**看清工具/思考事件长什么样**（决定"要不要露出中间步骤"）。
+3. 按第五节的清单设计对话框（含会话、流式、停止、降级），写进 spec。
+4. 实现 + 自检 + 真机验收（沿用这轮的做法：能失败的断言、部署走 `部署.sh`）。
+
+---
+
+### 附：值得读的原始文档（已核过存在）
+
+1. QwenPaw RESTful API：`https://qwenpaw.agentscope.io/docs/api-tutorial`（网页怎么调它：端点/SSE/session/认证）
+2. QwenPaw 架构：`https://qwenpaw.agentscope.io/docs/architecture`（"Agent OS" 到底是什么）
+3. QwenPaw ACP 集成：`https://qwenpaw.agentscope.io/docs/acp-integration`（ACP 两个方向、它与 MCP 的分工）
+4. AgentScope 2.0 Agent Service：`https://docs.agentscope.io/en/versions/2.0.8/deploy/agent-service`（框架作者认为"把 agent 暴露出去"的标准做法：`POST /chat` + `GET /sessions/{id}/stream`，以及 `AGUIProtocolMiddleware`）
+5. ACP 官方：`https://agentclientprotocol.com/get-started/introduction`（stdio 是主形态，远程传输才刚起步）
+6. 天数 TY1100 镜像文档 `6_image_info.html#vllm`（本镜像的 vLLM 参数与工具调用写法）
