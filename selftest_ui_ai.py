@@ -892,6 +892,21 @@ def test_mcp_actions() -> int:
     r4 = req("tools/call", 4, {"name": "lab_cell_summary", "arguments": {"channel": "10-1"}})
     c.ok("通道 10-1" in r4["result"]["content"][0]["text"], "★ 带参数的工具也能调",
          r4["result"]["content"][0]["text"][:50])
+    c.ok("测试编号" in r4["result"]["content"][0]["text"],
+         "★ 摘要里带测试编号（数字要能对上是哪一份数据集）",
+         r4["result"]["content"][0]["text"][:60])
+    # ★★ 真机踩到的那条（2026-10-16）：「该通道**最新**的那份还没采到数据」时，
+    #    原来一律回"没有可用数据（检查通道名）"—— 而"列数据集"里明明列着这颗电芯的数字，
+    #    agent 只好如实转述"我查不到数据"，等于答错。
+    #    夹具里 10-2 就是这形状：live/testid=263（比 manifest 的 244 新）只有 detail、没有 steps。
+    r7 = req("tools/call", 7, {"name": "lab_cell_summary", "arguments": {"channel": "10-2"}})
+    t7 = r7["result"]["content"][0]["text"]
+    c.ok("没有可用数据" not in t7 and "244" in t7,
+         "★★ 最新那份没数据 → 退到该通道最近一份**有数的**（不许说「查不到」）", t7[:90])
+    c.ok("上一份" in t7, "★ 退档时说明这是上一份（不许让人以为是当前那份）", t7[-60:])
+    r8 = req("tools/call", 8, {"name": "lab_cell_summary", "arguments": {"channel": "10-9"}})
+    t8 = r8["result"]["content"][0]["text"]
+    c.ok("没有通道 10-9" in t8, "★ 通道名不存在 → 说得清楚（与「有数据集但没数据」区分开）", t8[:60])
 
     r5 = req("tools/call", 5, {"name": "execute_shell_command", "arguments": {"command": "rm -rf /"}})
     c.ok("error" in r5 and "没有这个工具" in r5["error"]["message"],

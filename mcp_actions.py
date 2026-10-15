@@ -51,20 +51,57 @@ def tool_list_datasets(root: Path) -> str:
     return "\n".join(lines)
 
 
-def tool_cell_summary(root: Path, channel: str) -> str:
-    """某颗电芯的摘要（按短名，如 "10-1"）：圈数 / 首末圈容量 / 保持率 / 首效 / 内阻。"""
-    import console
-    soh = console.channel_soh(root, str(channel).strip())
-    if not soh:
-        return f"通道 {channel} 没有可用数据（检查通道名，例如 10-1 / 10-2）。"
+def _tid_int(v) -> int:
+    """testid 转 int（脏数据→0；只用来排序，不许因此抛异常）。"""
+    try:
+        return int(str(v).strip())
+    except (TypeError, ValueError):
+        return 0
+
+
+def _testid_of(d: Path | None) -> str:
+    return d.name.split("=")[-1] if d is not None else "—"
+
+
+def _digest(channel: str, testid, soh: dict) -> str:
+    """把一份 SOH 说成一句话 —— **永远带测试编号**（数字要能对上是哪一份数据集）。"""
     def g(k, unit="", nd=1):
         v = soh.get(k)
         return "—" if v is None else (f"{float(v):.{nd}f}{unit}")
-    return (f"通道 {channel}：共 {soh.get('cycle_count', '—')} 圈；"
+    return (f"通道 {channel}（测试编号 {testid}）：共 {soh.get('cycle_count', '—')} 圈；"
             f"首圈放电容量 {g('first_discharge_cap_mah')} mAh，末圈 {g('last_discharge_cap_mah')} mAh；"
             f"容量保持率 {g('capacity_retention_pct', '%', 2)}（基线第 1 圈）；"
             f"首次库伦效率 {g('coulomb_efficiency_first_pct', '%', 2)}；"
             f"内阻 DCIR 首→末 {g('dcir_first_mohm', '', 0)} → {g('dcir_last_mohm', '', 0)} mΩ。")
+
+
+def tool_cell_summary(root: Path, channel: str) -> str:
+    """某颗电芯的摘要（按短名，如 "10-1"）：圈数 / 首末圈容量 / 保持率 / 首效 / 内阻。
+
+    ★ 规则（2026-10-16 修）：先取该通道**当前**数据集（与页面、报告同一口径）；
+      若它还没采到可用数据（新一轮测试刚起就是这样），**退到该通道最近一份有数的**，
+      并在句尾说明 —— 原来直接回"没有可用数据"，而"列数据集"里明明列着这颗电芯的 88%，
+      真机上被 agent 如实转述成"这两颗电芯我查不到数据"，等于答错。
+    ★ 真机现场：10-3 / 10-4 的最新 testid 是刚起的新测试，`latest_dataset` 会取到它、
+      `soh_preview` 说不可用 ⇒ 一律回"没有数据"。**"最新"不等于"有数据"。**
+    """
+    import console
+    ch = str(channel).strip()
+    recs = [r for r in console.load_manifest(root)
+            if _short_channel(str(r.get("channel") or "")) == ch]
+    cur = console.latest_dataset(root, ch)
+    if cur is not None:
+        soh = console.channel_soh(root, ch)
+        if soh:
+            return _digest(ch, _testid_of(cur), soh)
+    if not recs:
+        return f"没有通道 {ch} 的数据（可用的通道名形如 10-1、10-2）。"
+    for r in sorted(recs, key=lambda x: _tid_int(x.get("testid")), reverse=True):
+        soh = console.resolve_soh(root, r)
+        if soh.get("cycle_count"):
+            note = "（该通道最新的一份测试还没采到充放电数据，上面是它上一份）" if cur else ""
+            return _digest(ch, r.get("testid"), soh) + note
+    return f"通道 {ch} 有数据集，但都还没有可用的充放电数据。"
 
 
 # 工具登记表：名字 / 说明 / 入参 schema / 实现
