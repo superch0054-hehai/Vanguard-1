@@ -889,6 +889,14 @@ def test_mcp_actions() -> int:
     r3 = req("tools/call", 3, {"name": "lab_list_datasets", "arguments": {}})
     c.ok("10-1" in r3["result"]["content"][0]["text"] and r3["result"]["isError"] is False,
          "★ 调只读工具：真数据回来了", r3["result"]["content"][0]["text"][:60].replace(chr(10), " "))
+    # ★★ 首圈化成的那一行必须**当场标出来**（2026-10-16 评测集抓到的真事故）：
+    #    不标的话 agent 会把"17%"当事实讲、下结论"这批电池衰减快" —— 而那是分母造成的假象。
+    #    夹具里 10-2 的 soh.retention_curve 就是"第 1 圈是后续 10 倍"的形状。
+    t3 = r3["result"]["content"][0]["text"]
+    c.ok("⚠" in t3 and "化成" in t3,
+         "★★ 首圈疑为化成的行**标了 ⚠**（不能让 agent 把假象当衰减）", t3[:120].replace(chr(10), " "))
+    c.ok("不能据此判断电池衰减" in t3,
+         "★ 标记后面把话说清（不是只放个符号）", t3[-90:].replace(chr(10), " "))
     r4 = req("tools/call", 4, {"name": "lab_cell_summary", "arguments": {"channel": "10-1"}})
     c.ok("通道 10-1" in r4["result"]["content"][0]["text"], "★ 带参数的工具也能调",
          r4["result"]["content"][0]["text"][:50])
@@ -949,6 +957,123 @@ def test_mcp_actions() -> int:
         except subprocess.TimeoutExpired:
             proc.kill()
     c.ok(Path("logs/mcp_actions.log").exists(), "★ 每次调用都留了审计（logs/mcp_actions.log）", "")
+    return c.report()
+
+
+def test_mcp_sync() -> int:
+    """工具表 → QwenPaw：**唯一真相在代码里，别处只做派生**（mcp_sync 核对 + 回改）。
+
+    ★ 为什么单独测这一条：它是防"配置漂移"的闸 —— 工具表加一个、别处忘了改，
+      表现是"agent 看不到某个工具"，**从日志上看不出来**（正是本项目最怕的那类错）。
+      用**假 QwenPaw**（内存里的配置 + 真 HTTP）端到端跑，不碰真容器。
+    """
+    c = Checker()
+    print(BAR); print("㊱ 工具表同步到 QwenPaw（mcp_sync：漂移检测 + 回改）"); print(BAR)
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    import mcp_actions as M
+    import mcp_sync as S
+
+    state = {
+        "client": {"key": S.CLIENT_KEY, "name": S.CLIENT_NAME, "description": "",
+                   "enabled": True, "transport": "streamable_http", "url": S.DEFAULT_URL,
+                   "tools": M.tool_names(), "http_timeout": 20.0},
+        "policy": {"default_effect": "deny", "client_overrides": [],
+                   "tool_defaults": M.policy_tool_defaults(), "tool_overrides": []},
+    }
+
+    class FakeQwenPaw(BaseHTTPRequestHandler):
+        """只实现 mcp_sync 用到的那五个配置接口（形状照真服务端）。"""
+        def log_message(self, *a): pass
+
+        def _send(self, obj, code=200):
+            b = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(b)))
+            self.end_headers()
+            self.wfile.write(b)
+
+        def _body(self):
+            n = int(self.headers.get("Content-Length") or 0)
+            return json.loads((self.rfile.read(n) or b"{}").decode("utf-8"))
+
+        def do_GET(self):
+            if self.path == "/api/mcp":
+                self._send([state["client"]] if state["client"] else [])
+            elif self.path == "/api/mcp/" + S.CLIENT_KEY:
+                self._send(state["client"] or {})
+            elif self.path == "/api/mcp/policy/" + S.CLIENT_KEY:
+                self._send(state["policy"])
+            elif self.path == "/api/mcp/tools/" + S.CLIENT_KEY:
+                wl = (state["client"] or {}).get("tools")      # ★ 与真服务端一样：没列的算禁用
+                self._send([{"name": t["name"], "description": "", "input_schema": {},
+                             "enabled": (wl is None or t["name"] in wl)} for t in M.TOOLS])
+            else:
+                self._send({"detail": "not found"}, 404)
+
+        def do_PUT(self):
+            b = self._body()
+            if self.path == "/api/mcp/" + S.CLIENT_KEY:
+                state["client"].update(b)
+                self._send(state["client"])
+            elif self.path == "/api/mcp/policy/" + S.CLIENT_KEY:
+                state["policy"] = b
+                self._send(b)
+            else:
+                self._send({"detail": "not found"}, 404)
+
+        def do_POST(self):
+            b = self._body()
+            if self.path == "/api/mcp":
+                state["client"] = {"key": b["client_key"], **b["client"]}
+                self._send(state["client"], 201)
+            else:
+                self._send({"detail": "not found"}, 404)
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), FakeQwenPaw)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{srv.server_address[1]}"
+    try:
+        c.ok(S.diff(base) == [], "★ 一致时没有漂移", str(S.diff(base)))
+        # ① 白名单被砍掉一个（真机上我手工注册时就埋过这个隐患）
+        state["client"]["tools"] = ["lab_cell_summary"]
+        bad = S.diff(base)
+        c.ok(any("tools 白名单" in b for b in bad) and any("实际加载" in b for b in bad),
+             "★★ 白名单少一个 → 报两处（含「它实际加载了什么」）", str(bad)[:150])
+        # ② 策略被改（默认放行 + allow 少配一个）
+        state["policy"] = {"default_effect": "allow", "tool_defaults": []}
+        bad2 = S.diff(base)
+        c.ok(any("default_effect" in b for b in bad2) and any("tool_defaults" in b for b in bad2),
+             "★ 策略被改 → 报 default_effect 与 tool_defaults", str(bad2)[:150])
+        # ③ 根本没注册过
+        kept = state["client"]
+        state["client"] = None
+        c.ok(any("没有客户端" in b for b in S.diff(base)),
+             "★ 没注册过 → 说得清楚（不是抛异常）", str(S.diff(base))[:90])
+        state["client"] = kept
+        # ④ --apply 把两处都改回代码口径
+        S.apply(base)
+        c.ok(state["client"]["tools"] == M.tool_names(),
+             "★★ --apply 把白名单改回代码里的工具表", str(state["client"]["tools"]))
+        c.ok(state["policy"]["default_effect"] == "deny"
+             and state["policy"]["tool_defaults"] == M.policy_tool_defaults(),
+             "★★ --apply 把策略改回（默认 deny + 按工具表推 allow）", str(state["policy"])[:120])
+        c.ok(S.diff(base) == [], "★ 改回后再核对：又一致了", str(S.diff(base)))
+        # ⑤ 策略是"推"出来的，不是手写的第二份
+        c.ok(S.expected_policy()["tool_defaults"] == M.policy_tool_defaults()
+             and all(t["annotations"]["readOnlyHint"] for t in M.TOOLS
+                     if t["name"] in [x["tool_name"] for x in M.policy_tool_defaults()
+                                      if x["effect"] == "allow"]),
+             "★ 只读注解 → 自动 allow（策略不是手写的第二份）", "")
+        # ⑥ 注解真的出在 tools/list 里（客户端靠它决定要不要弹确认）
+        lst = M.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}, DATA)
+        c.ok(all("annotations" in t and "readOnlyHint" in t["annotations"]
+                 for t in lst["result"]["tools"]),
+             "★ tools/list 带官方四个注解 hints",
+             str(lst["result"]["tools"][0].get("annotations")))
+    finally:
+        srv.shutdown()
     return c.report()
 
 
@@ -1026,6 +1151,11 @@ def test_agent_client() -> int:
         c.ok(sorted(named) == sorted(MA.tool_names()),
              "★ 开场白点名的工具 == 工具表里的工具（改名必须两边一起改）",
              f"开场白提到 {named}｜工具表 {MA.tool_names()}")
+        # ★ 开场白里那几条"硬规矩"是评测集逼出来的（它会替数据下结论、拿化成假象当衰减证据）。
+        #   这几条是**文本级护栏**：删掉不会报错、但行为会退回去 —— 所以钉住它们的标题。
+        _rules = ("不做价值判断", "不预测寿命", "跨样品别直接比大小", "先怀疑首圈")
+        _miss = [r for r in _rules if r not in A.PREAMBLE]
+        c.ok(not _miss, "★ 开场白里四条硬规矩都在（评测集逼出来的，别删）", str(_miss))
 
         urllib.request.urlopen = fake([d({"object": "response", "status": "failed",
                                           "error": {"code": "MODEL_EXECUTION_ERROR", "message": "x"}})])
@@ -2563,7 +2693,7 @@ if __name__ == "__main__":
     rc = (test_shell() | test_modules() | test_routes() | test_home()
           | test_chat_contract() | test_chat_routing() | test_chat_wired()
           | test_pick_panel() | test_pick_panel_empty() | test_run_start()
-          | test_run_page() | test_live_text() | test_no_jargon() | test_entries_and_links() | test_fig_titles_match_report() | test_mcp_actions() | test_agent_client() | test_ai_ask_route() | test_dataset_page()
+          | test_run_page() | test_live_text() | test_no_jargon() | test_entries_and_links() | test_fig_titles_match_report() | test_mcp_actions() | test_mcp_sync() | test_agent_client() | test_ai_ask_route() | test_dataset_page()
           | test_run_page_aimods()
           | test_run_js_behaviour() | test_home_js_ask_behaviour() | test_aimods_escaping()
           | test_metrics() | test_metrics_newest_dataset() | test_metrics_in_page()

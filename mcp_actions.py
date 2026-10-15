@@ -36,18 +36,34 @@ def _short_channel(full: str) -> str:
 
 
 def tool_list_datasets(root: Path) -> str:
-    """列出已采集的数据集（通道 / 测试编号 / 圈数 / 容量保持率）。"""
+    """列出已采集的数据集（通道 / 测试编号 / 圈数 / 容量保持率）。
+
+    ★ 首圈像化成循环的那些**要当场标出来**（2026-10-16 评测集抓到的真事故）：
+      不标的话 agent 会把"17.01%"当事实讲，进而下结论"这批电池衰减很快、表现不行"
+      —— 而那个数只是"第 1 圈是化成、分母偏大"造成的假象（曲线其实是平的）。
+      网页与 `make_share` 早就标了，工具这里必须同样标（同一份判据：`console.retention_caveat`）。
+    """
     import console                        # 只读地用控制台那套取数口径（唯一出处）
     recs = console.load_manifest(root)
     if not recs:
         return "还没有采集到任何数据集。"
     lines = [f"共 {len(recs)} 份数据集（通道 ｜ 测试编号 ｜ 圈数 ｜ 容量保持率）："]
+    n_caveat = 0
     for r in recs:
         soh = console.resolve_soh(root, r)
-        lines.append("- {} ｜ {} ｜ {} ｜ {}".format(
+        keep = soh.get("capacity_retention_pct")
+        mark = ""
+        if console.retention_caveat(soh):
+            mark = "  ⚠首圈疑为化成循环，这个保持率偏低"
+            n_caveat += 1
+        lines.append("- {} ｜ {} ｜ {} ｜ {}{}".format(
             _short_channel(str(r.get("channel") or "")), r.get("testid"),
             soh.get("cycle_count", "—"),
-            ("%s%%" % soh.get("capacity_retention_pct")) if soh.get("capacity_retention_pct") is not None else "—"))
+            ("%s%%" % keep) if keep is not None else "—", mark))
+    if n_caveat:
+        lines.append(f"（带 ⚠ 的 {n_caveat} 份：第 1 圈可能是化成/预充循环，"
+                     f"以它为基准算的保持率会明显偏低，**不能据此判断电池衰减**；"
+                     f"要看趋势请用不带 ⚠ 的那些，或让我给某颗电芯的详细摘要。）")
     return "\n".join(lines)
 
 
@@ -64,15 +80,26 @@ def _testid_of(d: Path | None) -> str:
 
 
 def _digest(channel: str, testid, soh: dict) -> str:
-    """把一份 SOH 说成一句话 —— **永远带测试编号**（数字要能对上是哪一份数据集）。"""
+    """把一份 SOH 说成一句话 —— **永远带测试编号**（数字要能对上是哪一份数据集）。
+
+    ★ 首圈像化成循环时**把那个坑顶出来**（`console.retention_caveat` 与网页上那条警告
+      是同一份判据）：这时"末圈 ÷ 首圈"会明显偏低（实测 17% 而曲线其实是平的），
+      不给提示的话 agent 会**自信地**把这个数报出去 —— 这种错从数字上看不出来。
+    """
     def g(k, unit="", nd=1):
         v = soh.get(k)
         return "—" if v is None else (f"{float(v):.{nd}f}{unit}")
-    return (f"通道 {channel}（测试编号 {testid}）：共 {soh.get('cycle_count', '—')} 圈；"
-            f"首圈放电容量 {g('first_discharge_cap_mah')} mAh，末圈 {g('last_discharge_cap_mah')} mAh；"
-            f"容量保持率 {g('capacity_retention_pct', '%', 2)}（基线第 1 圈）；"
-            f"首次库伦效率 {g('coulomb_efficiency_first_pct', '%', 2)}；"
-            f"内阻 DCIR 首→末 {g('dcir_first_mohm', '', 0)} → {g('dcir_last_mohm', '', 0)} mΩ。")
+    import console
+    out = (f"通道 {channel}（测试编号 {testid}）：共 {soh.get('cycle_count', '—')} 圈；"
+           f"首圈放电容量 {g('first_discharge_cap_mah')} mAh，末圈 {g('last_discharge_cap_mah')} mAh；"
+           f"容量保持率 {g('capacity_retention_pct', '%', 2)}（基线第 1 圈）；"
+           f"首次库伦效率 {g('coulomb_efficiency_first_pct', '%', 2)}；"
+           f"内阻 DCIR 首→末 {g('dcir_first_mohm', '', 0)} → {g('dcir_last_mohm', '', 0)} mΩ。")
+    ratio = console.retention_caveat(soh)
+    if ratio:
+        out += (f"⚠ 注意：第 1 圈可能是化成（预充）循环（其容量约为后续圈的 {ratio:.1f} 倍），"
+                f"以它为基准的这个保持率会**明显偏低**，别直接当成电池衰减。")
+    return out
 
 
 def tool_cell_summary(root: Path, channel: str) -> str:
@@ -111,6 +138,9 @@ TOOLS = (
         "name": "lab_list_datasets",
         "description": "列出本实验室已采集的电池测试数据集（通道、测试编号、圈数、容量保持率）。只读。",
         "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+        # ★ 只读工具：readOnlyHint=true + destructiveHint=false（客户端据此不必弹确认）
+        "annotations": {"readOnlyHint": True, "destructiveHint": False,
+                        "idempotentHint": True, "openWorldHint": False},
         "handler": lambda root, args: tool_list_datasets(root),
     },
     {
@@ -123,6 +153,8 @@ TOOLS = (
             "required": ["channel"],
             "additionalProperties": False,
         },
+        "annotations": {"readOnlyHint": True, "destructiveHint": False,
+                        "idempotentHint": True, "openWorldHint": False},
         "handler": lambda root, args: tool_cell_summary(root, args.get("channel", "")),
     },
 )
@@ -132,12 +164,42 @@ def tool_names() -> list[str]:
     return [t["name"] for t in TOOLS]
 
 
-def _audit(line: str) -> None:
-    """每个调用写一行（谁什么时候调了什么）。写不了也不影响工具本身。"""
+def tool_specs() -> list[dict]:
+    """给 `tools/list` 的四个字段（name / description / inputSchema / annotations）。
+
+    ★ 注解是 **MCP 官方规范**要求的四个 hint（readOnlyHint / destructiveHint /
+      idempotentHint / openWorldHint）。**它们是提示、不是安全边界** —— 真正的边界是
+      本文件那份白名单 + 服务端校验；写注解是为了让客户端（QwenPaw）能按只读/破坏性
+      自动决定"要不要弹确认"，而不是让模型猜。
+    """
+    return [{k: t[k] for k in ("name", "description", "inputSchema", "annotations")}
+            for t in TOOLS]
+
+
+def policy_tool_defaults() -> list[dict]:
+    """由**工具表本身**推出每个工具的默认策略：只读 → allow，其余 → ask。
+
+    ★ 为什么要推出来而不是另写一份：策略是"权限的第二个落点"，手写必然与工具表漂移
+      （加了个只读工具忘了配策略 ⇒ 默认 deny ⇒ agent 调不到，且**从日志上看不出来**）。
+      这里是"唯一真相在代码里、别处只做派生"的那步派生。
+    """
+    return [{"tool_name": t["name"],
+             "effect": "allow" if t["annotations"].get("readOnlyHint") else "ask"}
+            for t in TOOLS]
+
+
+def _audit(line: str, client: str = "") -> None:
+    """每次调用写一行：时间 · 允许/拒绝/异常 · 工具名 · 参数（截断）· 客户端。
+
+    ⚠ **记不到"谁"**：MCP 请求里没有用户身份（QwenPaw 转发时也不带会话 id），
+      所以只能记到"哪个客户端在调"（User-Agent）。要记到"哪次对话/哪个用户"，
+      得让它转发身份（它目前没做）—— 这是**已知限制**，别写成"审计到人"。
+      写不了也不影响工具本身。
+    """
     try:
         AUDIT_LOG.parent.mkdir(parents=True, exist_ok=True)
         with AUDIT_LOG.open("a", encoding="utf-8") as fh:
-            fh.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')}\t{line}\n")
+            fh.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')}\t{line}\t{client or '-'}\n")
     except OSError:
         pass
 
@@ -153,11 +215,12 @@ def _err(mid, code, message) -> dict:
     return {"jsonrpc": "2.0", "id": mid, "error": {"code": code, "message": message}}
 
 
-def handle(msg: dict, root: Path) -> dict | None:
+def handle(msg: dict, root: Path, client: str = "") -> dict | None:
     """处理一条 JSON-RPC 消息；**通知**（没有 id）返回 None（按协议不回包）。
 
     只实现 MCP 里真正用得上的四个方法：
       initialize / notifications/initialized / tools/list / tools/call
+    `client` 只用于审计（User-Agent 之类的"哪个客户端在调"），**不参与任何判断**。
     """
     if not isinstance(msg, dict):
         return _err(None, -32600, "不是合法的 JSON-RPC 消息")
@@ -170,8 +233,7 @@ def handle(msg: dict, root: Path) -> dict | None:
     if method in ("notifications/initialized", "notifications/cancelled"):
         return None                     # 通知：不回包
     if method == "tools/list":
-        return _ok(mid, {"tools": [{k: t[k] for k in ("name", "description", "inputSchema")}
-                                   for t in TOOLS]})
+        return _ok(mid, {"tools": tool_specs()})
     if method == "tools/call":
         params = msg.get("params") or {}
         name = params.get("name")
@@ -179,14 +241,14 @@ def handle(msg: dict, root: Path) -> dict | None:
         tool = next((t for t in TOOLS if t["name"] == name), None)
         if tool is None:
             # ★ 白名单外一律拒绝（并记账）—— 这一层是"必须经过"的关口，不是摆设
-            _audit(f"拒绝\t{name}\t（不在白名单里）")
+            _audit(f"拒绝\t{name}\t（不在白名单里）", client)
             return _err(mid, -32602, f"没有这个工具：{name}")
         try:
             text = tool["handler"](root, args)
-            _audit(f"允许\t{name}\t{json.dumps(args, ensure_ascii=False)[:200]}")
+            _audit(f"允许\t{name}\t{json.dumps(args, ensure_ascii=False)[:200]}", client)
             return _ok(mid, {"content": [{"type": "text", "text": text}], "isError": False})
         except Exception as exc:                       # noqa: BLE001
-            _audit(f"异常\t{name}\t{type(exc).__name__}: {str(exc)[:160]}")
+            _audit(f"异常\t{name}\t{type(exc).__name__}: {str(exc)[:160]}", client)
             return _ok(mid, {"content": [{"type": "text",
                                           "text": f"工具执行失败：{type(exc).__name__}: {exc}"}],
                              "isError": True})

@@ -1022,7 +1022,10 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"jsonrpc": "2.0", "id": None,
                         "error": {"code": -32700, "message": "请求体不是合法 JSON"}}, 400)
             return
-        resp = mcp_actions.handle(msg, self.data_dir)
+        # ★ 审计里的"客户端"：只记 User-Agent（MCP 请求里**没有**用户/会话身份，
+        #   别把它写成"审计到人"）。它不参与任何判断，取不到也不影响。
+        _ua = (self.headers.get("User-Agent") or "").strip()[:60]
+        resp = mcp_actions.handle(msg, self.data_dir, client=_ua)
         if resp is None:                     # 通知：按协议不回包（202 Accepted 最省事）
             self.send_response(202)
             self.send_header("Content-Length", "0")

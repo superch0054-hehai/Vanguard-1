@@ -1,0 +1,198 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""把「我们的工具表」同步/核对到 QwenPaw —— **权限的唯一真相在代码里，这里只做派生**。
+
+为什么需要它：同一个"有哪些工具、哪个能调"**曾经散在三处**（都实测踩过）：
+
+| 落点 | 在哪 | 手写会怎么漂 |
+|---|---|---|
+| ① 工具实现 + 白名单 | 代码 `mcp_actions.TOOLS`（本仓库） | ——**这是唯一真相** |
+| ② 注册时的 `tools:[…]` | QwenPaw 客户端配置 | 加了个工具忘了重新注册 ⇒ agent 看不到它（**从日志上看不出来**） |
+| ③ 驱动策略 `tool_defaults` | QwenPaw 的 policy | 只读工具忘了 allow ⇒ 默认 deny ⇒ 调不到；反过来给危险工具 allow ⇒ 少一道闸 |
+
+`lab-actions` 这个客户端就是"我们的工具服务"在它那边的名字（`client_key`）。
+
+用法（盒子上跑，或本地跑但指定 `--base`）::
+
+    python3 mcp_sync.py --check            # 只核对，有漂移就 rc=1 并说清哪一项
+    python3 mcp_sync.py --apply            # 按代码把 ②③ 改回来（可逆）
+
+★ 它**不认识任何工具**、也不执行任何动作：名字、只读与否、要 allow 还是 ask 全部由
+  `mcp_actions` 推出来（`tool_names()` / `policy_tool_defaults()`）。新增工具时只要改那两处
+  （工具表 + 实现），然后 `--apply` 一次 —— 这就是"配置单一数据源"的落地。
+★ **不碰模型容器**：只调 QwenPaw 的 HTTP 配置接口（`:8088/api/mcp…`）。
+"""
+import argparse
+import json
+import sys
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+import mcp_actions
+
+CLIENT_KEY = "lab-actions"
+CLIENT_NAME = "电池平台动作"
+DEFAULT_BASE = "http://127.0.0.1:8088"
+# 我们服务自己的地址（容器要从它的网络里能连到；实测容器 → 盒子 8090 可通）
+DEFAULT_URL = "http://10.201.9.180:8090/mcp"
+HTTP_TIMEOUT = 20
+
+
+# ---------------------------------------------------------------------------
+# 期望值：**全部从代码推**，这里一个工具名都不许写死
+# ---------------------------------------------------------------------------
+def expected_client() -> dict:
+    return {
+        "name": CLIENT_NAME,
+        "description": "河海电池平台控制台暴露的动作工具（当前只有只读查询）",
+        "enabled": True,
+        "transport": "streamable_http",
+        "url": DEFAULT_URL,
+        "tools": mcp_actions.tool_names(),
+        "http_timeout": HTTP_TIMEOUT,
+    }
+
+
+def expected_policy() -> dict:
+    """默认 deny + 逐个工具按代码里的注解推 allow/ask（只读→allow，其余→ask）。"""
+    return {"default_effect": "deny",
+            "client_overrides": [],
+            "tool_defaults": mcp_actions.policy_tool_defaults(),
+            "tool_overrides": []}
+
+
+# ---------------------------------------------------------------------------
+# QwenPaw 的配置接口（只这四个，都是配置，不是"操作"）
+# ---------------------------------------------------------------------------
+def _req(base: str, path: str, method: str = "GET", body: dict | None = None, timeout: int = 20):
+    data = json.dumps(body, ensure_ascii=False).encode("utf-8") if body is not None else None
+    rq = urllib.request.Request(base.rstrip("/") + path, data=data, method=method,
+                                headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(rq, timeout=timeout) as r:
+        raw = r.read().decode("utf-8", "replace")
+    return json.loads(raw) if raw.strip() else {}
+
+
+def get_clients(base: str) -> list[dict]:
+    return _req(base, "/api/mcp")
+
+
+def get_client(base: str, key: str = CLIENT_KEY) -> dict | None:
+    """取我们那个客户端（不在就 None）。★ 列表接口不保证带 tools，所以另外单独取一次。"""
+    for c in get_clients(base):
+        if c.get("key") == key:
+            try:
+                full = _req(base, "/api/mcp/" + key)
+                if isinstance(full, dict) and full.get("key"):
+                    return full
+            except urllib.error.HTTPError:
+                pass
+            return c
+    return None
+
+
+def get_policy(base: str, key: str = CLIENT_KEY) -> dict:
+    return _req(base, "/api/mcp/policy/" + key)
+
+
+def get_enabled_tools(base: str, key: str = CLIENT_KEY) -> list[dict]:
+    """它那边**真的加载了**哪些工具（`enabled` 由注册时的 tools 白名单决定）。"""
+    return _req(base, "/api/mcp/tools/" + key)
+
+
+# ---------------------------------------------------------------------------
+# 核对 / 下发
+# ---------------------------------------------------------------------------
+def diff(base: str) -> list[str]:
+    """返回漂移清单（空 = 一致）。每条都说得清"哪一项、现在是什么、该是什么"。"""
+    exp_c, exp_p = expected_client(), expected_policy()
+    bad: list[str] = []
+    cur = get_client(base)
+    if cur is None:
+        return [f"QwenPaw 里没有客户端 {CLIENT_KEY!r}（该注册还没做 / 被删了）"]
+    for k in ("name", "transport", "url", "enabled"):
+        if cur.get(k) != exp_c[k]:
+            bad.append(f"客户端 {k}：现在是 {cur.get(k)!r}，应为 {exp_c[k]!r}")
+    got_tools = cur.get("tools")
+    if got_tools != exp_c["tools"]:
+        bad.append(f"注册的 tools 白名单：现在是 {got_tools!r}，应为 {exp_c['tools']!r}")
+    try:
+        pol = get_policy(base)
+    except urllib.error.HTTPError as e:
+        bad.append(f"读不到策略（HTTP {e.code}）")
+        pol = None
+    if pol is not None:
+        if pol.get("default_effect") != exp_p["default_effect"]:
+            bad.append(f"策略 default_effect：现在是 {pol.get('default_effect')!r}，"
+                       f"应为 {exp_p['default_effect']!r}")
+        cur_td = sorted(pol.get("tool_defaults") or [],
+                        key=lambda x: str(x.get("tool_name")))
+        exp_td = sorted(exp_p["tool_defaults"], key=lambda x: str(x.get("tool_name")))
+        if cur_td != exp_td:
+            bad.append(f"策略 tool_defaults：现在是 {cur_td!r}，应为 {exp_td!r}")
+    # ★ 它那边"加载了哪些"是我们最该看的结果：不在这里暴露就等于没接上
+    try:
+        live = [{"tool_name": t.get("name"), "effect": "allow" if t.get("enabled") else "deny"}
+                for t in get_enabled_tools(base)]
+    except urllib.error.HTTPError as e:
+        bad.append(f"列不出工具（HTTP {e.code}）—— 我们的 /mcp 服务可能没在跑")
+        live = None
+    if live is not None:
+        want = sorted(exp_p["tool_defaults"], key=lambda x: str(x.get("tool_name")))
+        if sorted(live, key=lambda x: str(x.get("tool_name"))) != want:
+            bad.append(f"它实际加载的工具：现在是 {live!r}，应为 {want!r}")
+    return bad
+
+
+def apply(base: str) -> list[str]:
+    """按代码把配置改回来（可逆：只动这一个客户端 + 它的策略）。返回做了哪些动作。"""
+    exp_c, exp_p = expected_client(), expected_policy()
+    done: list[str] = []
+    cur = get_client(base)
+    if cur is None:
+        _req(base, "/api/mcp", "POST", {"client_key": CLIENT_KEY, "client": exp_c})
+        done.append(f"注册客户端 {CLIENT_KEY}")
+    else:
+        # ★ 更新接口的 body 是**平铺**的 MCPClientUpdateRequest（不是包一层 client）——
+        #   实测：`PUT /api/mcp/{key}` 直接收 {name, url, tools, …}。
+        _req(base, "/api/mcp/" + CLIENT_KEY, "PUT", dict(exp_c))
+        done.append(f"更新客户端 {CLIENT_KEY}（name/url/tools 白名单等）")
+    _req(base, "/api/mcp/policy/" + CLIENT_KEY, "PUT", exp_p)
+    done.append("下发策略（默认 deny + 按工具表推 allow/ask）")
+    return done
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description="把我们的工具表同步/核对到 QwenPaw")
+    ap.add_argument("--base", default=DEFAULT_BASE, help=f"QwenPaw 地址（默认 {DEFAULT_BASE}）")
+    ap.add_argument("--apply", action="store_true", help="按代码改回来（不只是核对）")
+    ap.add_argument("--check", action="store_true", help="只核对（默认行为）")
+    args = ap.parse_args(argv)
+
+    print(f"代码里的工具（唯一真相）：{mcp_actions.tool_names()}")
+    print(f"按代码推出来的策略    ：{mcp_actions.policy_tool_defaults()}")
+    if args.apply:
+        try:
+            for line in apply(args.base):
+                print("  ✅ " + line)
+        except (urllib.error.URLError, OSError, ValueError) as exc:
+            print(f"  ❌ 下发失败：{type(exc).__name__}: {exc}")
+            return 2
+    try:
+        bad = diff(args.base)
+    except (urllib.error.URLError, OSError, ValueError) as exc:
+        print(f"❌ 连不上 QwenPaw（{args.base}）：{type(exc).__name__}: {exc}")
+        return 2
+    if not bad:
+        print("✅ 一致：它那边的注册、白名单、策略与我们代码里的工具表逐项相符")
+        return 0
+    print(f"❌ 有 {len(bad)} 处漂移（跑 --apply 可改回来）：")
+    for b in bad:
+        print("   · " + b)
+    return 1
+
+
+if __name__ == "__main__":
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    raise SystemExit(main())
