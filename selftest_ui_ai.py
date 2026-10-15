@@ -641,11 +641,19 @@ def test_no_jargon() -> int:
               "共享目录", "给 AI 助手", "AI 助手", "数据集摘要", "已拉行数",
               "设备端总数", "明细行数", "数据完整", "测试号", "控制台 v",
               "工程同步", "数据解析", "段落按最新数据重填", "验收 · 成品自检"]
+    # ★ 详情页也在这一关的名单上（2026-10-15 套新外壳时加入）——它此前**从没被扫过**，
+    #   正文里就藏着「共享目录」「数据完整性」两个计算机味的词（现已改成人话）。
+    _rec244 = next((r for r in console.load_manifest(DATA)
+                    if str(r.get("testid")) == "244"), None)
+    c.ok(_rec244 is not None, "夹具里 244 那条记录在（详情页要拿它一起扫文案）")
+    if _rec244 is None:
+        return c.report()
     pages = {
         "/ai": ui_ai.render_ai_home(DATA, SHARE),
         "/ai/run": ui_ai.render_ai_run(DATA, SHARE, {"a": "10-1", "b": "10-2"}),
         "/reports": ui_ai.render_reports(DATA, SHARE),
         "/": console.render_home(DATA, SHARE),
+        "/dataset": console.render_dataset(DATA, _rec244),
     }
     for name, raw in pages.items():
         body = _visible(raw.decode("utf-8"))
@@ -657,6 +665,89 @@ def test_no_jargon() -> int:
          "★ 页头时间是「YYYY-MM-DD HH:MM」（不是 ISO 的 T）")
     c.ok("T05:" not in home and "T0" not in home.split("数据截至")[1][:22],
          "★ 页头时间字符串里没有那个 T")
+    return c.report()
+
+
+def test_dataset_page() -> int:
+    """★ ㉙ 数据集详情页套上新外壳：只换页头/页脚/水印，内容与图表逻辑一字未动。
+
+    ★ 与 selftest_console ⑤ 的分工：那边走真 HTTP 验**内容还在**，这边验**外壳换了**——
+      两件事会分别坏，而各自的坏法互不覆盖（外壳坏了内容照样在，反之亦然）。
+    ⚠ 属性串一律照**实际渲染字节**取值：外壳（ui_ai 的 PAGE/top_bar）正文用单引号，
+      而详情页那几段正文是 console.py 里原有的（`class="…"` 双引号）—— 不猜引号，
+      取值也一律在 **<body> 之内**（CSS 在 <head>，裸串会先命中样式块，那样等于恒真）。
+    """
+    c = Checker()
+    print(BAR); print("㉙ 数据集详情页套上新外壳"); print(BAR)
+    recs = console.load_manifest(DATA)
+    rec244 = next((r for r in recs if str(r.get("testid")) == "244"), None)
+    rec247 = next((r for r in recs if str(r.get("testid")) == "247"), None)
+    c.ok(rec244 is not None and rec247 is not None,
+         "夹具里两条记录都在（244 = 首圈化成那位；247 = 有 steps.csv 能出图那位）")
+    if rec244 is None or rec247 is None:
+        return c.report()
+    html = console.render_dataset(DATA, rec244).decode("utf-8")
+    body = html[html.index("<body"):]
+    # ---- ① 新外壳在 ----
+    c.ok("<!doctype html>" in html and html.count("data:image/png;base64,") == 1,
+         "★ 整页 HTML，校徽只内嵌一份（不发额外请求）")
+    c.ok(f"<title>数据详情 · {ui_ai.BRAND}</title>" in html,
+         "★ 标题走新外壳那套（数据详情 · 平台名）")
+    c.ok("<a class='aibrand' href='/ai'" in body, "★ 新页头在（平台名可点回首页）")
+    c.ok("<footer><span>河海大学 · 电池实验室</span>" in body, "★ 新页脚在")
+    c.ok(body.count('class="wm"') == 1, "★ 水印在（且只有一份）",
+         str(body.count('class="wm"')))
+    c.ok("<a class='aiback' href='/ai'>← 返回</a>" in body,
+         "★ active='/' → 页头出现「← 返回」")
+    # ---- ② 旧外壳的痕迹一个不留 ----
+    c.ok("BatteryLab 数据控制台" not in html, "★ 旧页头那句「BatteryLab 数据控制台」不在了")
+    c.ok("BatteryLab 控制台 v" not in html, "★ 旧页脚那句也随旧外壳一起走了")
+    c.ok('class="wrap"' not in body and 'class="brand"' not in body,
+         "★ 旧外壳的 .wrap/.brand 没被一起搬进正文")
+    # ---- ③ 内容一条没少（正是老页面靠人眼看的那些）----
+    c.ok("<h1>数据集详情</h1>" in body and "单颗电芯的指标、曲线与明细" in body,
+         "★ 旧页头那两行搬进了正文（本页名字 + 那句说明）")
+    c.ok("<a href=\"/\">← 返回列表</a>" in body, "正文里回列表的链接还在（→ /）")
+    c.ok("&lt;script&gt;alert(1)&lt;/script&gt;" in body,
+         "★ 条码里的 <script> 仍被转义（没当标签执行）")
+    c.ok("<script>alert(1)</script>" not in body,
+         "★ 正文里没有裸的 <script>alert(1)</script>（上面那条不是空转）")
+    c.ok("要打个问号" in body and "尚未与电池协会确认" in body,
+         "★ 那条 ⚠️ 化成（预充）循环的警告还在（含「基准未定」那句）")
+    c.ok("容量保持率" in body and "循环数范围 1 → 185" in body,
+         "关键指标与圈数范围都在")
+    c.ok("这个测试做了什么" in body and "数据是否传完" in body,
+         "工步小节与基本信息表都在")
+    # ---- ④ 图表容器与 echarts 那段脚本照旧（一个字没改）----
+    html2 = console.render_dataset(DATA, rec247).decode("utf-8")
+    body2 = html2[html2.index("<body"):]
+    c.ok('id="ch-main"' in body2 and 'id="ch-dcir"' in body2,
+         "★ 两个图表容器（ch-main / ch-dcir）都在")
+    c.ok("src=\"/assets/echarts.min.js\"" in body2, "★ echarts 仍走本地那份（不依赖外网）")
+    c.ok("echarts.init(document.getElementById('ch-main'), ECH_THEME, {renderer:'svg'})" in body2,
+         "★ echarts 那段脚本原样保留（连主题跟随系统那行都没动）")
+    # ---- ⑤ 样式跟着新外壳来：该有的有、不该有的一律没有 ----
+    c.ok("#0f1720" not in html and "#0f1720" not in html2, "★ 没有黑底（用户明确要求）")
+    c.ok(html.count("#0b2d45") == 1,
+         "★ 标题墨色只在 :root 定义一次（其余一律 var(--ink)）", str(html.count("#0b2d45")))
+    _dark = _dark_blocks(html)
+    c.ok("--bg:" in _dark and "--ink:" in _dark,
+         "★ 深色块给了整页底色与标题墨色（防半深半浅）")
+    c.ok("a.btn{color:#0b1a24}" in _dark,
+         "★ 深色下主按钮换深色字（--accent 在深色下是浅蓝，白字压上去看不清）")
+    _h1 = re.search(r"h1\{[^}]*\}", html)
+    c.ok(_h1 is not None and "color:var(--ink)" in _h1.group(0),
+         "★ 本页 h1 的墨色走 var(--ink)（不写死颜色）", _h1.group(0) if _h1 else "")
+    c.ok(".banner.warn{background:color-mix" in html and "a.btn.ghost{background:transparent" in html,
+         "★ 详情页真正用到的那两块样式在（警告横幅 / 次按钮）")
+    c.ok("body{" not in ui_ai.DETAIL_CSS and ".wrap" not in ui_ai.DETAIL_CSS
+         and ".wm" not in ui_ai.DETAIL_CSS and ".brand" not in ui_ai.DETAIL_CSS,
+         "★ DETAIL_CSS 里没有整页级规则（body/.wrap/.wm/.brand）—— 不和外壳打架")
+    # ⚠ SHELL_CSS 里那个 __SEAL__ 在渲染时被换成了校徽的 base64，拿整串 index() 会
+    #   ValueError（占位符已经不在页面上了）—— 取它**占位符之后**那段当锚点。
+    _shell_tail = ui_ai.SHELL_CSS.rsplit("__SEAL__", 1)[1]
+    c.ok(html.index(ui_ai.DETAIL_CSS) > html.index(_shell_tail),
+         "★ 详情页样式拼在外壳样式**之后**（页面专属的覆盖才赢）")
     return c.report()
 
 
@@ -1800,7 +1891,8 @@ if __name__ == "__main__":
     rc = (test_shell() | test_modules() | test_routes() | test_home()
           | test_chat_contract() | test_chat_routing() | test_chat_wired()
           | test_pick_panel() | test_pick_panel_empty() | test_run_start()
-          | test_run_page() | test_live_text() | test_no_jargon() | test_run_page_aimods()
+          | test_run_page() | test_live_text() | test_no_jargon() | test_dataset_page()
+          | test_run_page_aimods()
           | test_run_js_behaviour() | test_aimods_escaping()
           | test_metrics() | test_metrics_newest_dataset() | test_metrics_in_page()
           | test_figures()

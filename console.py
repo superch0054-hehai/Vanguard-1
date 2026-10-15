@@ -388,7 +388,12 @@ def esc(v) -> str:
 
 def brand(title: str = "BatteryLab 数据控制台",
           sub: str = "河海大学 · 电池实验室") -> str:
-    """页头：校徽 + 标题。校徽走 CSS 变量 --seal（整个页面只内嵌一份），不发额外请求。"""
+    """旧外壳的页头：校徽 + 标题。校徽走 CSS 变量 --seal（整个页面只内嵌一份），不发额外请求。
+
+    ⚠ 2026-10-15 起**没有调用方了**：最后一个用它的页面（数据集详情）也搬到了
+      ui_ai.shell + ui_ai.DETAIL_CSS。留着是与 page()/CSS/PAGE 做一整套 ——
+      404 与出错页还在用那套旧外壳（要清就整套一起清，别只摘一个，否则旧外壳会半残）。
+    """
     return ('<div class="brand">'
             '<div class="seal" role="img" aria-label="河海大学校徽"></div>'
             f'<div><h1>{esc(title)}</h1><div class="sub">{esc(sub)}</div></div></div>')
@@ -551,9 +556,18 @@ def render_home(root: Path, share_dir: Path | None, msg: str = "") -> bytes:
     return ui_ai.shell(root, "数据 · " + ui_ai.BRAND, "/", body, extra_css=ui_ai.DATA_CSS)
 
 
-# ⚠ 本轮唯一未套新外壳的页面：详情页仍是旧版（spec §6 原计划要套）。不在演示动线上；
-#   要套壳需另起 DETAIL_CSS。
 def render_dataset(root: Path, rec: dict) -> bytes:
+    """单颗电芯的详情页（从数据页那行的「查看」进来）。
+
+    ★ 已套新外壳（ui_ai.shell + DETAIL_CSS）：**内容与图表逻辑一字未动**，只换了
+      页头/页脚/水印。改动面仅三处：
+        ① 旧页头 brand() 那两行搬进正文（h1 + .sub）—— 外壳的页头只放平台名，
+           不放本页名字（否则页面上就没有块地方写"这是哪一页"了）；
+        ② 正文里两个"共享目录"、一个"数据完整性"改成了人话（"数据目录"/"数据是否传完"）
+           —— 界面文案不许有计算机味的词，详情页也要过那一关（见 selftest_ui_ai ㉙）。
+        ③ 返回改 ui_ai.shell。
+      ⚠ 旧外壳 page()/CSS/PAGE 仍留着 —— 404 与出错页还在用（本页 404 也走那边）。
+    """
     soh = resolve_soh(root, rec)
     ddir = find_dataset_dirs(root, rec)
 
@@ -751,14 +765,15 @@ echarts.init(document.getElementById('ch-dcir'), ECH_THEME, {{renderer:'svg'}})
        .setOption({json.dumps(opt_dcir, ensure_ascii=False)});
 </script>
 <p class="muted">⚠️ DCIR 那一栏的**单位存疑**：协议标称 mΩ，但实测值在 10⁶ 量级、
-按 mΩ 算相当于上万欧姆，明显不合理。详见共享目录 README 的字段字典。</p>
+按 mΩ 算相当于上万欧姆，明显不合理。详见数据目录里 README 的字段字典。</p>
 """
         else:
             chart_html = '<h2>图表</h2><p class="muted">这个数据集算不出有效的逐圈数据，画不了图。</p>'
 
     band = soh.get("cycle_range") or ["—", "—"]
     body = f"""
-{brand("数据集详情", "河海大学 · 电池实验室 ｜ 单颗电芯的指标、曲线与明细")}
+<h1>数据集详情</h1>
+<div class="sub">河海大学 · 电池实验室 ｜ 单颗电芯的指标、曲线与明细</div>
 <div class="sub">
   <a href="/">← 返回列表</a> ｜ 通道 <code>{esc(rec.get('channel'))}</code>
   ｜ 测试编号 <b>{esc(rec.get('testid'))}</b>
@@ -769,7 +784,7 @@ echarts.init(document.getElementById('ch-dcir'), ECH_THEME, {{renderer:'svg'}})
   <tr><td>电池条码</td><td><code>{esc(rec.get('barcode') or '（空）')}</code></td></tr>
   <tr><td>设备</td><td>{esc(rec.get('devtype_name'))}（设备号 {esc(rec.get('devid'))}）</td></tr>
   <tr><td>采集时间</td><td>{esc(rec.get('collected_at'))}</td></tr>
-  <tr><td>数据完整性</td><td>{"✅ 客户端确认已传完" if rec.get("upload_complete") else "⚠️ <b>未传完</b>，数据可能不完整"}
+  <tr><td>数据是否传完</td><td>{"✅ 客户端确认已传完" if rec.get("upload_complete") else "⚠️ <b>未传完</b>，数据可能不完整"}
       （逐条数据 {esc(rec.get('detail_count', 0))} 行，工步 {esc(rec.get('step_count', 0))} 条）</td></tr>
   <tr><td>数据由哪个版本写入</td><td>{esc(rec.get('parser_version'))}</td></tr>
 </table>
@@ -777,7 +792,7 @@ echarts.init(document.getElementById('ch-dcir'), ECH_THEME, {{renderer:'svg'}})
 <h2>关键指标</h2>
 {soh_html}
 <div class="sub">循环数范围 {esc(band[0])} → {esc(band[1])}。
-  口径见共享目录的 README.md，<b>不要用别的口径重算</b>。</div>
+  口径见数据目录里的 README.md，<b>不要用别的口径重算</b>。</div>
 
 {chart_html}
 
@@ -796,7 +811,10 @@ SVG 是矢量图，放大不失真，推荐嵌进 Word 报告；CSV 是本页那
 <h2>数据文件</h2>
 {"<table><tr><th>文件</th><th>大小</th></tr>" + "".join(files) + "</table>" if files else "<p class='muted'>找不到数据集目录。</p>"}
 """
-    return page("数据集详情", body)
+    # ★ 套新外壳：旧页头那两行原样搬进正文（h1 = 本页名字，.sub = 原来那句说明）。
+    #   外壳页头只放平台名 —— 本页名字留在正文里，页面上才有"这是哪一页"。
+    return ui_ai.shell(root, "数据详情 · " + ui_ai.BRAND, "/", body,
+                       extra_css=ui_ai.DETAIL_CSS)
 
 
 # ---------------------------------------------------------------------------

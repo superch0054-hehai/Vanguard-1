@@ -543,6 +543,48 @@ button:disabled{opacity:.45;cursor:default}
 }
 """
 
+# 数据集详情页 /dataset 专属样式。
+# ★ 同样是"老页面套新外壳"（见上面 DATA_CSS 那段说明）：console.CSS 整份是**整页**样式，
+#   不能整份搬（整页底色/页头/页脚/水印都由外壳 ④ 管）。
+#   这里补的是 render_dataset() 正文**实际用到**的那几类 —— 逐条对着正文里的 class 清单
+#   点过一遍：.sub / .muted / .banner（含 .warn）/ table(th,td) / code / h1 / h2 /
+#   a.btn（含 .ghost）。正文**没用到**的一律不搬（.cards/.card/.k/.v/.panel/pre/button…）：
+#   搬过来就是死代码，下次改样式还得先猜它是给谁用的。类名与老页面保持一致，
+#   于是正文可以逐字保留（只改了页头那两行，见 console.render_dataset 的注释）。
+DETAIL_CSS = """
+/* ---- 数据集详情页 /dataset ---- */
+h1{font-size:23px;margin:0 0 2px;color:var(--ink)}
+h2{font-size:17px;margin:34px 0 12px;padding-left:11px;color:var(--ink);
+   border-left:4px solid var(--accent);line-height:1.3}
+.sub{color:var(--mut);font-size:13px;margin:0 0 4px}
+.muted{color:var(--mut);font-size:13px}
+.banner{background:var(--line);border-radius:8px;padding:10px 14px;
+        font-size:13px;color:var(--mut);margin-bottom:18px}
+/* 数据口径警告 —— 要比普通 banner 显眼，因为它标的是"这个数字别直接用"。
+   文字用正常前景色（黄色正文对比度不够），靠左边框和底色提示。 */
+.banner.warn{background:color-mix(in srgb, var(--warn) 12%, transparent);
+             border-left:4px solid var(--warn);color:var(--fg);line-height:1.75}
+.banner.warn b{color:var(--warn)}
+/* ★ 表格/按钮样式与 DATA_CSS / REPORTS_CSS 里那份**故意重复**：每页样式自足、互不依赖，
+   别抽公共常量（抽了就又变成"改一处漏一处"）。 */
+table{width:100%;border-collapse:collapse;font-size:14px}
+th,td{text-align:left;padding:9px 10px;border-bottom:1px solid var(--line)}
+th{font-size:12px;color:var(--mut);font-weight:600;letter-spacing:.04em;
+   background:var(--tint)}
+tbody tr:hover td{background:var(--tint)}
+code{background:var(--line);padding:2px 6px;border-radius:5px;font-size:13px}
+a.btn{display:inline-block;padding:9px 16px;margin:0 10px 8px 0;border-radius:8px;
+      border:1px solid var(--accent);background:var(--accent);color:#fff;
+      text-decoration:none;font-size:14px}
+a.btn:hover{text-decoration:none;filter:brightness(1.08)}
+a.btn.ghost{background:transparent;color:var(--accent)}
+/* 深色下 --accent 是**浅**蓝，白字压上去看不清 —— 换成深色字 */
+@media (prefers-color-scheme:dark){
+  a.btn{color:#0b1a24}
+  a.btn.ghost{color:var(--accent);background:transparent}
+}
+"""
+
 # 报告页 /reports 专属样式：一张产物表 + 两个文字入口。
 REPORTS_CSS = """
 /* ---- 报告页 /reports ---- */
