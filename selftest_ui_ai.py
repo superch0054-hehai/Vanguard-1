@@ -1004,7 +1004,13 @@ def test_mcp_sync() -> int:
             elif self.path == "/api/mcp/" + S.CLIENT_KEY:
                 self._send(state["client"] or {})
             elif self.path == "/api/mcp/policy/" + S.CLIENT_KEY:
-                self._send(state["policy"])
+                # ★ 模拟真机的"写完不能立刻读到"：PUT 之后头两次读**仍返回旧值**
+                #   （真机实测：PUT 返回 200、紧接着回读还是旧的 ⇒ --apply 自己报漂移）。
+                if state.get("stale_reads", 0) > 0:
+                    state["stale_reads"] -= 1
+                    self._send(state["prev_policy"])
+                else:
+                    self._send(state["policy"])
             elif self.path == "/api/mcp/tools/" + S.CLIENT_KEY:
                 wl = (state["client"] or {}).get("tools")      # ★ 与真服务端一样：没列的算禁用
                 self._send([{"name": t["name"], "description": "", "input_schema": {},
@@ -1018,7 +1024,8 @@ def test_mcp_sync() -> int:
                 state["client"].update(b)
                 self._send(state["client"])
             elif self.path == "/api/mcp/policy/" + S.CLIENT_KEY:
-                state["policy"] = b
+                state["prev_policy"], state["policy"] = state["policy"], b
+                state["stale_reads"] = 2
                 self._send(b)
             else:
                 self._send({"detail": "not found"}, 404)
@@ -1053,13 +1060,21 @@ def test_mcp_sync() -> int:
              "★ 没注册过 → 说得清楚（不是抛异常）", str(S.diff(base))[:90])
         state["client"] = kept
         # ④ --apply 把两处都改回代码口径
-        S.apply(base)
+        S.apply(base, settle_tries=8, settle_wait=0.02)
         c.ok(state["client"]["tools"] == M.tool_names(),
              "★★ --apply 把白名单改回代码里的工具表", str(state["client"]["tools"]))
         c.ok(state["policy"]["default_effect"] == "deny"
              and state["policy"]["tool_defaults"] == M.policy_tool_defaults(),
-             "★★ --apply 把策略改回（默认 deny + 按工具表推 allow）", str(state["policy"])[:120])
+             "★★ --apply 把策略改回（默认 deny + 按工具表推 allow/ask）", str(state["policy"])[:120])
         c.ok(S.diff(base) == [], "★ 改回后再核对：又一致了", str(S.diff(base)))
+        # ★★ 真机的坑：PUT 之后**不能立刻读到新值**（服务端还要落地/重载）。
+        #    这里让服务端"头两次读仍返回旧值"，apply 必须**等到一致**再收工 ——
+        #    否则 `--apply` 会自己报"还有漂移"，看着像没生效（真机踩过，2026-10-16）。
+        state["policy"] = {"default_effect": "allow", "tool_defaults": []}
+        S.apply(base, settle_tries=8, settle_wait=0.02)
+        c.ok(S.diff(base) == [] and state["stale_reads"] == 0,
+             "★★ 下发后要等它落地再回读（否则 --apply 假报漂移）",
+             f"stale_reads={state.get('stale_reads')}｜{str(S.diff(base))[:80]}")
         # ⑤ 策略是"推"出来的，不是手写的第二份
         c.ok(S.expected_policy()["tool_defaults"] == M.policy_tool_defaults()
              and all(t["annotations"]["readOnlyHint"] for t in M.TOOLS

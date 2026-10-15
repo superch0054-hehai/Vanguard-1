@@ -25,6 +25,7 @@
 import argparse
 import json
 import sys
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -145,8 +146,13 @@ def diff(base: str) -> list[str]:
     return bad
 
 
-def apply(base: str) -> list[str]:
-    """按代码把配置改回来（可逆：只动这一个客户端 + 它的策略）。返回做了哪些动作。"""
+def apply(base: str, settle_tries: int = 8, settle_wait: float = 0.5) -> list[str]:
+    """按代码把配置改回来（可逆：只动这一个客户端 + 它的策略）。
+
+    ★ 下发之后**要等它落地再回读**：QwenPaw 的配置写入/重载不是瞬时的 ——
+      实测（2026-10-16）PUT 返回 200、紧接着回读**还是旧值**，于是 `--apply` 自己报了
+      "还有漂移"（假警报，看着像没生效）。等一会儿再读就对了。
+    """
     exp_c, exp_p = expected_client(), expected_policy()
     done: list[str] = []
     cur = get_client(base)
@@ -160,6 +166,13 @@ def apply(base: str) -> list[str]:
         done.append(f"更新客户端 {CLIENT_KEY}（name/url/tools 白名单等）")
     _req(base, "/api/mcp/policy/" + CLIENT_KEY, "PUT", exp_p)
     done.append("下发策略（默认 deny + 按工具表推 allow/ask）")
+    for _ in range(max(1, settle_tries)):          # 等它落地（读得到一致就早点收工）
+        time.sleep(settle_wait)
+        try:
+            if not diff(base):
+                break
+        except (urllib.error.URLError, OSError, ValueError):
+            pass
     return done
 
 
