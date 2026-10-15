@@ -23,6 +23,14 @@
 #     content 为空（finish_reason=length）。服务端全局关掉，调用方一个字都不用改
 #     （写法必须是 --default-chat-template-kwargs，见 模型自检.py 的 thinking 探针）。
 #   · **max-num-seqs 1**：单用户场景够用；文档示例写 8，那是给多并发用的。
+#   · **★ 工具调用必须开着**（2026-10-15 加）：Agent（QwenPaw，8088 那个）带工具去问模型时
+#     用的是 `tool_choice: "auto"`，服务端少这两个参数就**每一轮都当场失败**，错误原文
+#     `"auto" tool choice requires --enable-auto-tool-choice and --tool-call-parser to be set`
+#     （agent 那边表现为 status=failed / MODEL_EXECUTION_ERROR，看起来像"模型坏了"）。
+#     取值照天数 TY1100 镜像文档：`--tool-call-parser qwen3_coder`。
+#     ⚠️ 别用"在续行的参数中间插一行 # 注释"的写法 —— `#` 会把那条命令**截断**，
+#        后面的参数会变成独立命令（`--enable-auto-tool-choice: command not found`）。
+#        说明写在这里，参数行保持干净。
 #
 # 可选提速（未启用，要用先量）：文档说 W4A8 **支持 MTP 投机解码**，可加
 #   --speculative-config '{"method":"qwen3_5_mtp","num_speculative_tokens": 4}'
@@ -46,4 +54,6 @@ exec python3 -m vllm.entrypoints.openai.api_server \
   --compilation_config '{"cudagraph_mode": "FULL_DECODE_ONLY", "mode": 0}' \
   --enable-prefix-caching \
   --enable-chunked-prefill \
+  --enable-auto-tool-choice \
+  --tool-call-parser qwen3_coder \
   -tp 1
