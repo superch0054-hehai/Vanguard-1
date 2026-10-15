@@ -204,3 +204,58 @@ bind   /home/admin/jerry   -> /home/admin/jerry   (rw)   ← ★ 整个 jerry �
 
 **做控制部分时的提醒（写给未来的自己）**：那时候"动作"会变多、变强，第 1 条"动作由我们的后端执行"
 就更要守住 —— 尤其是**别让 agent 的输出去驱动任何能操作测试设备的调用**（本项目红线）。
+
+
+---
+
+# 十三、"动作那半"的规范设计（2026-10-15 摸清，全部来自它的源码/接口）
+
+## 13.1 结论：动作工具**只能走 MCP**，而且是"注册一个 MCP 服务器 + 给它配策略"
+
+它源码里 `drivers/handlers/` **只实现了 MCP 一种**（`mcp.py` / `mcp_streamable_http.py` /
+`mcp_stateful_client.py`）—— 所以"让 agent 能调我们的动作"这条路是**唯一的、也是规范的**：
+**我们写一个小的 MCP 服务器，暴露我们白名单里的动作；它注册进 QwenPaw，agent 调它，我们的代码执行。**
+
+| 环节 | 接口 / 事实 |
+|---|---|
+| 注册 | `POST /api/mcp/clients`，body `{client_key: str, client: {name, description, enabled, transport, url, headers, command, args, env, cwd, tools[], http_timeout}}` |
+| 传输 | `stdio` / `streamable_http` / `sse`（三选一；stdio 是它拉起我们的进程，HTTP 是我们自己常驻） |
+| **工具白名单** | 注册时的 `tools: [...]` —— 源码原话"**Only listed tools will be loaded**"（没列的**根本不加载**） |
+| **策略** | `GET/PUT /api/mcp/clients/{key}/policy`；规则模型 `PolicyRule{effect: ALLOW\|ASK\|DENY, target, principal, condition}`，`DriverPolicy{default_effect=DENY, rules=[…]}`；`mcp_card_builder` 注释原话"Generic DriverPolicy defaults to **deny** as the low-level safe fallback" |
+| 谁能用 | `GET .../access-principals`（按 principal 收） |
+| **内置工具**（shell/文件） | 不在 driver 策略里！走 `governance/` + `security/tool_guard` 的 `execution_level`：`off` / `auto`（只看 guarded 列表）/ `smart`（低风险放行、中高风险审批）/ `strict`（**全都审批**） |
+| 审批的人机通道 | `/api/approval` + `/api/console/push-messages`、`/inbox/events`（将来"控制部分"的确认框走它） |
+
+## 13.2 因此，"动作白名单"的落地形状（推荐）
+
+```
+用户问题 ──> 我们的后端 /ai/ask ──> QwenPaw（agent 判断该做什么）
+                                        │  只允许调我们注册的 MCP 工具
+                                        ▼
+                                 我们的 MCP 服务器（动作的**实现**在这里）
+                                   · 工具一：生成 SOH 分析报告（调我们自己那条流水线）
+                                   · 工具二：列出数据集 / 看某颗电芯摘要（只读）
+                                   · 工具三：找最近的报告（只读）
+                                        │
+                                        ▼
+                                 我们的审计日志（谁、什么时候、调了什么）
+```
+
+- **白名单有两道**：① 注册时 `tools:[…]`（没列的不加载）；② 该 MCP 的 `DriverPolicy`（默认 deny + 显式 allow/ask）。
+- **动作的实现永远在我们的 MCP 服务器里** —— agent 只是"决定调哪个"，它决定不了"怎么执行"。
+  这比"我们后端用关键词猜意图"规范得多，也正是用户选的 (c) 在它协议里的形态。
+- **收 shell/文件工具**的那把闸（`execution_level`）跟这个正交：等做"控制部分"时再定档位
+  （`strict` = 什么都得批一次，演示会卡；`smart` = 低风险放行 —— 但要先看清它把哪些判成低风险）。
+
+## 13.3 开工顺序（建议）
+
+1. **写我们的 MCP 服务器**（纯标准库，`streamable_http` 或 `sse`；工具先只做**只读**两个：
+   "列数据集"、"看某颗电芯摘要"）→ 单测（JSON-RPC 握手 / tools/list / tools/call）。
+2. **注册 + 配策略**（`POST /api/mcp/clients` + `PUT …/policy`：默认 deny，只 allow 那两个只读工具）
+   → 在真机上验证：agent 能列出这两个工具、能调用、**别的工具一个都调不到**。
+   ⚠ 这一步会**改 agent 的配置**（加一个 MCP 服务器）—— **可逆**（`PATCH …/toggle` 关掉即可），
+     但它是别人的 agent，动手前跟用户说一声。
+3. **加"真动作"**（生成报告）：把它做成第三个工具，策略设 `ASK`（要人确认）——
+   同时我们的 MCP 服务器侧再做一次白名单校验 + 审计。
+4. **把"工具调用过程"显示到对话框**（帧词汇表已有：`plugin_call` / `plugin_call_output`）。
+5. "控制部分"另开一轮：`execution_level` 定档 + 审批 UI（`/api/approval`）。
