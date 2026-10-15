@@ -116,3 +116,69 @@ Reason: "auto" tool choice requires --enable-auto-tool-choice and --tool-call-pa
 4. AgentScope 2.0 Agent Service：`https://docs.agentscope.io/en/versions/2.0.8/deploy/agent-service`（框架作者认为"把 agent 暴露出去"的标准做法：`POST /chat` + `GET /sessions/{id}/stream`，以及 `AGUIProtocolMiddleware`）
 5. ACP 官方：`https://agentclientprotocol.com/get-started/introduction`（stdio 是主形态，远程传输才刚起步）
 6. 天数 TY1100 镜像文档 `6_image_info.html#vllm`（本镜像的 vLLM 参数与工具调用写法）
+
+
+---
+
+# 补记（2026-10-15 晚 · 实测更新）
+
+## 八、阻断项已修，并已实测通过
+
+1. **修法**：`模型运维/启动_qwen36.sh` 加了 `--enable-auto-tool-choice --tool-call-parser qwen3_coder`
+   （取值照天数 TY1100 镜像文档）→ 部署 → `模型切换.sh to-35b` 重启容器。
+   ⚠ 教训：**别在续行的参数中间插 `#` 注释** —— `#` 会把那条命令截断，后面的参数变成独立命令
+   （实测报 `--enable-auto-tool-choice: command not found`）。说明写在文件头的清单里，参数行保持干净。
+2. **没碰坏现有东西**（逐条验过）：`模型自检.py status` 全过（两个别名都在）、
+   `thinking` 全过（**关思考仍生效**：不发 kwargs 也有正文、reasoning 0 字）、
+   真跑一次报告 **state=done / stage=6 / report=True / 36 秒**。
+3. **Agent 实测通了**：同一条最小消息，从"0.5 秒 failed"变成 **6.6 秒 completed**。
+
+## 九、★ 事件流词汇表（实测抓全 —— 这是代理层要转的东西）
+
+| 帧（`data:` 后的 JSON） | 含义 |
+|---|---|
+| `{"object":"response","status":"created\|in_progress\|completed\|failed","sequence_number":N}` | 整轮的状态（`failed` 时带 `error:{code,message}`） |
+| `{"object":"message","type":"message","role":"assistant","content":[],"status":"in_progress"}` | 一条助手消息开始 |
+| `{"object":"content","type":"text","delta":true,"text":"我是一个","sequence_number":N}` | **逐字正文片段** ★ 前端"逐字吐"就是用它 |
+| `{"object":"message","type":"plugin_call",…,"data":{"name":"execute_shell_command","arguments":"{…}"}}` | **它在调工具**（名字 + 参数） |
+| `{"object":"message","type":"plugin_call_output","role":"tool",…,"data":{"name":"…","output":"…"}}` | 工具返回 |
+
+⇒ 演示时可以**把"它在用工具"也显示出来**（跟进度页的"思考过程"一个做法），这是很强的看点；
+也说明"抓一次工具调用的形状"这件事已经做完了，设计时不用再猜。
+
+## 十、★ 权限边界：查到一件必须处理的现状
+
+**`docker inspect qwenpaw` 的挂载**：
+
+```
+volume …/qwenpaw-data      -> /app/working        (rw)   ← 它自己的工作区
+volume …/qwenpaw-secrets   -> /app/working.secret (rw)
+volume …/qwenpaw-backups   -> /app/working.backups(rw)
+bind   /home/admin/jerry   -> /home/admin/jerry   (rw)   ← ★ 整个 jerry 目录，含 batterylab-data（共享数据目录）
+```
+
+**含义**：这个 agent 现在**能读写我们的共享目录**（报告任务包、报告产物、甚至入口脚本都在那儿）。
+它的工具里确实有 `execute_shell_command`（实测它自己跑了一条 `find`）。所以"给对话框接上它"之前，
+**必须先把它的能力收住** —— 这正是本项目那条红线（"共享目录只放数据；Agent 有 shell 权限 = 等于给它停测试的能力"）。
+
+**三层收法（从硬到软）**：
+
+1. **容器挂载**（最彻底）：把 `/home/admin/jerry` 这个 bind 改成**只读**、或换成"只给它看的一个专用目录"。
+   ⚠ 这属于 **jerry 的容器配置**，按我们的红线**要 jerry 改**，我们不自己动。
+2. **Agent 策略层**（QwenPaw 自己的规范）：它自带 `governance/`（policy / tool_registry / audit / detectors）
+   与 `security/tool_guard`（有"`requires_approval_for_all_tools`"这种执行级别）、以及 **MCP 工具的
+   按 agent 白名单**（`/api/mcp` 那一路有 `update_tool_whitelist`）。→ 把工具收成"只读 / 危险动作要审批"，
+   有它自己的入口，**下一轮前置要把这套配置接口摸清**（还没摸）。
+3. **我们的代理层**（兜底，必做）：对话框只做"转问题、转回答"；
+   **任何动作都由我们的后端按白名单执行**（出报告 / 看数据 / 找报告），
+   **绝不让 agent 的输出直接变成命令**。
+
+## 十一、下一步（修订版）
+
+1. ~~修 vLLM~~ ✅、~~抓事件流~~ ✅（本文 §八 §九）。
+2. **摸清 QwenPaw 的策略/审批配置面**（§十 的第 2 层）—— 目标：把它的工具收成"只读 + 危险动作要审批"。
+   同时把 §十 第 1 层（挂载）整理成一条给 jerry 的请求。
+3. 写对话框的 spec：会话（`session_id`）、真流式（`type=text,delta`）、工具过程展示（`plugin_call`）、
+   停止（`/api/console/chat/stop`）、错误如实显示、agent 不可用时退回规则后端；
+   以及 (c) 的落地：**动作白名单由我们的后端执行**。
+4. 实现 + 自检 + 真机验收。
