@@ -242,13 +242,22 @@ def top_bar(root: Path, active: str) -> str:
     st = c.load_status(root)
     age_txt, age_cls = c.latest_status_age(st)
     cls = {"ok": "", "warn": " warn", "bad": " bad"}.get(age_cls, "")
+    # ★ **三态说三样话**：原来不管多久都写"服务正常"，采集程序停了 5 小时就会显示
+    #   "服务正常（5.2 小时前（服务可能已停）更新）"—— 红点配假话，终审抓到的。
+    _age = age_txt.split("（")[0]                 # 去掉可能带的括注，这里自己说完整句
+    if not st.get("updated_at"):
+        _svc = "服务状态未知"
+    else:
+        _svc = {"ok": f"服务正常（{_age}更新）",
+                "warn": f"服务更新有点慢（{_age}）",
+                "bad": f"采集程序可能已停（{_age}）"}.get(age_cls, "服务状态未知")
     back = "" if active == "/ai" else "<a class='aiback' href='/ai'>← 返回</a>"
     return (f"<div class='aitop'><div class='aiside'>{back}"
             f"<a class='aibrand' href='/ai' title='回到首页'>"
             f"<span class='seal' role='img' aria-label='河海大学校徽'></span>"
             f"<b>{_esc(BRAND)}</b></a></div>"
             f"<div class='aihint'><span class='dot{cls}'></span>"
-            f"<span>服务正常（{_esc(age_txt)}更新）</span>"
+            f"<span>{_esc(_svc)}</span>"
             f"<span>数据截至 {_esc(human_ts(st.get('updated_at')))}</span></div></div>")
 
 
@@ -1388,7 +1397,7 @@ def render_reports(root: Path, share_dir) -> bytes:
     items = items[:10]
     if not items:
         body = ("<h1>历史报告</h1>"
-                "<p class='muted'>还没有生成过报告 —— 去「分析」页跑一次。</p>")
+                "<p class='muted'>还没有生成过报告 —— 回首页点「生成 SOH 分析报告」跑一次。</p>")
     else:
         rows = "".join(
             f"<tr><td>{_esc(p.name)}</td><td>{_esc(_mtime(p))}</td>"

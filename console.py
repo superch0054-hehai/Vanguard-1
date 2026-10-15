@@ -493,7 +493,7 @@ def render_home(root: Path, share_dir: Path | None, msg: str = "") -> bytes:
                 esc(ui_ai.human_ts(r["updated_at"])))
             for r in live)
         live_html = (
-            "<h2>正在跑的测试（每天自动补一次）</h2>"
+            "<h2 id='live'>正在跑的测试（每天自动补一次）</h2>"
             "<div class='sub'>采集器每天自动从<b>跑着的测试</b>里追加一次明细，"
             "存放在 live/ 区 —— <b>与正式数据集相互独立</b>，"
             "测试结束后仍会做一次完整采集作为正式数据。</div>"
@@ -501,13 +501,17 @@ def render_home(root: Path, share_dir: Path | None, msg: str = "") -> bytes:
             "<th>设备上一共</th><th>最近更新</th></tr>" + live_rows + "</table>")
     elif working_n:
         live_html = (
-            "<h2>正在跑的测试（每天自动补一次）</h2>"
+            "<h2 id='live'>正在跑的测试（每天自动补一次）</h2>"
             f"<p class='muted'>有 {working_n} 个通道正在跑测试，"
             "但还没有增量数据 —— 等采集器的下一次节拍"
             "（每天 02:00），或在盒子上手动跑 "
             "<code>python3 collector.py --incremental-now</code>。</p>")
     else:
-        live_html = ""
+        # ★ 这一段**永远要渲染**：首页那张「进行中的测试」卡片链接的是 `/#live`，
+        #   没有这个锚点，点卡片就只会停在页面顶部（用户 2026-10-15 终审抓到）。
+        live_html = (
+            "<h2 id='live'>正在跑的测试（每天自动补一次）</h2>"
+            "<p class='muted'>现在没有在跑的测试。</p>")
 
     body = f"""
 <div class="sub">数据目录 <code>{esc(root)}</code> ｜ 界面 v{VERSION}</div>
@@ -783,7 +787,7 @@ echarts.init(document.getElementById('ch-dcir'), ECH_THEME, {{renderer:'svg'}})
 <table>
   <tr><td>电池条码</td><td><code>{esc(rec.get('barcode') or '（空）')}</code></td></tr>
   <tr><td>设备</td><td>{esc(rec.get('devtype_name'))}（设备号 {esc(rec.get('devid'))}）</td></tr>
-  <tr><td>采集时间</td><td>{esc(rec.get('collected_at'))}</td></tr>
+  <tr><td>采集时间</td><td>{esc(ui_ai.human_ts(rec.get('collected_at')))}</td></tr>
   <tr><td>数据是否传完</td><td>{"✅ 客户端确认已传完" if rec.get("upload_complete") else "⚠️ <b>未传完</b>，数据可能不完整"}
       （逐条数据 {esc(rec.get('detail_count', 0))} 行，工步 {esc(rec.get('step_count', 0))} 条）</td></tr>
   <tr><td>数据由哪个版本写入</td><td>{esc(rec.get('parser_version'))}</td></tr>
@@ -1051,7 +1055,7 @@ class Handler(BaseHTTPRequestHandler):
                                q.get("c", ""), q.get("d", ""),
                                dl=bool(q.get("dl")))
         else:
-            self._send(page("没找到", "<h1>404</h1><p><a href='/'>回到首页</a></p>"), 404)
+            self._send(page("没找到", "<h1>404</h1><p><a href='/ai'>回到首页</a></p>"), 404)
 
     def _show_dataset(self, channel: str, testid: str):
         rec = next((r for r in load_manifest(self.data_dir)
@@ -1059,7 +1063,7 @@ class Handler(BaseHTTPRequestHandler):
                     and str(r.get("testid")) == testid), None)
         if rec is None:
             self._send(page("没找到", "<h1>没有这个数据集</h1>"
-                                       "<p><a href='/'>回到首页</a></p>"), 404)
+                                       "<p><a href='/ai'>回到首页</a></p>"), 404)
             return
         self._send(render_dataset(self.data_dir, rec))
 
@@ -1420,7 +1424,7 @@ def report_start(data_dir: Path, share_dir: Path | None, ch_a: str, ch_b: str,
     st = report_state(data_dir)
     if st.get("state") == "running":
         return False, (f"已经有一个报告任务在跑（{st.get('ch_a')} vs {st.get('ch_b')}，"
-                       f"开始于 {st.get('started_at')}）—— 等它跑完再点。")
+                       f"开始于 {ui_ai.human_ts(st.get('started_at'))}）—— 等它跑完再点。")
     log_p, state_p = report_paths(data_dir)
     log_p.parent.mkdir(parents=True, exist_ok=True)
     # ★ PYTHONUNBUFFERED：不缓冲，否则日志会憋到最后一次性冒出来，进度就白做了

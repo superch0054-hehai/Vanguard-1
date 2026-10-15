@@ -2,6 +2,7 @@
 # -*- coding: utf-8 -*-
 """ui_ai.py 的离线测试。复用 selftest_console 的 Checker 与相对路径常量。"""
 import json
+from datetime import datetime, timedelta
 import os
 import re
 import shutil
@@ -637,6 +638,11 @@ def test_live_text() -> int:
     return c.report()
 
 
+def _quote(v) -> str:
+    """页面里属性用的都是单引号 —— 断言里也照这个写。"""
+    return str(v).replace("'", "&#x27;")
+
+
 def _visible(html: str) -> str:
     """页面正文（去掉 <style>/<script>）—— 查文案时用。"""
     t = re.sub(r"<style[\s\S]*?</style>", "", html)
@@ -763,6 +769,61 @@ def test_dataset_page() -> int:
     c.ok(html.index(ui_ai.DETAIL_CSS) > html.index(_shell_tail),
          "★ 详情页样式拼在外壳样式**之后**（页面专属的覆盖才赢）")
     c.ok(no_md_asterisks(html), "★ 详情页正文里没有裸 `**`（B8：会被原样显示出来）")
+    return c.report()
+
+
+def test_entries_and_links() -> int:
+    """★ 入口/链接/锚点/时间格式/页头三态 —— 终审点名"该钉而没钉"的那几条。
+
+    其中两条是**真的会坏**、而且坏得看不出来：① 「进行中的测试」卡指向 `/#live`，
+    锚点不在就只是"停在页面顶部"；② 进度页的「正在写」容器没了，页面照样能跑、
+    只是那一步一个字都不出（终审用"把容器删掉"证明过整套测试仍全绿）。
+    """
+    c = Checker()
+    print(BAR); print("㉚ 入口/链接/锚点/时间/页头三态"); print(BAR)
+    home = ui_ai.render_ai_home(DATA, SHARE).decode("utf-8")
+    # ① 三张小卡是**真链接**，href 与 ACTIONS 一致（不是看着像按钮的死 div）
+    for a in ui_ai.ACTIONS:
+        if a.get("primary"):
+            continue
+        c.ok(f"<a class='aicard' data-action='{a['id']}' href='{_quote(a['href'])}'>" in home,
+             f"小卡「{a['title']}」是真链接（href={a['href']}）")
+    # ② 进度页必须有「正在写」容器（它静默消失过一次）
+    run = ui_ai.render_ai_run(DATA, SHARE, {"a": "10-1", "b": "10-2"}).decode("utf-8")
+    c.ok("<div class='ailive' id='ailive' hidden></div>" in run, "★ 进度页有「正在写」容器")
+    # ③ 数据页必须有 /#live 那个锚点，而且那一段**永远渲染**
+    data = console.render_home(DATA, SHARE).decode("utf-8")
+    c.ok("<h2 id='live'>" in data, "★ 数据页有 #live 锚点（否则卡片点了不动）")
+    c.ok("正在跑的测试（每天自动补一次）" in data, "★ live 那一段永远在（没数据也写着）")
+    # ④ 任务包目录名只有一处口径（console 与 ui_ai 必须同一个）
+    c.ok(console.REPORT_TASK_DIR == ui_ai.REPORT_DIRS[0],
+         "★ 任务包目录名口径一致", f"{console.REPORT_TASK_DIR} vs {ui_ai.REPORT_DIRS[0]}")
+    # ⑤ 页面正文里不许出现 ISO 的 T 时间（详情页就漏过一次）
+    rec = console.load_manifest(DATA)[0]
+    pages = {
+        "/ai": ui_ai.render_ai_home(DATA, SHARE),
+        "/ai/run": ui_ai.render_ai_run(DATA, SHARE, {"a": "10-1", "b": "10-2"}),
+        "/reports": ui_ai.render_reports(DATA, SHARE),
+        "/": console.render_home(DATA, SHARE),
+        "/dataset": console.render_dataset(DATA, rec),
+    }
+    for name, raw in pages.items():
+        body = _visible(raw.decode("utf-8"))
+        c.ok(re.search(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}", body) is None,
+             f"{name} 正文里没有 ISO 的 T 时间", (re.search(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}", body) or ["-"])[0])
+    # ⑥ 页头按新鲜度说**三样话**（原来采集程序停了 5 小时也写"服务正常"）
+    bak = (DATA / "status.json").read_text(encoding="utf-8")
+    try:
+        for hours, want, banned in ((0, "服务正常", "可能已停"),
+                                    (5, "采集程序可能已停", "服务正常")):
+            st = json.loads(bak)
+            st["updated_at"] = (datetime.now() - timedelta(hours=hours)).isoformat(timespec="seconds")
+            (DATA / "status.json").write_text(json.dumps(st, ensure_ascii=False), encoding="utf-8")
+            hint = ui_ai.render_ai_home(DATA, SHARE).decode("utf-8").split("class='aihint'", 1)[1][:240]
+            c.ok(want in hint and banned not in hint,
+                 f"页头（{hours} 小时没更新）说的是「{want}」", hint[:70])
+    finally:
+        (DATA / "status.json").write_text(bak, encoding="utf-8")
     return c.report()
 
 
@@ -1906,7 +1967,7 @@ if __name__ == "__main__":
     rc = (test_shell() | test_modules() | test_routes() | test_home()
           | test_chat_contract() | test_chat_routing() | test_chat_wired()
           | test_pick_panel() | test_pick_panel_empty() | test_run_start()
-          | test_run_page() | test_live_text() | test_no_jargon() | test_dataset_page()
+          | test_run_page() | test_live_text() | test_no_jargon() | test_entries_and_links() | test_dataset_page()
           | test_run_page_aimods()
           | test_run_js_behaviour() | test_aimods_escaping()
           | test_metrics() | test_metrics_newest_dataset() | test_metrics_in_page()
