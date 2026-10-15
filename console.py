@@ -1172,6 +1172,9 @@ def short_channel(key: str) -> str:
 REPORT_LOG_NAME = "报告生成.log"
 REPORT_STATE_NAME = "报告生成.json"
 
+# ⚠ 元组第二个字段（"人话标签"）**已经没人消费**了：进度页的模块名现在来自
+#   `ui_ai.MODULE_BY_MARK`（那边才是唯一出处），`report_status` 只回 stage 索引与日志行。
+#   别拿这里的标签去显示 —— 它还写着旧说法（"AI 撰写判断正文"等），一用就把旧词带回界面。
 REPORT_STAGES = [
     # ★ 2026-10-11：标签说"人话"（演示用），标记串必须与流水线实际打印的一致
     #   （改动任何一边都要同步另一边 —— selftest_console ⑧ 有断言钉着步数与首步）。
