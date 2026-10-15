@@ -828,6 +828,84 @@ def test_entries_and_links() -> int:
     return c.report()
 
 
+def test_mcp_actions() -> int:
+    """我们的 MCP 动作服务：协议四种方法 + **白名单外一律拒绝** + HTTP 路由。
+
+    ★ 最要紧的一条是"拒绝"：`execute_shell_command` 这种不在白名单里的工具
+      必须**根本调不到**（这一层是"动作必须经过"的关口，不是摆设）。
+    """
+    c = Checker()
+    print(BAR); print("㉞ MCP 动作服务（只读工具 + 白名单）"); print(BAR)
+    import mcp_actions as M
+
+    def req(method, mid=1, params=None):
+        msg = {"jsonrpc": "2.0", "id": mid, "method": method}
+        if params is not None:
+            msg["params"] = params
+        return M.handle(msg, DATA)
+
+    r1 = req("initialize")
+    c.ok(r1["result"]["protocolVersion"] and r1["result"]["serverInfo"]["name"],
+         "★ initialize：回协议版本与服务名", str(r1["result"])[:80])
+    c.ok(req("notifications/initialized", mid=None) is None,
+         "通知（没有 id）不回包（协议要求）", "")
+    r2 = req("tools/list")
+    c.ok([t["name"] for t in r2["result"]["tools"]] == M.tool_names(),
+         "★ tools/list 只列出白名单里的工具", str([t["name"] for t in r2["result"]["tools"]]))
+    c.ok(all(t.get("inputSchema") and t.get("description") for t in r2["result"]["tools"]),
+         "每个工具都带说明与入参 schema（agent 靠它决定怎么调）", "")
+
+    r3 = req("tools/call", 3, {"name": "lab_list_datasets", "arguments": {}})
+    c.ok("10-1" in r3["result"]["content"][0]["text"] and r3["result"]["isError"] is False,
+         "★ 调只读工具：真数据回来了", r3["result"]["content"][0]["text"][:60].replace(chr(10), " "))
+    r4 = req("tools/call", 4, {"name": "lab_cell_summary", "arguments": {"channel": "10-1"}})
+    c.ok("通道 10-1" in r4["result"]["content"][0]["text"], "★ 带参数的工具也能调",
+         r4["result"]["content"][0]["text"][:50])
+
+    r5 = req("tools/call", 5, {"name": "execute_shell_command", "arguments": {"command": "rm -rf /"}})
+    c.ok("error" in r5 and "没有这个工具" in r5["error"]["message"],
+         "★★ 白名单外的工具（shell）**根本调不到**", str(r5)[:100])
+    r6 = req("nope", 6)
+    c.ok("error" in r6 and r6["error"]["code"] == -32601, "不认识的方法 → 明确报错", str(r6)[:80])
+    c.ok(M.handle("不是 dict", DATA)["error"]["code"] == -32600,
+         "不是合法 JSON-RPC → 明确报错", "")
+
+    # HTTP 路由（真起服务）
+    port = free_port(); base = f"http://127.0.0.1:{port}"
+    proc = start_server(port)
+    try:
+        if not wait_up(base):
+            c.ok(False, "控制台起不来"); return c.report()
+        body = json.dumps({"jsonrpc": "2.0", "id": 9, "method": "tools/list"})
+        rq = urllib.request.Request(base + "/mcp", data=body.encode(),
+                                    headers={"Content-Type": "application/json"}, method="POST")
+        with urllib.request.urlopen(rq, timeout=20) as resp:
+            got = json.loads(resp.read().decode("utf-8"))
+            c.ok(resp.status == 200 and [t["name"] for t in got["result"]["tools"]] == M.tool_names(),
+                 "★ POST /mcp 真能调到（这就是 agent 要连的地址）", str(got)[:80])
+        rq2 = urllib.request.Request(base + "/mcp",
+                                     data=json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}).encode(),
+                                     headers={"Content-Type": "application/json"}, method="POST")
+        with urllib.request.urlopen(rq2, timeout=20) as resp2:
+            c.ok(resp2.status == 202, "通知 → 202 且不回包", str(resp2.status))
+        rq3 = urllib.request.Request(base + "/mcp", data="{ 这不是 JSON".encode("utf-8"),
+                                     headers={"Content-Type": "application/json"}, method="POST")
+        try:
+            with urllib.request.urlopen(rq3, timeout=20) as resp3:
+                code3 = resp3.status
+        except urllib.error.HTTPError as e:
+            code3 = e.code
+        c.ok(code3 == 400, "请求体不是 JSON → 400（不 500）", str(code3))
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+    c.ok(Path("logs/mcp_actions.log").exists(), "★ 每次调用都留了审计（logs/mcp_actions.log）", "")
+    return c.report()
+
+
 def test_agent_client() -> int:
     """与 Agent 的连接层（agent_client）：正常 / agent 报错 / 连不上 / 断在半路。
 
@@ -2203,7 +2281,7 @@ if __name__ == "__main__":
     rc = (test_shell() | test_modules() | test_routes() | test_home()
           | test_chat_contract() | test_chat_routing() | test_chat_wired()
           | test_pick_panel() | test_pick_panel_empty() | test_run_start()
-          | test_run_page() | test_live_text() | test_no_jargon() | test_entries_and_links() | test_fig_titles_match_report() | test_agent_client() | test_ai_ask_route() | test_dataset_page()
+          | test_run_page() | test_live_text() | test_no_jargon() | test_entries_and_links() | test_fig_titles_match_report() | test_mcp_actions() | test_agent_client() | test_ai_ask_route() | test_dataset_page()
           | test_run_page_aimods()
           | test_run_js_behaviour() | test_aimods_escaping()
           | test_metrics() | test_metrics_newest_dataset() | test_metrics_in_page()

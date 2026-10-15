@@ -44,6 +44,7 @@ from make_share import first_cycle_outlier_ratio
 from neware_client import STEPTYPE_NAMES
 from probe import soh_preview
 import agent_client
+import mcp_actions
 import ui_ai
 
 VERSION = "1.0"
@@ -1008,6 +1009,27 @@ class Handler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError, OSError):
             pass
 
+    def _mcp(self):
+        """MCP（动作工具）入口 —— **协议与工具都在 mcp_actions.py**，这里只做收发。
+
+        ★ 只读、白名单、审计都在那一层；本路由不认识任何"动作"，也不做任何判断。
+        ★ 回一个 JSON（MCP 的 streamable HTTP 允许 JSON 响应；我们不用它做流式）。
+        """
+        try:
+            n = int(self.headers.get("Content-Length") or 0)
+            msg = json.loads((self.rfile.read(n) or b"{}").decode("utf-8"))
+        except (ValueError, OSError):
+            self._json({"jsonrpc": "2.0", "id": None,
+                        "error": {"code": -32700, "message": "请求体不是合法 JSON"}}, 400)
+            return
+        resp = mcp_actions.handle(msg, self.data_dir)
+        if resp is None:                     # 通知：按协议不回包（202 Accepted 最省事）
+            self.send_response(202)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        self._json(resp)
+
     def _json(self, obj, code: int = 200):
         self._send(json.dumps(obj, ensure_ascii=False, indent=2).encode("utf-8"),
                    code, "application/json; charset=utf-8")
@@ -1144,6 +1166,9 @@ class Handler(BaseHTTPRequestHandler):
             #   的规矩都在 report_cancel() 里，这里只转发。
             ok, msg = report_cancel(self.data_dir, self.share_dir)
             self._json({"ok": ok, "msg": msg})
+            return
+        if u0.path == "/mcp":
+            self._mcp()
             return
         if u0.path == "/report/start":
             ok, msg = report_start(self.data_dir, self.share_dir, q0.get("a", "").strip(),
