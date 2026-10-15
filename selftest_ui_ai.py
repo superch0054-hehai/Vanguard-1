@@ -589,6 +589,37 @@ def test_run_page() -> int:
     return c.report()
 
 
+def test_live_text() -> int:
+    """「正在写」：写入端与读取端**路径同源**、位置常量指对、服务端只取尾部且过期当空。"""
+    c = Checker()
+    print(BAR); print("㉗ 正在写：路径同源 / 尾部读取 / 过期当空"); print(BAR)
+    # ① 写入端（脚手架 write_ai_sections）与读取端（console）的路径必须一致 ——
+    #    否则页面**永远不出字**，而从别处看不出来（这类错本项目踩过很多次）。
+    sys.path.insert(0, str(Path("报告任务_脚手架").resolve()))
+    import write_ai_sections as W                                  # noqa: E402
+    c.ok(tuple(console.AI_LIVE_REL) == (console.REPORT_TASK_DIR,) + tuple(W.LIVE_REL),
+         "★ 读取端（相对共享目录）= 任务包目录名 + 写入端（相对任务包）",
+         f"{tuple(W.LIVE_REL)} vs {console.AI_LIVE_REL}")
+    # ② 「正在写」挂在第 AI_MODULE_NO 个模块上 —— 那一个必须真的是大模型那一步
+    _name = ui_ai.modules()[ui_ai.AI_MODULE_NO - 1][1]
+    c.ok("大模型" in _name, "★ AI_MODULE_NO 指的就是大模型那一步", _name)
+    # ③ 服务端读法：不存在→空；只取尾部；按字节切半个汉字不冒问号；过期→空
+    share = Path("_console_test_live")
+    shutil.rmtree(share, ignore_errors=True)
+    p = share.joinpath(*console.AI_LIVE_REL)
+    p.parent.mkdir(parents=True)
+    c.ok(console.live_text(share) == "", "文件不存在 → 空串")
+    p.write_text("乙" * 500, encoding="utf-8")           # 500 个汉字 = 1500 字节
+    got = console.live_text(share)
+    c.ok(len(got) == console.LIVE_MAX_CHARS, "★ 只取尾部（限长）", str(len(got)))
+    c.ok("\ufffd" not in got, "★ 切在半个汉字上也不冒问号方块", repr(got[:5]))
+    old = time.time() - (console.LIVE_FRESH_SECONDS + 1)
+    os.utime(p, (old, old))
+    c.ok(console.live_text(share) == "", "★ 超过 5 秒没更新 → 当空（不显示陈旧内容）")
+    shutil.rmtree(share, ignore_errors=True)
+    return c.report()
+
+
 def test_run_page_aimods() -> int:
     """★ 嵌进页面的模块表必须与 ui_ai.modules() 逐项一致（唯一出处的回归闸）。"""
     c = Checker()
@@ -923,7 +954,8 @@ function boot(opts) {
   for (let i = 1; i <= 7; i++) {
     ['sec', 'tl', 'out', 'aimod'].forEach((p) => { els[p + i] = makeEl(p + i); });
   }
-  ['ainow', 'aibar', 'aibarfill', 'aipct', 'aicancel', 'aijump', 'ailink', 'aierr', 'aifigs']
+  ['ainow', 'aibar', 'aibarfill', 'aipct', 'aicancel', 'aijump', 'ailink', 'aierr', 'aifigs',
+   'ailive']
     .forEach((id) => { els[id] = makeEl(id); });
   els.aibar.setAttribute('aria-valuenow', '0');
   /* 指标表：初始带 hidden（服务端渲染时就藏着），里面塞一个带 data-cell 的格子，
@@ -1124,6 +1156,19 @@ const out = {};
                 done: h.ctx.aiPct({ state: 'done', stage: 2 }),
                 cancelled: h.ctx.aiPct({ state: 'cancelled', stage: 2 }) };
 }
+{ /* ㉖ 「正在写」：整块替换（不是追加）、跑完就收、卡在大模型那步给一句真实状态 */
+  const h = boot();
+  paint(h, { state: 'running', stage: 3, stages: STAGES, lines: [], n: 0, live: '第一句判断正文' });
+  out.live_1 = { hidden: h.els.ailive.hidden, text: h.els.ailive.textContent };
+  paint(h, { state: 'running', stage: 3, stages: STAGES, lines: [], n: 0, live: '第二句' });
+  out.live_2 = { hidden: h.els.ailive.hidden, text: h.els.ailive.textContent };
+  paint(h, { state: 'running', stage: 3, stages: STAGES, lines: [], n: 0, live: '' });
+  out.live_ai_waiting = { hidden: h.els.ailive.hidden, text: h.els.ailive.textContent };
+  paint(h, { state: 'running', stage: 1, stages: STAGES, lines: [], n: 0, live: '' });
+  out.live_other_step = { hidden: h.els.ailive.hidden, text: h.els.ailive.textContent };
+  paint(h, { state: 'done', stage: 6, stages: STAGES, lines: [], n: 0, live: '收尾残留' });
+  out.live_done = { hidden: h.els.ailive.hidden, text: h.els.ailive.textContent };
+}
 console.log('RESULT ' + JSON.stringify(out));
 """
 
@@ -1275,6 +1320,18 @@ def test_run_js_behaviour() -> int:
          "（大模型撰写那 30~60 秒不再一动不动）", str(cr))
     c.ok(cr["done"] == 100 and cr["cancelled"] == 0,
          "★ done 恰好 100%；取消态不再往前爬", str(cr))
+    # ㉖「正在写」：整块替换 / 空则给真实状态 / 别的步与收尾都收起来
+    c.ok(o["live_1"]["text"].endswith("第一句判断正文") and not o["live_1"]["hidden"],
+         "★ 有正文 → 显示出来", str(o["live_1"]))
+    c.ok(o["live_2"]["text"].endswith("第二句")
+         and "第一句判断正文" not in o["live_2"]["text"],
+         "★ 第二次的正文是**替换**（不留上一段的尾巴）", str(o["live_2"]))
+    c.ok(o["live_ai_waiting"]["text"] == "大模型正在撰写…" and not o["live_ai_waiting"]["hidden"],
+         "★ 没正文可显示、但正卡在大模型那一步 → 给一句**真实状态**", str(o["live_ai_waiting"]))
+    c.ok(o["live_other_step"]["hidden"] is True and o["live_other_step"]["text"] == "",
+         "★ 不在大模型那一步且没正文 → 收起", str(o["live_other_step"]))
+    c.ok(o["live_done"]["hidden"] is True,
+         "★ 跑完就收起来（哪怕服务端还残留着最后一小段正文）", str(o["live_done"]))
     return c.report()
 
 
@@ -1703,7 +1760,7 @@ if __name__ == "__main__":
     rc = (test_shell() | test_modules() | test_routes() | test_home()
           | test_chat_contract() | test_chat_routing() | test_chat_wired()
           | test_pick_panel() | test_pick_panel_empty() | test_run_start()
-          | test_run_page() | test_run_page_aimods()
+          | test_run_page() | test_live_text() | test_run_page_aimods()
           | test_run_js_behaviour() | test_aimods_escaping()
           | test_metrics() | test_metrics_newest_dataset() | test_metrics_in_page()
           | test_figures()

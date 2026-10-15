@@ -32,6 +32,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import time
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -1167,6 +1168,47 @@ def report_paths(data_dir: Path) -> tuple[Path, Path]:
     return logs / REPORT_LOG_NAME, logs / REPORT_STATE_NAME
 
 
+# ---------------------------------------------------------------------------
+# 「正在写」：AI 那一步的正文，边收边写进任务包里的一个小文件
+#
+#   ★ 写入端在 `报告任务_脚手架/write_ai_sections.py`，那边叫 LIVE_REL，是**相对任务包**
+#     的（`段落/_正在写.txt`）；这里要的是**相对共享目录**，所以前面接上任务包目录名。
+#     两处必须对得上，否则页面**永远不出字**，而且从别处看不出来 ——
+#     selftest_ui_ai 有一条断言钉住 "AI_LIVE_REL == (REPORT_TASK_DIR,) + LIVE_REL"。
+# ---------------------------------------------------------------------------
+REPORT_TASK_DIR = "报告任务"                 # 任务包目录名（report_build 的产物都在这儿）
+AI_LIVE_REL = (REPORT_TASK_DIR, "段落", "_正在写.txt")
+LIVE_MAX_CHARS = 300          # 只给页面看尾巴，别把整篇正文搬进每一秒的轮询
+LIVE_FRESH_SECONDS = 5.0      # 超过这么久没更新就当"没有正在写的"（避免显示陈旧文本）
+
+
+def live_text(share_dir: Path | None) -> str:
+    """AI 那一步"正在写"的正文尾巴（给进度页显示用）。
+
+    ★ 只读**尾部**、限长；文件不存在、或超过 5 秒没更新 → 返回空串。
+    ★ 按**字节**读尾部再解码：中文一个字 3 字节，切在半个字上时用 replace 兜住，
+      再把开头那个替换符去掉（否则页面会先蹦一个问号方块）。
+    """
+    if not share_dir:
+        return ""
+    p = Path(share_dir).joinpath(*AI_LIVE_REL)
+    try:
+        stt = p.stat()
+    except OSError:
+        return ""
+    if time.time() - stt.st_mtime > LIVE_FRESH_SECONDS:
+        return ""
+    try:
+        with open(p, "rb") as fh:
+            if stt.st_size > LIVE_MAX_CHARS * 4:
+                fh.seek(-LIVE_MAX_CHARS * 4, os.SEEK_END)
+            raw = fh.read(LIVE_MAX_CHARS * 4 + 8)
+    except OSError:
+        return ""
+    txt = raw.decode("utf-8", "replace")[-LIVE_MAX_CHARS:]
+    return txt.lstrip("\ufffd")
+
+
 def report_dirs(share_dir: Path) -> list[Path]:
     """产物可能落在这两个目录里（进行中那份 / 正式数据集那份）。
 
@@ -1424,6 +1466,7 @@ def report_status(data_dir: Path, share_dir: Path | None, since: int = 0) -> dic
     st["stage"] = stage
     st["lines"] = lines
     st["n"] = int(since) + len(lines)
+    st["live"] = live_text(share_dir)
     # ★ 只有 done（真跑完、rc=0）才算"有报告"。原来是 done **或 failed** —— failed 时那次
     #   根本没产出（或产出是半成品），却会让前端亮出"打开报告"，点开是**上一轮**那份同名旧报告
     #   （演示时会被当成刚生成的）。

@@ -82,6 +82,11 @@ MODULE_BY_MARK = {
     "── ③ 验收闸门": "验收 · 成品自检",
 }
 
+# 「大模型撰写分析结论」是第几个模块（1-based）—— 进度页要在那一段里放"正在写"。
+# ★ 位置与 MODULE_BY_MARK 的**顺序**绑定；有一条断言钉住"第 4 个名字里含'大模型'"，
+#   顺序或名字变了会当场红（否则那块"正在写"会挂到别的段落上，而**从页面上看不出来**）。
+AI_MODULE_NO = 4
+
 
 # ---------------------------------------------------------------------------
 # 聊天契约（★ 整套设计里最重要的"缝"）
@@ -433,6 +438,11 @@ RUN_CSS = """
    ★ 页面只转发已经写出来的图（/ai/fig），不在这儿重画。
    ★ 图区一开始是空的（:empty 直接不占位），图是一张张长出来的。 */
 .aifigs{display:flex;flex-wrap:wrap;gap:10px;margin:10px 0 2px}
+/* 「正在写」：AI 那一步的正文尾巴。 ★ 不用等宽字体 —— 它是一段文章，不是代码。 */
+.ailive{margin:10px 0 2px;background:var(--tint);border-left:3px solid var(--accent);
+        border-radius:8px;padding:10px 13px;font-size:13px;line-height:1.75;color:var(--fg);
+        white-space:pre-wrap;word-break:break-word}
+.ailive[hidden]{display:none}
 .aifigs:empty{display:none}
 .aifigs figure{margin:0;background:var(--panel);border:1px solid var(--line);
                border-radius:10px;padding:8px;width:calc(33.333% - 7px);min-width:150px}
@@ -799,6 +809,14 @@ def run_js() -> str:
 /* 分析进度页：状态一律以服务端返回为准（这里不猜、不编）。 */
 var AIRUN_SINCE = 0, AIRUN_TYPING = null, AIRUN_CUR = 0,
     AIRUN_STICK = true, AIRUN_DONE = false;
+/* 「大模型撰写分析结论」在模块表里的下标（0-based）—— 从 AIMODS **按名字**推出来，
+   免得页面与测试桩各记一个数字（服务端那份位置常量由 Python 侧的一条断言钉住）。 */
+var AIMODEL_IX = (function(){
+  for (var i = 0; i < AIMODS.length; i++){
+    if (String(AIMODS[i].name).indexOf('大模型') >= 0) return i;
+  }
+  return 3;
+})();
 /* AIRUN_Q = 待放的行缓冲；AIRUN_P = 正在逐字吐的那一行的 <p>。 */
 var AIRUN_Q = [], AIRUN_P = null, AIRUN_IT = null, AIRUN_TX = '', AIRUN_N = 0;
 /* AIRUN_AT = 我们上一次**自己**滚到的位置（用来把"自己滚的那一下"和"用户往上翻"分开）。 */
@@ -1040,8 +1058,22 @@ function aiPaint(st){
   /* ★ 先定"收尾"，再放这一批行 —— 收尾那批直接铺满，不再逐字追。 */
   if (st.state !== 'running') AIRUN_DONE = true;
   if (st.lines && st.lines.length) aiPush(st.lines);
+  aiLive(st);
   if (AIRUN_DONE && st.report) aiLinks(st);
   if (st.state !== 'running' && st.state !== 'idle') aiStick(false);
+}
+/* 「正在写」：AI 那一步的正文，边收边写进任务包里的一个小文件；这里每秒取它的尾巴。
+   ★ 整块**替换**（不是追加）—— 服务端给的就是"当前这一段正文"，追加会越长越乱。
+   ★ 没有正文可显示、但正卡在大模型那一步 ⇒ 给一句**真实状态**（不是假装有字）。*/
+function aiLive(st){
+  var box = document.getElementById('ailive');
+  if (!box) return;
+  var running = !!(st && st.state === 'running');
+  var txt = (st && st.live) || '';
+  if (running && txt){ box.hidden = false; box.textContent = '正在写：' + txt; return; }
+  var atAI = (running && st.stage === AIMODEL_IX);
+  if (atAI){ box.hidden = false; box.textContent = '大模型正在撰写…'; return; }
+  box.hidden = true; box.textContent = '';
 }
 function aiPoll(since){
   fetch('/report/status?since=' + since)
@@ -1236,13 +1268,19 @@ def render_ai_run(root: Path, share_dir, query: dict) -> bytes:
     """
     chs = [query.get(k, "") for k in ("a", "b", "c", "d")]
     shown = " vs ".join(_esc(x) for x in chs if x)
-    # 第 2 段（「数据解析 · 计算指标」）里放**四颗电芯关键指标表 + 报告图区**：
-    # 两张都跑到那一步才长出来；图区一开始是空容器（图由 JS 逐个补进来）。
-    out2 = metrics_html(root, chs) + "<div class='aifigs' id='aifigs'></div>"
+
+    def _out(i: int) -> str:
+        """第 i 个模块的**产出区**（1-based）。别的模块暂时没有静态产出。"""
+        if i == 2:      # 「读取数据 · 计算指标」：指标表 + 报告图区（跑到那步才长出来）
+            return metrics_html(root, chs) + "<div class='aifigs' id='aifigs'></div>"
+        if i == AI_MODULE_NO:   # 「大模型撰写分析结论」：一块"正在写"（由 JS 填）
+            return "<div class='ailive' id='ailive' hidden></div>"
+        return ""
+
     secs = "".join(
         f"<section class='aisec' id='sec{i}'><h4>{_esc(name)}</h4>"
         f"<div class='aitl' id='tl{i}'></div>"
-        f"<div class='aiout' id='out{i}'>{out2 if i == 2 else ''}</div>"
+        f"<div class='aiout' id='out{i}'>{_out(i)}</div>"
         f"</section>"
         for i, (_mk, name) in enumerate(modules(), 1))
     body = (
