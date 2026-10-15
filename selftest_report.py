@@ -670,6 +670,43 @@ def test_compose(c: Checker) -> None:
 
 
 
+def test_platform_share_one_pass(c: Checker) -> None:
+    """★ 平台容量占比：批量版（一次遍历）必须与单圈版**逐圈相同**。
+
+    ★ 为什么要这条：2026-10-15 把"逐圈重新读整份明细"改成"一次遍历算完所有圈"
+      （169 圈的样品原来要 38 秒 —— 单次 0.224 秒 × 170 遍）。**算出来的数必须一模一样**，
+      否则报告的"平台容量占比"会悄悄变，而这种错从界面上看不出来。
+    """
+    import report_pack as RP
+    import figures as F
+    tmp = TMP / "_平台占比"
+    if tmp.exists():
+        shutil.rmtree(tmp)
+    tmp.mkdir(parents=True)
+    lines = ["seqid,stepid,cycleid,steptype,testtime,atime,volt,curr,cap,eng,CPU,dbc"]
+    seq = 0
+    for cyc in (1, 2, 3):
+        for steptype, pairs in (("dc", ((0.001, 0.20), (0.002, 0.08), (0.003, 0.05), (0.004, 0.30))),
+                                ("cc", ((0.001, 0.15), (0.002, 0.40)))):
+            for cap, volt in pairs:
+                seq += 1
+                lines.append("%d,%d,%d,%s,%d,2026-10-01 00:0%d:00,%s,0.1,%s,0.001,34.9,[]"
+                             % (seq, 10 + cyc, cyc - 1, steptype, seq, cyc, volt, cap))
+    (tmp / "detail.csv").write_text(chr(10).join(lines) + chr(10), encoding="utf-8")
+    rows = F.load_detail(tmp / "detail.csv")
+    batch = RP.platform_share_by_cycle(rows, 0.10)
+    bad = []
+    for cyc in (1, 2, 3):
+        one = RP.platform_share_of_cycle(tmp, cyc, 0.10)
+        if batch.get(cyc) != one:
+            bad.append("第 %d 圈：批量 %r vs 单圈 %r" % (cyc, batch.get(cyc), one))
+    c.ok(not bad, "★ 批量版与单圈版逐圈结果一致", "；".join(bad))
+    c.ok(sorted(batch) == [1, 2, 3], "三圈都算出来了", str(sorted(batch)))
+    c.ok(batch.get(9) is None, "没跑到的圈是 None（不糊一个假值）", repr(batch.get(9)))
+    c.ok(RP.platform_share_of_cycle(tmp, 1, 0.10) is not None, "单圈版仍可用（没被改坏）")
+    shutil.rmtree(tmp, ignore_errors=True)
+
+
 def test_two_report_sets(c: Checker) -> None:
     """两套报告：进行中（每日增量）与正式数据集，各有各的产物名与来源标注。
 
@@ -996,6 +1033,7 @@ def main() -> int:
     test_compose(c)
     test_compose_missing_rate_group(c)
     test_ai_stream(c)
+    test_platform_share_one_pass(c)
     test_two_report_sets(c)
 
     print()

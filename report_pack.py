@@ -162,6 +162,9 @@ def load_cell(data_dir: Path, channel: str, mass_mg: float,
     ce_steady = [v for v in ces if v <= 100.5]
 
     # ---- ΔV 极化（充电平均电压 − 放电平均电压，mV）与平台容量占比 ----
+    # ★ 平台占比**先一次遍历算完所有圈**（原来是在下面这个循环里逐圈调，每圈重读整份
+    #   明细 ⇒ 169 圈要 38 秒）。口径没动，只是不再重复算。
+    plat_by_cycle = platform_share_by_cycle(detail, 0.10)
     dvs, plat, dis_v = [], [], []
     for c in cs:
         if not c.get("chg") or not c.get("dis"):
@@ -174,7 +177,7 @@ def load_cell(data_dir: Path, channel: str, mass_mg: float,
         # 平均放电电压（能量平均电压口径 = 放电比能量 ÷ 放电比容量），协会报告 3.4 节口径
         dis_v.append(c["dis_eng"] / c["dis"])
         # 平台容量占比：该圈放电容量中电压低于 0.10 V 的份额（按体系文档口径）
-        plat.append(platform_share_of_cycle(dd, c["cycle"], 0.10))
+        plat.append(plat_by_cycle.get(c["cycle"]))
     plat_vals = [v for v in plat if v is not None]
 
     # ---- 平均放电电压的衰减速率（mV/百圈，只对有效的圈拟合）----
@@ -331,6 +334,55 @@ def load_cell(data_dir: Path, channel: str, mass_mg: float,
     }
 
 
+def platform_share_by_cycle(detail: list[dict], threshold_v: float) -> dict[int, float | None]:
+    """**所有圈**的平台容量占比 {圈号: 份额(0~1)} —— 一次遍历算完。
+
+    口径与 `platform_share_of_cycle()` **逐字相同**（按逐条记录的容量增量累计、
+    按 stepid 分别累计、只有电压低于阈值的记录计入平台区），只是不再一圈一遍。
+
+    ★ 2026-10-15：原来 `load_cell` 是在**逐圈循环里**调单圈版的，而单圈版每次都要
+      把整份 detail.csv 重新读一遍 + 重新算一次圈号 —— 实测单次 0.224 秒，
+      169 圈的样品就要 38 秒（"读取数据"那一步总共才 74 秒）。同一个数字算 170 遍，
+      纯浪费。改成一次遍历后，这一段基本为零。
+    """
+    if not detail:
+        return {}
+    # ★ 圈号按工步序列重算，**不按 cycleid**（一个 cycleid 里可能塞两对充放，
+    #   按它筛会把两圈的放电行一起算进来 → 份额算到另一圈的数据上）。
+    idx = F.cycle_index_of(detail)
+    if idx is None:                     # 切不出合格块 → 退回 cycleid 口径
+        idx = []
+        for r in detail:
+            try:
+                idx.append(int(r.get("cycleid")) + 1)
+            except (TypeError, ValueError):
+                idx.append(-1)
+
+    total: dict[int, float] = {}
+    below: dict[int, float] = {}
+    # 增量要按 (圈号, stepid) 分别累计 —— 同一个 stepid 在别的圈里也出现，
+    # 混在一起就跨圈串了（原来的单圈版靠"先按圈筛掉再累计"躲开这件事）。
+    prev: dict[tuple[int, str], float] = {}
+    for r, cyc in zip(detail, idx):
+        if r.get("steptype") not in ("dc", "dv"):
+            continue
+        try:
+            cap = float(r.get("cap") or 0)
+            volt = float(r.get("volt") or 0)
+        except ValueError:
+            continue
+        key = (cyc, r.get("stepid") or "")
+        inc = cap - prev.get(key, 0.0)
+        prev[key] = cap
+        if inc <= 0:
+            continue
+        total[cyc] = total.get(cyc, 0.0) + inc
+        if volt < threshold_v:
+            below[cyc] = below.get(cyc, 0.0) + inc
+    return {c: (round(below.get(c, 0.0) / t, 4) if t > 0 else None)
+            for c, t in total.items()}
+
+
 def platform_share_of_cycle(dd: Path, cycle_no: int, threshold_v: float) -> float | None:
     """某圈放电容量中、电压低于 threshold_v 的份额（0~1）。
 
@@ -338,6 +390,9 @@ def platform_share_of_cycle(dd: Path, cycle_no: int, threshold_v: float) -> floa
     其容量才算进"平台区"。**不能用工步末值**：末值只有一行，放电一路走到
     0.01 V，那一行必然低于阈值，份额会永远算出 100%（协会报告同体系给出的是
     68% 量级，所以这个口径明显不对）。
+
+    ⚠ 它得读**整份** detail.csv 才算得出**一圈** —— 要好几圈就用
+      `platform_share_by_cycle()`（一次遍历），**别在循环里调这个**。
     """
     import csv
     detail_path = dd / "detail.csv"
@@ -345,36 +400,7 @@ def platform_share_of_cycle(dd: Path, cycle_no: int, threshold_v: float) -> floa
         return None
     with detail_path.open(encoding="utf-8-sig", newline="") as f:
         rows = list(csv.DictReader(f))
-    # ★ 圈号按工步序列重算，**不按 cycleid**（一个 cycleid 里可能塞两对充放，
-    #   按它筛会把两圈的放电行一起算进来 → 份额算到另一圈的数据上）。
-    idx = F.cycle_index_of(rows)
-    if idx is None:                     # 切不出合格块 → 退回 cycleid 口径
-        idx = []
-        for r in rows:
-            try:
-                idx.append(int(r.get("cycleid")) + 1)
-            except (TypeError, ValueError):
-                idx.append(-1)
-
-    total = below = 0.0
-    prev: dict[str, float] = {}
-    for r, cyc in zip(rows, idx):
-        if cyc != cycle_no or r.get("steptype") not in ("dc", "dv"):
-            continue
-        try:
-            cap = float(r.get("cap") or 0)
-            volt = float(r.get("volt") or 0)
-        except ValueError:
-            continue
-        sid = r.get("stepid") or ""
-        inc = cap - prev.get(sid, 0.0)
-        prev[sid] = cap
-        if inc <= 0:
-            continue
-        total += inc
-        if volt < threshold_v:
-            below += inc
-    return round(below / total, 4) if total > 0 else None
+    return platform_share_by_cycle(rows, threshold_v).get(cycle_no)
 
 
 def _ee_vs_ce(ee_vals: list, ce_eff: list) -> str | None:
