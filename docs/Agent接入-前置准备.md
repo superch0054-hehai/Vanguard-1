@@ -259,3 +259,64 @@ bind   /home/admin/jerry   -> /home/admin/jerry   (rw)   ← ★ 整个 jerry �
    同时我们的 MCP 服务器侧再做一次白名单校验 + 审计。
 4. **把"工具调用过程"显示到对话框**（帧词汇表已有：`plugin_call` / `plugin_call_output`）。
 5. "控制部分"另开一轮：`execution_level` 定档 + 审批 UI（`/api/approval`）。
+
+
+---
+
+# 十四、已落地：只读工具接通 + 验收（2026-10-16）
+
+**用户 2026-10-16 批准**（"做"）后执行。这一步**改的是 agent 的配置**，但全部**可逆**。
+
+## 14.1 我们这边（代码，已提交已部署）
+
+| 文件 | 做了什么 |
+|---|---|
+| `mcp_actions.py` | MCP 服务本体（`initialize` / `tools/list` / `tools/call`；两个**只读**工具；白名单外一律 -32602 拒绝；每次调用写审计 `logs/mcp_actions.log`） |
+| `console.py` | `POST /mcp` 路由（只做收发，判断都在上面那层）；`/ai/ask` 多一种帧 `event: status` |
+| `agent_client.py` | 开场白改成"有只读工具，**先查再答**、查不到直说、绝不编"；`tool` 事件（一句人话，不带参数/返回值） |
+
+## 14.2 它的配置（**可逆**，三条命令）
+
+```bash
+# ① 注册（tools = 白名单，没列的它根本不加载）
+curl -X POST http://127.0.0.1:8088/api/mcp -H 'Content-Type: application/json' -d '{
+  "client_key":"lab-actions",
+  "client":{"name":"电池平台动作","transport":"streamable_http",
+            "url":"http://10.201.9.180:8090/mcp",
+            "tools":["lab_list_datasets","lab_cell_summary"],"http_timeout":20}}'
+# ② 策略：默认 deny，只 allow 这两个只读工具
+curl -X PUT http://127.0.0.1:8088/api/mcp/policy/lab-actions -H 'Content-Type: application/json' \
+  -d '{"default_effect":"deny","tool_defaults":[{"tool_name":"lab_list_datasets","effect":"allow"},
+                                               {"tool_name":"lab_cell_summary","effect":"allow"}]}'
+# ③ 要临时关掉（恢复现状）：PATCH /api/mcp/toggle/lab-actions（再打一次就开回来）
+```
+⚠ 路由前缀是 `/api/mcp`（**不是** `/api/mcp/clients`：`GET/POST` 的空路径在 router 前缀上；
+`{client_key}` 在**路径尾部**，如 `/api/mcp/policy/lab-actions`）。动手前先备份 `config.json`：
+`docker exec qwenpaw cat /app/working/config.json > ~/batterylab/_backup_qwenpaw_<ts>/config.json`。
+
+## 14.3 四条验收（真机，2026-10-16 全部通过）
+
+| # | 验什么 | 结果 |
+|---|---|---|
+| ① | agent 能列出我们的工具 | `GET /api/mcp/tools/lab-actions` → 两个都在、`enabled=true` |
+| ② | **能用真数据回答** | 问"10-2 这颗电芯的容量保持率是多少？"→ 它先调 `lab_list_datasets`、再调 `lab_cell_summary(10-2)`，答 **83.32%**（与工具返回**逐字一致**） |
+| ③ | 白名单外一个都调不到 | 把白名单收紧到只剩 `lab_cell_summary` → 另一个 `enabled=false`；此时问"实验室有哪些数据集"→ 它**调不到、也没瞎编**（把"让我调用这个工具"的内心话当正文吐了出来 —— 模型自己的毛病，不是我们的） |
+| ④ | 关掉能恢复原样 | `PATCH …/toggle` → 工具列表变 `[]`；再 toggle → 两个都在、`enabled=true`（**结束态=开着**） |
+
+★ 前端一路也验了：`/ai/ask` 先给 `event: status`（"正在查这颗电芯的数据…"），随后 `delta` 逐字吐正文、`done` 带**我们自己的**指路动作。
+
+## 14.4 两个"想当然"的坑（改解析前必看）
+
+1. **工具名带客户端前缀**：真机给的是 `lab-actions__lab_cell_summary`（`client_key + "__" + 工具名`）。
+   按裸名匹配 ⇒ 永远匹配不上、界面只会说通用那句（真机上一路"正在查平台上的数据…"）。
+   `agent_client._tool_name()` 现在两种形状都认、并按 `__` 剥前缀。
+2. **工具调用帧的真实形状**：名字在 `content[0].data.name`（**不是**顶层 `data.name`），
+   而且**先来一帧没有 data** 的 `{"type":"plugin_call","status":"in_progress","content":[]}`。
+   所以一次调用常看到两句状态：先通用、后具体。原文形状抄在 `agent_client.py` 模块头。
+   ★ 教训：**桩里的假帧要照抄真机** —— 我第一版按"直觉形状"写的用例全绿，而真机上没匹配上。
+
+## 14.5 下一步（还没做）
+
+1. **"真动作"工具**（生成报告）：做成第三个工具、策略设 `ASK`（要人确认），我们的 MCP 层再做一次白名单 + 审计。
+2. **审批 UI**：`/api/approval` + 控制台里的确认框（做"控制部分"时一起）。
+3. `execution_level` 定档（它内置 shell/文件工具的闸，与 MCP 策略**正交**）—— 见 §13.2 末。
