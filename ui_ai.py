@@ -354,8 +354,13 @@ a.aicard:hover{background:#e2f0fa}
        padding:8px;font:inherit;font-size:13px;font-weight:600;cursor:pointer}
 .aimsg{text-align:center;color:var(--mut);font-size:13px;margin-top:10px;min-height:1.2em}
 /* ---- 输入框聊天的回话（.aido 动作按钮 / .aians 回话文字）---- */
-.aians{font-size:14px;color:var(--fg);min-height:1.4em;margin-top:8px}
+.aians{font-size:14px;color:var(--fg);min-height:1.4em;margin-top:8px;
+        text-align:left;max-width:44em;margin-left:auto;margin-right:auto;line-height:1.75;
+        white-space:pre-wrap}
 .aido{display:flex;gap:8px;flex-wrap:wrap;justify-content:center;margin-top:10px}
+/* agent 不可用时那句如实说明（降级原因）—— 小字、居中，别抢正文的注意力 */
+.aiwhy{font-size:12px;color:var(--warn);margin-top:6px;text-align:center;min-height:0}
+.aiwhy:empty{display:none}
 .aibtn2{border:1px solid var(--accent);border-radius:8px;padding:6px 12px;
         font-size:13px;text-decoration:none}
 .aibtn2:hover{background:var(--tint)}
@@ -810,7 +815,9 @@ function aiAsk(){
   var q = (el.value || '').trim();
   if (!q) return;
   aiStopTyping();
-  m.innerHTML = "<div class='aido' id='aido'></div><div class='aians' id='aians'>…</div>"
+  /* ★ 顺序：**回答在前、动作按钮在后** —— 反过来读起来像"先让你点、才回答" */
+  m.innerHTML = "<div class='aians' id='aians'>…</div>"
+              + "<div class='aido' id='aido'></div>"
               + "<div class='aiwhy' id='aiwhy'></div>";
   var box = document.getElementById('aians');
   var got = "", fin = false;
