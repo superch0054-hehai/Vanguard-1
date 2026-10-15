@@ -43,6 +43,7 @@ from figures import (MASS_G, CycleChart, ce_never_healthy, cycles_of, load_steps
 from make_share import first_cycle_outlier_ratio
 from neware_client import STEPTYPE_NAMES
 from probe import soh_preview
+import agent_client
 import ui_ai
 
 VERSION = "1.0"
@@ -981,6 +982,32 @@ class Handler(BaseHTTPRequestHandler):
         self._download(fig.svg().encode("utf-8"), f"{base}_容量与效率.svg",
                        "image/svg+xml; charset=utf-8")
 
+    def _sse(self, events):
+        """**真流式**：边收边发（SSE = text/event-stream）。
+
+        ★ 必须 HTTP/1.1 + chunked：HTTP/1.0 那种"读到连接关闭为止"会被浏览器/中间层
+          整段缓存住 —— 那就又变回"等整段回来才显示"了。
+        ★ 客户端断开（BrokenPipe/Reset）**不算错误**：agent 那一轮会在盒子上继续跑，
+          用户再问一次就好（QwenPaw 自己也有 reconnect，将来可以接）。
+        """
+        self.protocol_version = "HTTP/1.1"
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Accel-Buffering", "no")
+        self.send_header("Transfer-Encoding", "chunked")
+        self.end_headers()
+        try:
+            for name, payload in events:
+                body = "event: " + name + "\ndata: " + json.dumps(payload, ensure_ascii=False) + "\n\n"
+                chunk = body.encode("utf-8")
+                self.wfile.write(f"{len(chunk):X}\r\n".encode() + chunk + b"\r\n")
+                self.wfile.flush()
+            self.wfile.write(b"0\r\n\r\n")
+            self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            pass
+
     def _json(self, obj, code: int = 200):
         self._send(json.dumps(obj, ensure_ascii=False, indent=2).encode("utf-8"),
                    code, "application/json; charset=utf-8")
@@ -1034,9 +1061,12 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/ai":
             self._send(ui_ai.render_ai_home(self.data_dir, self.share_dir))
         elif path == "/ai/chat":
-            # ★ 聊天的唯一出口：契约与话术都在 ui_ai.chat_reply()，这里只转发。
-            #   将来把它换成 agent 调用时，本路由与前端都不用动。
+            # ★ 规则版后端（关键词指路）—— 现在的定位是**降级路径**：
+            #   agent 不可用（连不上/它自己失败）时，前端退回到这里，行为一字未改。
             self._json(ui_ai.chat_reply(q.get("q", "")))
+        elif path == "/ai/ask":
+            # ★ 真问答：转给盒子上的 agent，把它的回答**逐字**流回来（只读问答，不触发动作）。
+            self._sse(ai_ask_events(q.get("q", ""), q.get("sid", "")))
         elif path == "/ai/run":
             # ★ 只读页面：进度页骨架（Task 6 填内容）。**起任务**是 POST 那条。
             self._send(ui_ai.render_ai_run(self.data_dir, self.share_dir, q))
@@ -1469,6 +1499,25 @@ def report_start(data_dir: Path, share_dir: Path | None, ch_a: str, ch_b: str,
         "source": source, "started_at": datetime.now().isoformat(timespec="seconds"),
     }, ensure_ascii=False, indent=1), encoding="utf-8")
     return True, f"已开始：{ch_a} vs {ch_b}"
+
+
+# ---------------------------------------------------------------------------
+# /ai/ask：把 agent 的事件转成给浏览器的 SSE
+#
+#   ★ 契约（前端只认这三种）：
+#       event: delta  data: {"text": "片段"}                    ← 逐字
+#       event: done   data: {"text": "整段", "actions": [ … ]}   ← 动作永远是**我们的**指路动作
+#       event: error  data: {"code": "…", "message": "给人看的原因"}
+#   ★ agent 的工具调用等中间帧**不外发**（这一版不看）—— 见 agent_client 的说明。
+# ---------------------------------------------------------------------------
+def ai_ask_events(text: str, session_id: str = ""):
+    for ev in agent_client.frames(text, session_id):
+        if ev[0] == "delta":
+            yield ("delta", {"text": ev[1]})
+        elif ev[0] == "done":
+            yield ("done", {"text": ev[1], "actions": ui_ai.chat_actions()})
+        else:
+            yield ("error", {"code": ev[1], "message": ev[2]})
 
 
 def report_status(data_dir: Path, share_dir: Path | None, since: int = 0) -> dict:

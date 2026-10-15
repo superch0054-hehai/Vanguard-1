@@ -50,13 +50,14 @@ def _dark_blocks(css: str) -> str:
         i = j + 1
 
 
-def start_server(port: int):
+def start_server(port: int, env: dict | None = None):
     # ★ 传**绝对路径**：真机上 --share-dir 就是绝对路径，而假入口脚本是被 bash 直接执行的，
     #   相对路径（且带反斜杠）在 Git-Bash 下找不到文件 —— 用绝对路径才与真机同形。
     return subprocess.Popen(
         [sys.executable, "console.py", "--data-dir", str(DATA.resolve()),
          "--share-dir", str(SHARE.resolve()), "--port", str(port)],
-        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        env=dict(os.environ, **(env or {})))
 
 
 def wait_up(base: str) -> bool:
@@ -824,6 +825,152 @@ def test_entries_and_links() -> int:
                  f"页头（{hours} 小时没更新）说的是「{want}」", hint[:70])
     finally:
         (DATA / "status.json").write_text(bak, encoding="utf-8")
+    return c.report()
+
+
+def test_agent_client() -> int:
+    """与 Agent 的连接层（agent_client）：正常 / agent 报错 / 连不上 / 断在半路。
+
+    ★ 这一层是"会不会静默坏"的重灾区：连不上时要能**降级**、agent 报错时要把原因
+      原样带出来、流断在半路时别把已经拿到的正文丢掉。四条都钉住。
+    """
+    c = Checker()
+    print(BAR); print("㉜ 与 Agent 的连接层（agent_client）"); print(BAR)
+    import agent_client as A
+    real = urllib.request.urlopen
+
+    def fake(lines):
+        class R:
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+            def __iter__(self): return iter([(x + chr(10)).encode() for x in lines])
+        return lambda *a, **k: R()
+
+    def d(o): return "data: " + json.dumps(o, ensure_ascii=False)
+
+    try:
+        urllib.request.urlopen = fake([
+            d({"object": "response", "status": "created"}),
+            d({"object": "content", "type": "text", "delta": True, "text": "你好"}),
+            d({"object": "content", "type": "text", "delta": True, "text": "，我是助手"}),
+            d({"object": "message", "type": "plugin_call",
+               "data": {"name": "execute_shell_command"}}),
+            d({"object": "response", "status": "completed"})])
+        ev = list(A.frames("问题"))
+        c.ok(ev == [("delta", "你好"), ("delta", "，我是助手"), ("done", "你好，我是助手")],
+             "★ 正常流：逐字片段 + 整段；工具帧不外发", str(ev))
+
+        urllib.request.urlopen = fake([d({"object": "response", "status": "failed",
+                                          "error": {"code": "MODEL_EXECUTION_ERROR", "message": "x"}})])
+        ev2 = list(A.frames("问题"))
+        c.ok(ev2 and ev2[0][0] == "error" and ev2[0][1] == "MODEL_EXECUTION_ERROR",
+             "★ agent 自己失败 → error 事件（原因原样带出来）", str(ev2))
+
+        def boom(*a, **k): raise OSError("refused")
+        urllib.request.urlopen = boom
+        ev3 = list(A.frames("问题"))
+        c.ok(ev3 and ev3[0][0] == "error" and ev3[0][1] == "AGENT_UNREACHABLE",
+             "★ 连不上 → AGENT_UNREACHABLE（上层据此降级）", str(ev3))
+
+        urllib.request.urlopen = fake([
+            d({"object": "content", "type": "text", "delta": True, "text": "半句话"})])
+        ev4 = list(A.frames("问题"))
+        c.ok(ev4 == [("delta", "半句话"), ("done", "半句话")],
+             "★ 流断在半路 → 已拿到的正文照常给出（不丢）", str(ev4))
+
+        urllib.request.urlopen = fake([d({"object": "response", "status": "completed"})])
+        ev5 = list(A.frames("问题"))
+        c.ok(ev5 and ev5[0][0] == "error" and ev5[0][1] == "AGENT_EMPTY",
+             "一个字都没有 → AGENT_EMPTY（不假装有回答）", str(ev5))
+    finally:
+        urllib.request.urlopen = real
+    return c.report()
+
+
+def test_ai_ask_route() -> int:
+    """`/ai/ask` 端到端：真 SSE（chunked）+ 三种事件；假 agent 摆在另一个端口上。
+
+    ★ 用**真的 HTTP**（chunked 编码、逐帧写出）而不是直接调生成器 ——
+      "能不能真流式"取决于传输层，这一层出错是看不出来的。
+    """
+    c = Checker()
+    print(BAR); print("㉝ /ai/ask：真流式问答（假 agent 端到端）"); print(BAR)
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    import agent_client as A
+
+    frames = [
+        {"object": "content", "type": "text", "delta": True, "text": "我是"},
+        {"object": "content", "type": "text", "delta": True, "text": "电池平台的助手"},
+        {"object": "response", "status": "completed"},
+    ]
+
+    class FakeAgent(BaseHTTPRequestHandler):
+        def log_message(self, *a): pass
+
+        def do_POST(self):
+            n = int(self.headers.get("Content-Length") or 0)
+            self.rfile.read(n)
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            for f in frames:
+                self.wfile.write(("data: " + json.dumps(f, ensure_ascii=False) + chr(10) + chr(10)).encode())
+                self.wfile.flush()
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), FakeAgent)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    port = srv.server_address[1]
+    old_base = A.AGENT_BASE
+    A.AGENT_BASE = f"http://127.0.0.1:{port}"
+    cport = free_port()
+    proc = start_server(cport, env={"AGENT_BASE": A.AGENT_BASE})   # 控制台是子进程，env 传进去
+    base = f"http://127.0.0.1:{cport}"
+    try:
+        if not wait_up(base):
+            c.ok(False, "控制台起不来"); return c.report()
+        with urllib.request.urlopen(base + "/ai/ask?q=" + urllib.parse.quote("你是谁") + "&sid=t1",
+                                    timeout=30) as r:
+            raw = r.read().decode("utf-8", "replace")
+            c.ok(r.headers.get("Content-Type", "").startswith("text/event-stream"),
+                 "★ /ai/ask 是 text/event-stream", r.headers.get("Content-Type"))
+        c.ok((r.headers.get("Transfer-Encoding") or "").lower() == "chunked",
+             "★ 走 chunked（HTTP/1.0 那种「读到连接关闭为止」会被缓存住、就不流式了）",
+             r.headers.get("Transfer-Encoding"))
+        c.ok("event: delta" in raw and '"text": "我是"' in raw, "★ 逐字片段原样转出来", raw[:120])
+        c.ok("event: done" in raw, "★ 有 done 事件")
+        _done = json.loads(raw.split("event: done")[1].split("data: ", 1)[1].split(chr(10))[0])
+        c.ok(_done["text"] == "我是电池平台的助手", "★ done 里是整段回答", str(_done)[:80])
+        c.ok([a["id"] for a in _done["actions"]] == [a["id"] for a in ui_ai.ACTIONS],
+             "★ 动作永远是**我们自己的**指路动作（agent 决定不了）",
+             str([a["id"] for a in _done["actions"]]))
+        # agent 挂了 → 前端能据此降级。
+        # ★ 得**另起一个控制台**（AGENT_BASE 是它启动时从环境变量读的，本进程改没用）。
+        A.AGENT_BASE = "http://127.0.0.1:9"          # 打不通
+        cport2 = free_port()
+        proc2 = start_server(cport2, env={"AGENT_BASE": "http://127.0.0.1:9"})
+        try:
+            if not wait_up("http://127.0.0.1:%d" % cport2):
+                c.ok(False, "第二个控制台起不来")
+            with urllib.request.urlopen("http://127.0.0.1:%d/ai/ask?q=x&sid=t2" % cport2,
+                                        timeout=30) as r2:
+                raw2 = r2.read().decode("utf-8", "replace")
+        finally:
+            proc2.terminate()
+            try:
+                proc2.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc2.kill()
+        c.ok("event: error" in raw2 and "AGENT_UNREACHABLE" in raw2,
+             "★ agent 连不上 → error 事件（前端据此退回规则后端）", raw2[:140])
+    finally:
+        A.AGENT_BASE = old_base
+        srv.shutdown()
+        proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
     return c.report()
 
 
@@ -2039,7 +2186,7 @@ if __name__ == "__main__":
     rc = (test_shell() | test_modules() | test_routes() | test_home()
           | test_chat_contract() | test_chat_routing() | test_chat_wired()
           | test_pick_panel() | test_pick_panel_empty() | test_run_start()
-          | test_run_page() | test_live_text() | test_no_jargon() | test_entries_and_links() | test_fig_titles_match_report() | test_dataset_page()
+          | test_run_page() | test_live_text() | test_no_jargon() | test_entries_and_links() | test_fig_titles_match_report() | test_agent_client() | test_ai_ask_route() | test_dataset_page()
           | test_run_page_aimods()
           | test_run_js_behaviour() | test_aimods_escaping()
           | test_metrics() | test_metrics_newest_dataset() | test_metrics_in_page()

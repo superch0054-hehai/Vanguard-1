@@ -129,6 +129,15 @@ def _action_of(aid: str) -> dict:
     return {"id": a["id"], "title": a["title"], "desc": a["desc"], "href": a["href"]}
 
 
+def chat_actions() -> list[dict]:
+    """聊天回话里能带的动作（契约形状）—— **只给"指路"用**。
+
+    ★ 关键边界：接上 agent 之后，这些动作**仍然由我们自己给、前端当普通链接走**，
+      agent 一个字都决定不了（更不能让它去执行任何事）。见 agent_client.py 的说明。
+    """
+    return [_action_of(a["id"]) for a in ACTIONS]
+
+
 def chat_reply(text: str) -> dict:
     """★ 契约：{"text": str, "actions": [{id,title,desc,href} …]}（见上面那块注释）。
 
@@ -770,44 +779,109 @@ var AIA_T = null, AIA_PEND = '';
 var AIA_REDUCED = !!(window.matchMedia
       && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
 function aiStopTyping(){ if (AIA_T){ clearInterval(AIA_T); AIA_T = null; } AIA_PEND = ''; }
+/* ── 首页对话框：**真流式**问答 ─────────────────────────────────────────────
+   后端 /ai/ask 把 agent 的回答逐字转回来，这里只认三种事件：
+     event: delta  data: {"text":"片段"}                ← 逐字
+     event: done   data: {"text":"整段","actions":[…]}   ← 动作永远是我们自己的指路动作
+     event: error  data: {"code":"…","message":"原因"}   ← 连不上 / agent 自己失败
+   ★ agent 不可用 → **退回规则后端** /ai/chat（关键词指路），并把原因**如实写出来**，
+     不假装"它答了"。
+   ★ 会话：session_id 存在浏览器里，多轮上下文由 agent 侧按它维护（我们不用回传历史）；
+     「开始新对话」= 丢掉这个 id。
+   ───────────────────────────────────────────────────────────────────────── */
+function aiSid(){
+  try {
+    var k = 'ailab_sid', v = window.localStorage.getItem(k);
+    if (!v){
+      v = 'web-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+      window.localStorage.setItem(k, v);
+    }
+    return v;
+  } catch (e) { return 'web-anon'; }
+}
+function aiNewChat(){
+  try { window.localStorage.removeItem('ailab_sid'); } catch (e) {}
+  aiStopTyping();
+  var m = document.getElementById('aimsg');
+  if (m) m.innerHTML = "<div class='aians muted'>已经开了一段新对话。</div>";
+}
 function aiAsk(){
   var el = document.getElementById('aigq'), m = document.getElementById('aimsg');
   var q = (el.value || '').trim();
   if (!q) return;
   aiStopTyping();
-  m.innerHTML = "<div class='aido' id='aido'></div><div class='aians' id='aians'>…</div>";
-  fetch('/ai/chat?q=' + encodeURIComponent(q))
-    .then(function(r){ if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
-    .then(function(d){ aiSay(d); })
-    .catch(function(e){ document.getElementById('aians').textContent = '问不了，稍后再试'; });
-}
-function aiSay(d){
-  aiStopTyping();
+  m.innerHTML = "<div class='aido' id='aido'></div><div class='aians' id='aians'>…</div>"
+              + "<div class='aiwhy' id='aiwhy'></div>";
   var box = document.getElementById('aians');
-  var acts = (d.actions || []).map(function(a){
+  var got = "", fin = false;
+  fetch('/ai/ask?q=' + encodeURIComponent(q) + '&sid=' + encodeURIComponent(aiSid()))
+    .then(function(r){
+      if (!r.ok || !r.body) throw new Error('HTTP ' + r.status);
+      var rd = r.body.getReader(), dec = new TextDecoder(), buf = "";
+      function pump(){
+        return rd.read().then(function(res){
+          if (res.done){ if (!fin) aiFallback(q, got); return; }
+          buf += dec.decode(res.value, {stream: true});
+          var parts = buf.split(String.fromCharCode(10, 10));   /* SSE：一帧以空行结束 */
+          buf = parts.pop();
+          for (var i = 0; i < parts.length; i++){
+            var ev = "delta", data = "";
+            parts[i].split(String.fromCharCode(10)).forEach(function(ln){
+              if (ln.indexOf('event: ') === 0) ev = ln.slice(7).trim();
+              else if (ln.indexOf('data: ') === 0) data += ln.slice(6);
+            });
+            if (!data) continue;
+            var d = null;
+            try { d = JSON.parse(data); } catch (e) { continue; }
+            if (ev === 'delta'){ got += (d.text || ""); box.textContent = got; }
+            else if (ev === 'done'){
+              fin = true;
+              if (!got && d.text){ got = d.text; box.textContent = got; }
+              aiActions(d.actions);
+            } else if (ev === 'error'){
+              fin = true;
+              aiFallback(q, got, d.message || d.code || "分析助手这一轮没成功");
+            }
+          }
+          return pump();
+        });
+      }
+      return pump();
+    })
+    .catch(function(e){ aiFallback(q, got, "连不上分析助手（" + e + "）"); });
+}
+function aiActions(list){
+  var abox = document.getElementById('aido');
+  if (!abox) return;
+  abox.innerHTML = (list || []).map(function(a){
     return "<a class='aibtn2' href='" + aiEsc(a.href) + "'>" + aiEsc(a.title) + "</a>";
   }).join('');
-  var abox = document.getElementById('aido');
-  abox.innerHTML = acts;
-  /* ★ 锚点动作（href 以 # 开头，如「生成 SOH 分析报告」的 '#pick'）拦掉默认跳转、
-     改调 aiOpen() 打开选通道浮层 —— 否则点进去是空参页、永远"准备中"。 */
+  /* ★ 锚点动作（'#pick' 这种）拦掉默认跳转、改打开选通道浮层 —— 否则点进去是空参页 */
   abox.querySelectorAll('a.aibtn2').forEach(function(a){
     a.addEventListener('click', function(e){
-      var h = a.getAttribute('href') || '';
+      var h = a.getAttribute('href') || "";
       if (h.charAt(0) === '#'){ e.preventDefault(); aiOpen(); }
     });
   });
-  var txt = d.text || '';
-  if (AIA_REDUCED){ box.textContent = txt; return; }
-  AIA_PEND = txt; box.textContent = '';
-  AIA_T = setInterval(aiType, 24);
 }
-function aiType(){
-  var box = document.getElementById('aians');
-  var n = Math.max(1, Math.ceil(AIA_PEND.length / 24));
-  box.textContent += AIA_PEND.slice(0, n);
-  AIA_PEND = AIA_PEND.slice(n);
-  if (!AIA_PEND){ clearInterval(AIA_T); AIA_T = null; }
+/* agent 不可用（连不上 / 它自己失败 / 流断在半路）：拿到半段就先留住半段，
+   然后**退回规则后端**并如实说明；一个字都没拿到才整段退回。 */
+function aiFallback(q, got, why){
+  var box = document.getElementById('aians'), note = document.getElementById('aiwhy');
+  function say(t){ if (note) note.textContent = t || ""; }
+  if (got){
+    if (box) box.textContent = got;
+    say(why ? (why + "（上面这段是已经拿到的部分）") : "回答可能不完整。");
+    return;
+  }
+  fetch('/ai/chat?q=' + encodeURIComponent(q))
+    .then(function(r){ return r.json(); })
+    .then(function(d){
+      if (box) box.textContent = d.text || "";
+      aiActions(d.actions);
+      say(why ? (why + " —— 这条是平台的简版回答") : "这条是平台的简版回答");
+    })
+    .catch(function(){ if (box) box.textContent = "问不了，稍后再试"; say(why || ""); });
 }
 """
 
