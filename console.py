@@ -1401,13 +1401,57 @@ def report_cancel(data_dir: Path, share_dir: Path | None, _pid=None,
 
 
 def _pid_alive(pid: int) -> bool:
+    """某个 pid 现在还活着吗？（只做探测，**不许有副作用**）
+
+    ★★ 为什么 Windows 要单独一条路：`os.kill(pid, 0)` 在那边**不是**"问内核它还活着吗"，
+      它问的是"这个 pid 我还能不能开一个句柄"。父进程没回收的**已结束**进程，句柄照样能开 ——
+      于是"已经死了的任务"被报成**活着**，`report_state` 就永远卡在 running
+      （界面显示"进行中"、也不让再点第二次）。
+      实测（2026-10-16，本地自检）：用旧写法对**已退出**的进程探测，返回 True（用例见
+      `selftest_console.py ⑨`）。换成 GetExitCodeProcess 真问内核之后，同一条用例才绿。
+      ⚠ 顺带纠正一个**我一开始猜错的机制**：`os.kill(pid, 0)` **并不会**把进程杀掉
+        （拿 bash 子进程做心跳实测，kill 之后心跳照跳）—— 问题只在"死没死"报错，
+        不在"会不会误杀"。所以别照着"它会误杀"去改别处。
+      ⚠ 盒子是 Debian，`os.kill(pid, 0)` 在那边是纯探测、语义正确 —— **不动 Linux 分支**。
+    """
+    try:
+        pid = int(pid)
+    except (TypeError, ValueError, OverflowError):
+        return False                  # 脏 pid：不是"服务出错"，是"不是活着的任务进程"
+    if os.name == "nt":
+        return _pid_alive_win(pid)
     try:
         os.kill(pid, 0)
         return True
     except (OSError, ProcessLookupError, OverflowError, TypeError, ValueError):
-        # ★ 脏 pid（超大整数/非整数）会让 os.kill 抛 OverflowError/TypeError —— 那是
-        #   "这个 pid 不是活着的任务进程"，不是"服务出错"，所以并入 False（否则 HTTP 500）。
         return False
+
+
+def _pid_alive_win(pid: int) -> bool:
+    """Windows 版探活：OpenProcess + GetExitCodeProcess（**只读，不动那个进程**）。
+
+    STILL_ACTIVE(259) = 还在跑；打不开句柄（进程没了 / 没权限）= 不在了。
+    """
+    import ctypes
+    from ctypes import wintypes
+    _PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+    _STILL_ACTIVE = 259
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    k32.OpenProcess.restype = wintypes.HANDLE
+    k32.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+    k32.GetExitCodeProcess.restype = wintypes.BOOL
+    k32.CloseHandle.argtypes = [wintypes.HANDLE]
+    h = k32.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+    if not h:
+        return False
+    try:
+        code = wintypes.DWORD()
+        if not k32.GetExitCodeProcess(h, ctypes.byref(code)):
+            return False
+        return code.value == _STILL_ACTIVE
+    finally:
+        k32.CloseHandle(h)
 
 
 def report_state(data_dir: Path) -> dict:
@@ -1529,16 +1573,19 @@ def report_start(data_dir: Path, share_dir: Path | None, ch_a: str, ch_b: str,
 # ---------------------------------------------------------------------------
 # /ai/ask：把 agent 的事件转成给浏览器的 SSE
 #
-#   ★ 契约（前端只认这三种）：
+#   ★ 契约（前端只认这四种）：
+#       event: status data: {"text": "正在查这颗电芯的数据…"}      ← 它去查数据了（正文还没开始）
 #       event: delta  data: {"text": "片段"}                    ← 逐字
 #       event: done   data: {"text": "整段", "actions": [ … ]}   ← 动作永远是**我们的**指路动作
 #       event: error  data: {"code": "…", "message": "给人看的原因"}
-#   ★ agent 的工具调用等中间帧**不外发**（这一版不看）—— 见 agent_client 的说明。
+#   ★ status 只有一句话、**不带参数与查询结果**；正文一到它就被覆盖（界面不必自己清理）。
 # ---------------------------------------------------------------------------
 def ai_ask_events(text: str, session_id: str = ""):
     for ev in agent_client.frames(text, session_id):
         if ev[0] == "delta":
             yield ("delta", {"text": ev[1]})
+        elif ev[0] == "tool":
+            yield ("status", {"text": ev[1]})
         elif ev[0] == "done":
             yield ("done", {"text": ev[1], "actions": ui_ai.chat_actions()})
         else:

@@ -785,7 +785,8 @@ var AIA_REDUCED = !!(window.matchMedia
       && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
 function aiStopTyping(){ if (AIA_T){ clearInterval(AIA_T); AIA_T = null; } AIA_PEND = ''; }
 /* ── 首页对话框：**真流式**问答 ─────────────────────────────────────────────
-   后端 /ai/ask 把 agent 的回答逐字转回来，这里只认三种事件：
+   后端 /ai/ask 把 agent 的回答逐字转回来，这里只认四种事件：
+     event: status data: {"text":"正在查这颗电芯的数据…"}  ← 它去查数据了（正文还没开始）
      event: delta  data: {"text":"片段"}                ← 逐字
      event: done   data: {"text":"整段","actions":[…]}   ← 动作永远是我们自己的指路动作
      event: error  data: {"code":"…","message":"原因"}   ← 连不上 / agent 自己失败
@@ -841,6 +842,12 @@ function aiAsk(){
             var d = null;
             try { d = JSON.parse(data); } catch (e) { continue; }
             if (ev === 'delta'){ got += (d.text || ""); box.textContent = got; }
+            else if (ev === 'status'){
+              /* 它去查数据了：正文一个字还没到，先在同一个框里说一句"正在查…"。
+                 ★ 不另开元素、也不用手动清理 —— 正文一到 box 就被整段覆盖，
+                   所以这里只在"还没吐字"时才写（否则会把已经吐出的半句盖掉）。 */
+              if (!got) box.textContent = d.text || "";
+            }
             else if (ev === 'done'){
               fin = true;
               if (!got && d.text){ got = d.text; box.textContent = got; }

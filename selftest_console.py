@@ -22,6 +22,9 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
+import os                # ⑨ 段要拿本进程的 pid 当"活着的进程"用
+
+import console
 import ui_ai      # 只为拿 BRAND：数据页已套新外壳，标题/页头用的是新品牌名
 
 DATA = Path("_console_test_data")
@@ -372,6 +375,38 @@ def main() -> int:
         c.ok("class='seal'" in home2 and 'class="wm"' in home2,
              "页头一枚校徽 + 背景一枚水印（同一张图）")
         c.ok("河海大学" in home2, "页头/页脚署了学校名")
+
+        print()
+        print(BAR)
+        print("⑨ _pid_alive：只探测，绝不改那个进程的状态")
+        print(BAR)
+        # ★★ 这一组是给一个**真事故**立的：旧实现是 `os.kill(pid, 0)` —— 在 Windows 上那不是
+        #   "它还活着吗"，而是"这个 pid 还能不能开句柄"：父进程没回收的**已结束**进程照样报"活着"
+        #   → `report_state` 永远卡在 running（界面"进行中"、还不让再点第二次）。
+        #   （2026-10-16 定位；就是那条查了两次没找到根因的"⑨ 起任务偶发"。）
+        # ⚠ 别照抄"它会误杀进程"那个说法 —— 实测**不会**（见下面第三条）。问题只在"死没死"报错。
+        c.ok(console._pid_alive(os.getpid()) is True, "自己这个进程 → 活着")
+        _dead = subprocess.Popen([sys.executable, "-c", "pass"])
+        _dead.wait(timeout=30)
+        c.ok(console._pid_alive(_dead.pid) is False,
+             "★ 已经退出的进程 → 不在了（否则状态永远卡在「进行中」）", str(_dead.pid))
+        _live = subprocess.Popen([sys.executable, "-c",
+                                  "import time; time.sleep(30)"])
+        try:
+            for _ in range(100):                      # 等它真跑起来再探
+                if _live.poll() is None:
+                    break
+                time.sleep(0.05)
+            c.ok(console._pid_alive(_live.pid) is True, "★ 正在跑的进程 → 活着", str(_live.pid))
+            c.ok(_live.poll() is None,
+                 "★★ 探测**不许有副作用**：探完它还在跑（留这条是为了挡住将来「顺手杀一下」式实现）",
+                 f"poll={_live.poll()}")
+        finally:
+            _live.terminate()
+            try:
+                _live.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                _live.kill()
 
         print()
         print(BAR)

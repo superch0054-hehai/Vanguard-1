@@ -450,6 +450,47 @@ def test_pick_panel_empty() -> int:
     return c.report()
 
 
+def _diag_task(st: dict) -> None:
+    """任务没在窗口内跑完时把现场打出来（这条偶发过多次，没证据就只能靠猜）。
+
+    ★ 除了状态/日志/夹具，还要看**进程是否真的起来了**：状态文件里的 pid 活不活、
+      系统里还有几个 bash —— "日志空 + 状态 running" 有两种完全不同的原因
+      （bash 根本没起来 vs 起来了但没写），这两种的下一步排查方向相反。
+    """
+    _lp, _sp = console.report_paths(DATA)
+    print("  ---- 诊断：任务没在窗口内跑完 ----")
+    print("  状态:", json.dumps(st, ensure_ascii=False)[:220])
+    for _p in (_sp, _lp):
+        try:
+            print(f"  {_p.name}: {_p.stat().st_size} 字节")
+            if _p.suffix == ".log":
+                print("    尾部:", repr(_p.read_text(encoding="utf-8", errors="replace")[-300:]))
+        except OSError as e:
+            print(f"  {_p.name}: 读不到（{e}）")
+    _pid = st.get("pid")
+    print("  pid 活着吗:", console._pid_alive(int(_pid or 0)) if _pid else "（状态里没 pid）")
+    if _pid and os.name == "nt":
+        # ★ 两种探活都打出来：`_pid_alive` 是当前生效的那条路，`_pid_alive_win` 是
+        #   "真问内核"那条 —— 两者不一致时，问题在探活而不在任务。
+        try:
+            print("  内核口径（真探活）:", console._pid_alive_win(int(_pid)))
+        except Exception as _e:                      # noqa: BLE001
+            print("  内核口径: 查不了 —", _e)
+        try:
+            _t = subprocess.run(["tasklist", "/FI", f"PID eq {int(_pid)}"],
+                                capture_output=True, text=True, timeout=20).stdout
+            print("  tasklist 里有这个 pid 吗:", str(int(_pid)) in _t)
+        except (OSError, subprocess.SubprocessError):
+            print("  tasklist: 查不到")
+    try:
+        _out = subprocess.run(["tasklist"], capture_output=True, text=True, timeout=20).stdout
+        print("  bash 进程数:", sum(1 for ln in _out.splitlines() if "bash" in ln.lower()))
+    except (OSError, subprocess.SubprocessError):
+        print("  bash 进程数: 查不到")
+    print("  夹具脚本在不在:", (SHARE / "换通道出报告.sh").exists(),
+          "｜哨兵:", SENTINEL.exists())
+
+
 def test_run_start() -> int:
     """真起一次任务 —— 跑的是**假入口脚本**，不碰真机。"""
     c = Checker()
@@ -500,19 +541,7 @@ def test_run_start() -> int:
                 break
             time.sleep(0.2)
         if st.get("state") != "done":
-            # ★ 卡住时把现场打出来 —— 这条偶发过一次（state=running 且日志空），
-            #   当时没留下证据、事后复现不出来。下次一出现就能直接看出卡在哪。
-            _lp, _sp = console.report_paths(DATA)
-            print("  ---- 诊断：任务没在 90 秒内跑完 ----")
-            print("  状态:", json.dumps(st, ensure_ascii=False)[:200])
-            for _p in (_sp, _lp):
-                try:
-                    print(f"  {_p.name}: {_p.stat().st_size} 字节")
-                    if _p.suffix == ".log":
-                        print("    尾部:", repr(_p.read_text(encoding='utf-8', errors='replace')[-300:]))
-                except OSError as e:
-                    print(f"  {_p.name}: 读不到（{e}）")
-            print("  夹具脚本在不在:", (SHARE / "换通道出报告.sh").exists())
+            _diag_task(st)
         c.ok(st.get("state") == "done", f"★ 假任务跑完（state={st.get('state')}）", str(st.get("state")))
         c.ok(st.get("stage") == len(console.REPORT_STAGES) - 1,
              f"★ 阶段推进到最后一格（stage={st.get('stage')}）", str(st.get("stage")))
@@ -530,6 +559,8 @@ def test_run_start() -> int:
             if st4.get("state") != "running":
                 break
             time.sleep(0.2)
+        if st4.get("state") != "done":
+            _diag_task(st4)
         c.ok(st4.get("state") == "done" and SENTINEL.exists(),
              f"★ 老流程真的跑起来了（state={st4.get('state')} · 哨兵在）",
              str(st4.get("state")))
@@ -931,12 +962,38 @@ def test_agent_client() -> int:
             d({"object": "response", "status": "created"}),
             d({"object": "content", "type": "text", "delta": True, "text": "你好"}),
             d({"object": "content", "type": "text", "delta": True, "text": "，我是助手"}),
-            d({"object": "message", "type": "plugin_call",
-               "data": {"name": "execute_shell_command"}}),
             d({"object": "response", "status": "completed"})])
         ev = list(A.frames("问题"))
         c.ok(ev == [("delta", "你好"), ("delta", "，我是助手"), ("done", "你好，我是助手")],
-             "★ 正常流：逐字片段 + 整段；工具帧不外发", str(ev))
+             "★ 正常流：逐字片段 + 整段", str(ev))
+
+        # ★ 它去调工具：界面要知道"它在查数据"（否则正文一个字没到，看着像卡住）。
+        #   同时钉住**不发参数**（arguments 里有通道名这类现场信息，界面不需要）。
+        urllib.request.urlopen = fake([
+            d({"object": "message", "type": "plugin_call",
+               "data": {"name": "lab_cell_summary", "arguments": "{\"channel\":\"10-2\"}"}}),
+            d({"object": "message", "type": "plugin_call_output",
+               "data": {"name": "lab_cell_summary", "output": "容量保持率 17.32%"}}),
+            d({"object": "content", "type": "text", "delta": True, "text": "保持率 17.32%"}),
+            d({"object": "response", "status": "completed"})])
+        evt = list(A.frames("问题"))
+        c.ok(evt == [("tool", "正在查这颗电芯的数据…"), ("delta", "保持率 17.32%"),
+                     ("done", "保持率 17.32%")],
+             "★ 工具调用 → 只说「在做哪件事」（不带参数/返回值）", str(evt))
+        urllib.request.urlopen = fake([
+            d({"object": "message", "type": "plugin_call", "data": {"name": "lab_list_datasets"}}),
+            d({"object": "message", "type": "plugin_call", "data": {"name": "没见过的新工具"}}),
+            d({"object": "response", "status": "completed"})])
+        evu = list(A.frames("问题"))
+        c.ok([x for x in evu if x[0] == "tool"] ==
+             [("tool", "正在查已采集的数据集…"), ("tool", A.TOOL_SAY_FALLBACK)],
+             "工具名没登记也照样说一句话（界面不会卡住不动）", str(evu))
+        # ★ 开场白点名的那两个工具，必须真在 mcp_actions 的工具表里（两边改名不同步 = 静默失效）
+        import mcp_actions as MA
+        named = [t for t in MA.tool_names() if t in A.PREAMBLE]
+        c.ok(sorted(named) == sorted(MA.tool_names()),
+             "★ 开场白点名的工具 == 工具表里的工具（改名必须两边一起改）",
+             f"开场白提到 {named}｜工具表 {MA.tool_names()}")
 
         urllib.request.urlopen = fake([d({"object": "response", "status": "failed",
                                           "error": {"code": "MODEL_EXECUTION_ERROR", "message": "x"}})])
@@ -995,6 +1052,8 @@ def test_ai_ask_route() -> int:
     import agent_client as A
 
     frames = [
+        {"object": "message", "type": "plugin_call",
+         "data": {"name": "lab_cell_summary", "arguments": "{\"channel\":\"10-2\"}"}},
         {"object": "content", "type": "text", "delta": True, "text": "我是"},
         {"object": "content", "type": "text", "delta": True, "text": "电池平台的助手"},
         {"object": "response", "status": "completed"},
@@ -1033,6 +1092,12 @@ def test_ai_ask_route() -> int:
              "★ 走 chunked（HTTP/1.0 那种「读到连接关闭为止」会被缓存住、就不流式了）",
              r.headers.get("Transfer-Encoding"))
         c.ok("event: delta" in raw and '"text": "我是"' in raw, "★ 逐字片段原样转出来", raw[:120])
+        c.ok("event: status" in raw and "正在查这颗电芯的数据" in raw,
+             "★ 它去查数据 → 先来一条 status（界面上说「正在查…」，不是空等）", raw[:160])
+        c.ok(raw.index("event: status") < raw.index("event: delta"),
+             "★ status 在正文之前（正文一到就把这句盖掉）", "")
+        c.ok('"channel"' not in raw and "10-2" not in raw.split("event: delta")[0],
+             "★ status 里不带工具参数（现场信息不外流）", raw.split("event: delta")[0][:120])
         c.ok("event: done" in raw, "★ 有 done 事件")
         _done = json.loads(raw.split("event: done")[1].split("data: ", 1)[1].split(chr(10))[0])
         c.ok(_done["text"] == "我是电池平台的助手", "★ done 里是整段回答", str(_done)[:80])
@@ -1702,6 +1767,185 @@ def _run_js_scenarios(mode: str) -> dict:
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+# ---------------------------------------------------------------------------
+# 首页对话框的桩：喂**真的 SSE 字节流**给 aiAsk()，看框里每一步长什么样
+#   ★ 与进度页那套桩分开写 —— 这里要的元素、网络形状完全不同（那套要可控定时器与滚动）。
+#   ★ thenable 是**同步**的：整条 pump 链在一次调用里跑完，"每喂一块之前框里是什么"
+#     就能被确定性地记下来（真 Promise 得等微任务，桩里拿不到中间态）。
+# ---------------------------------------------------------------------------
+_HOME_JS_HARNESS = r"""
+'use strict';
+const fs = require('fs'), vm = require('vm');
+const SRC = fs.readFileSync(process.argv[2], 'utf8');
+const ACTIONS = JSON.parse(fs.readFileSync(process.argv[3], 'utf8'));
+
+function thenable(value) {
+  const t = {
+    then: (f) => {
+      let v;
+      try { v = f ? f(value) : value; } catch (e) { return t; }
+      return (v && typeof v.then === 'function') ? v : thenable(v);
+    },
+    catch: () => t,
+  };
+  return t;
+}
+
+function boot(frames) {
+  const els = {};
+  const marks = [];          /* 每喂一块之前，先记下框里当时的样子 */
+  function makeEl(id) {
+    const el = {
+      id: id || '', tagName: 'DIV', children: [], className: '', textContent: '', style: {},
+      appendChild: (c) => { el.children.push(c); return c; },
+      querySelectorAll: () => [],
+      setAttribute: () => {}, getAttribute: () => null,
+    };
+    let html = '';
+    Object.defineProperty(el, 'innerHTML', {
+      get: () => html,
+      /* ★ 桩不解析 HTML，只认「新出现了一个 id」—— aiAsk 会立刻 getElementById 取它们，
+         不登记就是 null（真浏览器里当然有）。 */
+      set: (v) => {
+        html = String(v);
+        const re = /id='([^']+)'/g; let m;
+        while ((m = re.exec(html))) { if (!els[m[1]]) els[m[1]] = makeEl(m[1]); }
+      },
+    });
+    return el;
+  }
+  const box0 = makeEl('aimsg'); els.aimsg = box0;
+  els.aigq = makeEl('aigq'); els.aigq.value = '10-2 的容量保持率是多少';
+  const store = {};
+  const win = {
+    localStorage: {
+      getItem: (k) => (k in store ? store[k] : null),
+      setItem: (k, v) => { store[k] = String(v); },
+      removeItem: (k) => { delete store[k]; },
+    },
+    matchMedia: () => ({ matches: false }),
+  };
+  const doc = { getElementById: (id) => els[id] || null, body: {}, createElement: (t) => makeEl('', t) };
+  const sandbox = {
+    window: win, document: doc, console: console,
+    TextDecoder: TextDecoder, JSON: JSON, Date: Date, Math: Math, encodeURIComponent: encodeURIComponent,
+    setInterval: () => 0, clearInterval: () => {}, setTimeout: () => 0, clearTimeout: () => {},
+    fetch: (url) => {
+      const u = String(url);
+      if (u.indexOf('/ai/ask') === 0) {
+        const q = frames.slice();
+        return thenable({ ok: true, status: 200, body: { getReader: () => ({ read: () => {
+          marks.push(els.aians ? els.aians.textContent : null);
+          if (!q.length) return thenable({ done: true });
+          return thenable({ done: false, value: Buffer.from(q.shift(), 'utf8') });
+        } }) } });
+      }
+      /* 退回规则后端那条路（本组用例不该走到它；走到了这里返回一句话，别让桩炸） */
+      return thenable({ ok: true, status: 200, json: () => ({ text: '简版回答', actions: [] }) });
+    },
+  };
+  sandbox.globalThis = sandbox;
+  const ctx = vm.createContext(sandbox);
+  vm.runInContext(SRC, ctx, { filename: 'home_js_under_test.js' });
+  return { els: els, marks: marks, ask: () => ctx.aiAsk() };
+}
+
+const ev = (name, obj) => 'event: ' + name + '\ndata: ' + JSON.stringify(obj) + '\n\n';
+const out = {};
+
+{ /* ① status → 逐字正文 → done：那句"正在查…"要被正文替换掉，最后是完整回答 */
+  const h = boot([
+    ev('status', { text: '正在查这颗电芯的数据…' }),
+    ev('delta', { text: '保持率' }),
+    ev('delta', { text: '是 17.32%' }),
+    ev('done', { text: '保持率是 17.32%', actions: ACTIONS }),
+  ]);
+  h.ask();
+  out.tool_then_text = { at_status: h.marks[1], at_first_delta: h.marks[2],
+                         final: h.els.aians.textContent, actions: h.els.aido.innerHTML };
+}
+{ /* ② 半句话吐到一半又来一条 status：**不许盖掉**（这一组就是钉这个 bug 的）
+     ⚠ 末尾必须补一个 done：没有 done 就会走"退回规则后端"那条路，而它会把 got **重写回框里** ——
+       那样观测到的永远是半句话，这条断言就变成了永远通过的摆设（反证时实测发现的）。 */
+  const h = boot([
+    ev('delta', { text: '保持率是 17.' }),
+    ev('status', { text: '正在查已采集的数据集…' }),
+    ev('done', { text: '保持率是 17.32%', actions: ACTIONS }),
+  ]);
+  h.ask();
+  /* marks[2] = 处理完那条 status 之后、还没喂 done 时框里的样子 */
+  out.late_status = { kept: h.marks[2], final: h.els.aians.textContent };
+}
+{ /* ③ 只有 done（没有逐字片段）：整段照常显示，动作按钮照常画 */
+  const h = boot([ev('done', { text: '只发了完整值', actions: ACTIONS })]);
+  h.ask();
+  out.plain = { final: h.els.aians.textContent, actions: h.els.aido.innerHTML };
+}
+console.log('RESULT ' + JSON.stringify(out));
+"""
+
+
+def _run_home_js_scenarios() -> dict:
+    """在 node 的桩 DOM 里真跑 ui_ai.home_js()（首页对话框），返回观测值。
+
+    ★ 为什么单独一套桩：首页 JS 与进度页 JS 碰的元素、网络用法完全不同
+      （这里要一个能喂 SSE 字节流的 fetch，那里要可控定时器与滚动）。
+      ""正在查…"" 这一条最怕的 bug 是**把已经吐出的半句盖掉** —— 静态看代码看不出来，
+      只有真跑一遍才能钉住。node 不在 / 桩跑挂 → 抛 RuntimeError（让断言红）。
+    """
+    node = shutil.which("node")
+    if not node:
+        raise RuntimeError("本机没有 node")
+    tmp = Path(tempfile.mkdtemp(prefix="ui_ai_home_js_"))
+    try:
+        (tmp / "home_js.js").write_text(ui_ai.home_js(), encoding="utf-8")
+        # ★ 动作表用**真登记表**（不是桩里现编的）—— 否则断言只在验证我写的假数据
+        (tmp / "actions.json").write_text(json.dumps(ui_ai.chat_actions(), ensure_ascii=False),
+                                          encoding="utf-8")
+        (tmp / "harness.js").write_text(_HOME_JS_HARNESS, encoding="utf-8")
+        r = subprocess.run([node, str(tmp / "harness.js"), str(tmp / "home_js.js"),
+                            str(tmp / "actions.json")],
+                           capture_output=True, text=True, timeout=180)
+        if r.returncode != 0 or "RESULT " not in r.stdout:
+            raise RuntimeError(f"首页桩跑挂：rc={r.returncode}｜out={r.stdout[-400:]}｜err={r.stderr[-400:]}")
+        return json.loads(r.stdout.split("RESULT ", 1)[1])
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_home_js_ask_behaviour() -> int:
+    """首页对话框真跑一遍：status 不许盖掉已吐出的正文、done 之后的动作按钮照旧。
+
+    ⚠ 没有 node 就跳过（不算失败）—— 盒子上没有 node，这一组在盒子上是 SKIP。
+    """
+    c = Checker()
+    print(BAR); print("㉟ 首页对话框 JS 运行时行为（Node + 桩 DOM，真跑 home_js）"); print(BAR)
+    if not shutil.which("node"):
+        print("  SKIP  本机没有 node —— 跳过首页对话框 JS 行为测试")
+        return c.report()
+    try:
+        o = _run_home_js_scenarios()
+    except RuntimeError as exc:
+        c.ok(False, "★ 桩 DOM 里跑 home_js() 的 aiAsk() 不崩", str(exc))
+        return c.report()
+
+    c.ok(o["tool_then_text"]["at_status"] == "正在查这颗电芯的数据…",
+         "★ 先来 status → 框里显示「正在查…」（不是空等）", json.dumps(o["tool_then_text"], ensure_ascii=False))
+    c.ok(o["tool_then_text"]["at_first_delta"] == "保持率",
+         "★ 正文一到，那句就被替换掉（不另开元素、不用手动清理）",
+         json.dumps(o["tool_then_text"], ensure_ascii=False))
+    c.ok(o["tool_then_text"]["final"] == "保持率是 17.32%",
+         "★ 全部吐完后是完整回答", json.dumps(o["tool_then_text"], ensure_ascii=False))
+    c.ok(o["late_status"]["kept"] == "保持率是 17.",
+         "★ 半句话吐到一半又来一条 status —— **不许把半句盖掉**（这条就是那个 bug）",
+         json.dumps(o["late_status"], ensure_ascii=False))
+    c.ok(o["plain"]["final"] == "只发了完整值",
+         "★ 只发 done（没有逐字片段）时也能显示整段", json.dumps(o["plain"], ensure_ascii=False))
+    c.ok(o["plain"]["actions"] and "生成 SOH 分析报告" in o["plain"]["actions"],
+         "★ done 里的动作按钮照样画出来（status 那条路不影响动作）", str(o["plain"]["actions"])[:120])
+    return c.report()
+
+
 def test_run_js_behaviour() -> int:
     """★ 真跑 JS（Node + 桩 DOM + 可控定时器）—— 静态断言看不见的运行时 bug 靠这一组钉住。
 
@@ -2283,7 +2527,7 @@ if __name__ == "__main__":
           | test_pick_panel() | test_pick_panel_empty() | test_run_start()
           | test_run_page() | test_live_text() | test_no_jargon() | test_entries_and_links() | test_fig_titles_match_report() | test_mcp_actions() | test_agent_client() | test_ai_ask_route() | test_dataset_page()
           | test_run_page_aimods()
-          | test_run_js_behaviour() | test_aimods_escaping()
+          | test_run_js_behaviour() | test_home_js_ask_behaviour() | test_aimods_escaping()
           | test_metrics() | test_metrics_newest_dataset() | test_metrics_in_page()
           | test_figures()
           | test_cancel_logic() | test_pid_is_report_task() | test_cancel_e2e()
