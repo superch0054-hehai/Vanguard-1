@@ -380,6 +380,259 @@ def test_mechanism_sections(c: Checker) -> None:
          "★ 收束句去重：三句同义收束 → 两句（且保住 N1 尾句）", _o)
 
 
+def test_ai_stream(c: Checker) -> None:
+    """AI 撰写那一步**真流式**：抠正文的状态机 + 两条保命 + 「正在写」文件的生死。
+
+    为什么单列一组：2026-10-15 用户实测"大模型撰写判断正文这里没有流式吐字"。
+    改动落在报告链路最危险的文件上（`write_ai_sections.py`），所以逐条钉住：
+      · 流式累加出来的整段文本**必须等于把各 delta 直接拼起来**（= 非流式接口的
+        message.content）；不等就等于偷偷动了 parse_blocks / 校验 / 落盘那条路；
+      · 转义被切在两块之间也要对（SSE 怎么切是服务端定的）；
+      · 形状不对（值不是字符串 / 压根不是 JSON）→ 不吐正文（别把 JSON 语法当文章显示）；
+      · 流式失败必须自动退回一次性调用（计数证明调了两次、第二次 live 为 None）；
+      · 收工后 段落/_正在写.txt 必须不存在（留着会让页面以为"还在写"）。
+    """
+    import contextlib
+    import io
+    sys.path.insert(0, str(SCAFFOLD))
+    import write_ai_sections as W
+
+    class Sink:
+        """最小 sink 协议：write(正文块) / seg_end(一段写完)。"""
+
+        def __init__(self):
+            self.segs, self.all, self._cur = [], [], []
+
+        def write(self, text):
+            self._cur.append(text)
+            self.all.append(text)
+
+        def seg_end(self):
+            self.segs.append("".join(self._cur))
+            self._cur = []
+
+    def run(feeds, total=1):
+        sink = Sink()
+        log = io.StringIO()
+        with contextlib.redirect_stdout(log):      # 进度行是 print 出来的，抓下来断言
+            lp = W.LiveProse(sink, total=total)
+            for x in feeds:
+                lp.feed(x)                         # 可以任意切分
+            lp.finish()
+        return sink, log.getvalue()
+
+    # ---- ① 正常 JSON（前面有废话 + ```json 围栏）→ 逐字等于 json.loads 的 value ----
+    obj = {"S31C": "第一段：换行" + chr(10) + '第二行、"引号"、反斜杠\\、中文。',
+           "S32B": "第二段。", "S33A": "第三段。"}
+    raw = ("好的，这是你要的 JSON：" + chr(10) + "```json" + chr(10)
+           + json.dumps(obj, ensure_ascii=False) + chr(10) + "```")
+    s, log = run([raw], total=3)
+    c.ok(s.segs == [obj["S31C"], obj["S32B"], obj["S33A"]],
+         "★ 流式抠出的正文**逐字等于** json.loads 的 value（含前言与 ```json 围栏）",
+         str(s.segs)[:120])
+    c.ok("S31C" not in "".join(s.all),
+         "★ 键名不显示（页面看到的是文章，不是 JSON 语法）")
+    c.ok(re.findall(r"✓ 第 (\d)/3 段写完（(\w+)）", log)
+         == [("1", "S31C"), ("2", "S32B"), ("3", "S33A")],
+         "★ 每写完一段补一行进度：`  ✓ 第 N/3 段写完（键）`", repr(log)[:160])
+
+    # ---- ② 转义：逐条 + **被切开**（SSE 的切分是任意的）----
+    esc = '{"A": "行1\\n行2 \\"引号\\" 反斜杠\\\\ 中文\\u4e2d \\uD83D\\uDE00"}'
+    s1, _ = run([esc])
+    c.ok(s1.segs == [json.loads(esc)["A"]],
+         "★ 转义逐条解对：\\n \\\" \\\\ \\u4e2d（连代理对 \\uD83D\\uDE00 也拼成一个字符）",
+         repr(s1.segs))
+    s2, _ = run(list(esc))
+    c.ok(s2.segs == s1.segs, "★★ 转义被切在两块之间也对：逐字符喂 == 一次喂完", repr(s2.segs))
+    _bad_at = [i for i in range(1, len(esc)) if run([esc[:i], esc[i:]])[0].segs != s1.segs]
+    c.ok(not _bad_at, "★★ 穷举全部两段切点结果都一致（最能抓状态机的 bug）", str(_bad_at[:6]))
+
+    # ---- ③ 值不是字符串 → 一个字都不吐（别吐垃圾）----
+    for _raw_bad, _lab in (('{"A": [1,2], "B": "不该吐"}', "数组"),
+                           ('{"A": 12, "B": "不该吐"}', "数字"),
+                           ('{"A": null, "B": "不该吐"}', "null"),
+                           ('{"A": {"B": "不该吐"}}', "对象")):
+        _s, _ = run([_raw_bad])
+        c.ok(_s.segs == [] and _s.all == [],
+             f"★ 值不是字符串（{_lab}）→ 一个字都不吐", str(_s.segs))
+    _s, _ = run(['{"A": "先吐这段", "B": [1]}'])
+    c.ok(_s.segs == ["先吐这段"] and "".join(_s.all) == "先吐这段",
+         "★ 判死前已写完的那段照样吐（不回溯删），判死后不再吐", repr(_s.segs))
+
+    # ---- ④ 不是 JSON：不吐、不抛 ----
+    _s, _ = run(["这不是 JSON，只是一段普通文字。" * 100])
+    c.ok(_s.segs == [] and _s.all == [], "★ 一直没有 `{` → 不吐正文、不抛异常")
+    _s, _ = run(["x" * 600 + '{"A": "不该吐"}'])
+    c.ok(_s.all == [], "★ 第一个 `{` 出现在 500 字符之后 → 同样闭嘴（不硬猜）", str(_s.all))
+    _s, _ = run(['半截：{"A": "没写完的正文'])
+    c.ok(_s.segs == [] and "".join(_s.all) == "没写完的正文",
+         "★ 流断在正文中间：已收到的照吐、但不伪造「这段写完」", repr(_s.all))
+
+    # ---- ⑤ 读 SSE：累加结果 == 各 delta 直接拼接（这就是 parse_blocks 要的整段文本）----
+    deltas = ['{"S31C": "第一段正', '文", "S32B": "第二段\\n正文", "S33A": "第三段"}']
+    lines = ["data: " + json.dumps({"choices": [{"delta": {"content": d}}]}, ensure_ascii=False)
+             for d in deltas]
+    lines += ["", ": ping",                                           # 空行 / 心跳注释
+              'data: {"choices": [{"delta": {}}]}',                    # role 帧：没有 content
+              'data: {"choices": []}',                                 # usage 帧
+              "data: {bad json",                                       # 半行
+              "data: [DONE]",
+              'data: {"choices": [{"delta": {"content": "尾巴"}}]}']   # [DONE] 之后不许再收
+    _sink = Sink()
+    _quiet, _qerr = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(_quiet), contextlib.redirect_stderr(_qerr):
+        _text, _done = W.read_stream_text(iter(lines), W.LiveProse(_sink, total=3))
+    c.ok(_text == "".join(deltas),
+         "★ SSE 累加 == 各 delta 直接拼接（返回值与一次性调用等价）", repr(_text))
+    c.ok(_done is True and "尾巴" not in _text,
+         "★ 见到 `data: [DONE]` 就停（后面的行不再收）")
+    c.ok(_sink.segs == list(json.loads(_text).values()),
+         "★ 界面看到的正文 == 最终 JSON 的各段 value（逐段比对）", repr(_sink.segs))
+    c.ok(re.findall(r"✓ 第 (\d)/3 段写完", _quiet.getvalue()) == ["1", "2", "3"],
+         "★ 走 SSE 这条路时，三段进度行也照样打（页面上能看到「写完了一段」）",
+         repr(_quiet.getvalue())[:120])
+
+    # ---- ⑥ 两条保命（流式中途断 / 开局断）----
+    def _lines_then_break(n):
+        for x in lines[:n]:
+            yield x
+        raise RuntimeError("连接被掐断")
+
+    _qerr = io.StringIO()
+    with contextlib.redirect_stderr(_qerr):
+        _t2, _d2 = W.read_stream_text(_lines_then_break(1))
+    c.ok(_t2 == deltas[0] and _d2 is False,
+         "★ 保命②：流式读到一半断开 → 已收到的照样返回（主流程会拿它试解析）", repr(_t2))
+    c.ok("流式读到一半断开" in _qerr.getvalue() and "用已收到的内容试解析" in _qerr.getvalue(),
+         "★ 中途断流要在日志里说真话", _qerr.getvalue()[:120])
+
+    def _dead_at_start():
+        raise OSError("连不上")
+        yield                                                          # pragma: no cover
+
+    _raised = False
+    try:
+        W.read_stream_text(_dead_at_start())
+    except OSError:
+        _raised = True
+    c.ok(_raised, "★ 保命①：开局就断（一个字符都没有）→ 原样抛出，主流程退回一次性调用")
+
+    # ---- ⑦ 主流程：流式失败 → 再调一次非流式；收工删「正在写」 ----
+    _pkg = TMP / "_ai流式包"
+    shutil.rmtree(_pkg, ignore_errors=True)
+    (_pkg / "block_data").mkdir(parents=True)
+    (_pkg / "段落").mkdir()
+    W.live_file(_pkg).write_text("陈旧正文（上一轮留下的）", encoding="utf-8")
+    _calls, _seen = [], {}
+
+    def _fake(prompt, max_tokens=12000, live=None):
+        _calls.append(live)
+        if live is not None:                       # 模拟"流式这条道炸了"
+            _seen["exists"] = W.live_file(_pkg).exists()
+            live.feed('{"S31C": "正在写的正文')
+            _seen["text"] = W.live_file(_pkg).read_text(encoding="utf-8")
+            raise RuntimeError("流式这条道炸了")
+        return json.dumps({b: "本段正文（需复测确认，受个体波动范围限制）。"
+                           for b in W.AI_BLOCKS}, ensure_ascii=False)
+
+    _orig, _orig_srv = W.call_model, W.served_models
+    W.call_model, W.served_models = _fake, (lambda: ["fake-model"])
+    _out, _err = io.StringIO(), io.StringIO()
+    try:
+        with contextlib.redirect_stdout(_out), contextlib.redirect_stderr(_err):
+            sys.argv = ["write_ai_sections.py", "--package", str(_pkg)]
+            _rc = W.main()
+    finally:
+        W.call_model, W.served_models = _orig, _orig_srv
+        sys.argv = sys.argv[:1]                    # 还原（别影响后面的测试）
+    c.ok(_rc == 0, "★ 保命③：流式失败也不让链路断（main 正常返回 0）", f"rc={_rc}")
+    c.ok(len(_calls) == 2 and _calls[0] is not None and _calls[1] is None,
+         "★ 流式失败 → **又调了一次非流式**（第一次带 live、第二次 live 为 None）",
+         str([("live" if x is not None else None) for x in _calls]))
+    c.ok("流式调模型失败" in _err.getvalue() and "退回一次性调用" in _err.getvalue(),
+         "★ 失败在日志里说真话（流式失败 → 退回一次性调用）", _err.getvalue()[:120])
+    c.ok(_seen.get("exists") is True and _seen.get("text") == "正在写的正文",
+         "★ 流式期间 段落/_正在写.txt 真的在长（开工清空过、能读到现在写的字）", str(_seen))
+    c.ok(not W.live_file(_pkg).exists(),
+         "★ 保命④：收工后 _正在写.txt 被删掉（不留陈旧正文误导页面）")
+    c.ok((_pkg / "批量稿.json").exists(), "退回一次性调用后正文照常落盘（链路没断）")
+    shutil.rmtree(_pkg, ignore_errors=True)
+
+    # ---- ⑧ 真 HTTP 流式（本机起一个假 SSE 服务；只用标准库）----
+    # 函数级测不到的那段胶水：urlopen 逐行读是不是**真的边到边给**（历史上"缓冲住等收完"
+    # 是这类改动的经典坑：日志里一句错都没有，只是不吐字）。这里用"第一块正文到得比响应
+    # 结束早"来证明它。
+    import http.server
+    import threading
+    import time
+    _req_body = {}
+    # 两块 delta：从中间切开（模拟 SSE 的任意切分）。★ 整段先写成一份合法 JSON 再切，
+    # 免得夹具自己写错（这次就踩过：夹具少一个 } → 断言报"解析不了"，看着像产品代码的错）
+    _full = '{"A": "第一段正文", "B": "第二段"}'
+    _deltas = [_full[:9], _full[9:]]
+
+    class _Handler(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            _n = int(self.headers.get("Content-Length") or 0)
+            try:
+                _req_body.update(json.loads(self.rfile.read(_n) or b"{}"))
+            except Exception:                                          # noqa: BLE001
+                pass
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            for _d in _deltas:
+                self.wfile.write(("data: " + json.dumps(
+                    {"choices": [{"delta": {"content": _d}}]}, ensure_ascii=False)
+                    + chr(10) + chr(10)).encode("utf-8"))
+                self.wfile.flush()
+                time.sleep(0.3)                                        # 隔开，好看出"边写边到"
+            self.wfile.write(("data: [DONE]" + chr(10) + chr(10)).encode("utf-8"))
+            self.wfile.flush()
+
+        def log_message(self, *a):                                     # 别刷测试输出
+            pass
+
+    _srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+    _th = threading.Thread(target=_srv.serve_forever, daemon=True)
+    _th.start()
+    _orig_base = W.MODEL_BASE
+    _stamps = []
+
+    class Sink2(Sink):
+        def write(self, text):
+            if not _stamps:
+                _stamps.append(time.time())
+            Sink.write(self, text)
+
+    try:
+        W.MODEL_BASE = f"http://127.0.0.1:{_srv.server_address[1]}/v1"
+        _s2 = Sink2()
+        _t0 = time.time()
+        with contextlib.redirect_stdout(io.StringIO()):     # 进度行别刷测试输出
+            _txt2 = W.call_model("hi", live=W.LiveProse(_s2, total=2))
+        _t1 = time.time()
+    finally:
+        W.MODEL_BASE = _orig_base
+        _srv.shutdown()
+        _srv.server_close()
+    c.ok(_txt2 == _full,
+         "★ 真 HTTP+SSE：call_model 的返回值 == 各 delta 直接拼接（与一次性调用等价）",
+         repr(_txt2))
+    c.ok(_req_body.get("stream") is True and _req_body.get("model") == W.MODEL,
+         "★ 流式请求体里真的带了 stream=true", str(_req_body)[:100])
+    c.ok(bool(_stamps) and (_t1 - _stamps[0]) > 0.3,
+         "★★ 正文是**一边收一边出**（第一块到得比响应结束早 0.3 秒以上）—— "
+         "不是等模型写完才整段出现",
+         f"第一块 {_stamps[0] - _t0 if _stamps else -1:.2f}s / 结束 {_t1 - _t0:.2f}s")
+    try:
+        _vals2 = list(json.loads(_txt2).values())
+    except ValueError as _e:                # 夹具自己坏掉也要印出来，别把整条测试打成崩
+        _vals2 = [f"收到的文本解析不了：{_e}"]
+    c.ok(_s2.segs == _vals2,
+         "★ 真 HTTP 这条路抠出的正文也逐段对得上", repr(_s2.segs))
+
+
 def test_compose(c: Checker) -> None:
     """填空式合成器：**程序填的全篇必须能过自己的校验器**（否则等于把错误写进报告）。
 
@@ -742,6 +995,7 @@ def main() -> int:
     test_mechanism_sections(c)
     test_compose(c)
     test_compose_missing_rate_group(c)
+    test_ai_stream(c)
     test_two_report_sets(c)
 
     print()

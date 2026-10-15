@@ -11,6 +11,10 @@
   · 一次调用写完 21 段（逐段调用要一个小时；批量只付一次固定开销）；
   · 数字纪律：AI 段里不许出现测试数值（表/图号、1 wt%、n=1 除外）—— 写进提示词，也由校验器兜底；
   · 写完交给 split_batch.py 拆段 + 过闸；不合格的**自动回灌重写一次**（只重写不合格的那几段）。
+  · ★ 2026-10-15：这次调用改**流式**（用户实测"这一步没有流式吐字"）——边收边把 JSON 里
+    的**判断正文**抠出来写进 `段落/_正在写.txt`（界面实时显示"模型在写"，每写完一段补一行
+    进度）；流式失败自动退回一次性调用。**解析 / 校验 / 落盘那条路径一个字没动**：
+    这里累加出来的整段文本 = 原来非流式接口的返回值。
 
 用法（在任务包目录里跑）：
     python3 write_ai_sections.py            # 写 21 段 + 拆段 + 校验（失败自动重试一次）
@@ -207,17 +211,273 @@ def skipped_blocks(pkg: Path) -> set:
     return out
 
 
-def call_model(prompt: str, max_tokens: int = 12000) -> str:
+# ---------------------------------------------------------------------------
+# ★ 2026-10-15：真流式 —— 让界面看到"模型在写"（用户实测：这一步一个字都不出）
+#
+# 为什么这层**只影响显示、不参与解析**：模型被要求返回**一整个 JSON**（{"S31C": "…", …}），
+# 直接把 SSE 的正文显示出来就是一堆 JSON 语法（观众看到的是代码，不是文章）。所以这里起
+# 一个小状态机，只把 **value 里的字符串**边收边解码吐出去；键名 / 括号 / 引号都不显示。
+# 正文的真身仍是 call_model 的累加结果 → parse_blocks → 批量稿.json，那条路一个字没动。
+
+LIVE_REL = ("段落", "_正在写.txt")     # 相对任务包；控制台按共享目录读它（T2）
+
+
+def live_file(pkg: Path) -> Path:
+    """「正在写」的正文落在哪：<任务包>/段落/_正在写.txt。"""
+    return pkg.joinpath(*LIVE_REL)
+
+
+class LiveFileSink:
+    """把正文追加进 _正在写.txt —— 每块都 flush（页面靠它；不 flush 就看不到）。"""
+
+    def __init__(self, path: Path):
+        self.path = path
+
+    def write(self, text: str) -> None:
+        if not text:
+            return
+        with open(self.path, "a", encoding="utf-8") as f:
+            f.write(text)
+            f.flush()
+
+    def seg_end(self) -> None:
+        """一段写完（段落边界信号）。文件里不插东西：页面显示的是连续正文。"""
+
+
+def open_live_sink(pkg: Path) -> LiveFileSink:
+    """开工：`段落/` 没有就建、`_正在写.txt` **清空**（陈旧正文不能冒充这一轮）。"""
+    p = live_file(pkg)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text("", encoding="utf-8")
+    return LiveFileSink(p)
+
+
+_ESC_MAP = {'"': '"', "\\": "\\", "/": "/",
+            "b": "\b", "f": "\f", "n": "\n", "r": "\r", "t": "\t"}
+
+
+class LiveProse:
+    """边收边把 JSON 里 **value 的正文**抠出来写给 sink；只认 JSON 形状，认不出就不吐。
+
+    sink 只需两个小协议：write(正文块) / seg_end(一段写完)。
+
+    状态机语义（feed 可以收到**任意切分** —— 一个字符、一整段都行，状态跨调用保持）：
+      · 只在见到第一个 `{` 之后工作（模型前面可能写"好的，这是 JSON："或 ```json 围栏）；
+        500 字符内没出现 `{` → 判形状不对，**此后不再吐正文**；
+      · 认到 `"<键>" : "` 进入"正在写正文"；键名（S31C 这种）不显示；
+      · 转义边收边解：\\" \\\\ \\/ \\b \\f \\n \\r \\t \\uXXXX —— **可能被切在两块之间**；
+      · 遇到**未转义的 `"`** = 这段写完 → sink.seg_end() + 一行进度日志；
+      · 值不是字符串（`{` / `[` / 数字 / null）→ 判形状不对，**停止吐正文**（不吐垃圾）。
+
+    ⚠️ 它只给界面看：这里认不出形状也只是"不显示"，绝不改变最终落盘的内容。
+    """
+
+    _LIMIT = 500          # 第一个 { 之前允许的"废话"上限
+
+    def __init__(self, sink, total: int):
+        self.sink = sink
+        self.total = int(total)
+        self.done = 0                      # 已写完的段数（进度行用）
+        self._state = "scan"               # scan→pair→key→colon→value→text→esc→u
+        self._scanned = 0                  # scan 阶段共看过多少字符
+        self._key = ""                     # 正在读的键名（只进进度行，不进正文）
+        self._hex = ""                     # \uXXXX 收到一半的十六进制
+        self._hi = 0                       # 待配对的高代理码元
+        self._buf: list = []               # 本次已解出、还没交给 sink 的正文
+
+    # ---- 小工具 ----
+    def _flush(self) -> None:
+        if self._buf:
+            text = "".join(self._buf)
+            self._buf.clear()
+            self.sink.write(text)
+
+    def _seg_end(self) -> None:
+        self._flush()                      # 先把这段的正文写完，再报"这段完了"
+        self.done += 1
+        self.sink.seg_end()
+        print(f"  ✓ 第 {self.done}/{self.total} 段写完（{self._key}）", flush=True)
+
+    def _unicode(self, code: int) -> None:
+        """\\uXXXX 解出的码元：代理对拼成一个字符，孤立代理丢掉（落盘会炸）。"""
+        if 0xD800 <= code <= 0xDBFF:       # 高代理：等下一半
+            self._hi = code
+        elif 0xDC00 <= code <= 0xDFFF:     # 低代理：与高代理拼成一个字符
+            if self._hi:
+                self._buf.append(chr(0x10000 + ((self._hi - 0xD800) << 10) + (code - 0xDC00)))
+            self._hi = 0
+        else:
+            self._hi = 0
+            self._buf.append(chr(code))
+
+    def feed(self, chunk: str) -> None:
+        for ch in chunk:
+            st = self._state
+            if st == "dead":               # 已判形状不对：闭嘴，不再吐一个字
+                return
+            if st == "scan":
+                if ch == "{":
+                    if self._scanned >= self._LIMIT:
+                        self._state = "dead"
+                        return
+                    self._state = "pair"   # 进了 JSON 对象
+                else:
+                    self._scanned += 1
+                    if self._scanned >= self._LIMIT:
+                        self._state = "dead"
+                        return
+            elif st == "pair":             # 等下一个键的引号（跳过逗号/空白）
+                if ch.isspace() or ch == ",":
+                    continue
+                if ch == '"':
+                    self._state, self._key = "key", ""
+                else:
+                    self._state = "dead"   # 对象结束或形状不对
+            elif st == "key":
+                if ch == "\\":
+                    self._state = "key_esc"
+                elif ch == '"':
+                    self._state = "colon"
+                else:
+                    self._key += ch
+            elif st == "key_esc":          # 键名里的转义（罕见）：原样留着，只用于显示
+                self._key += ch
+                self._state = "key"
+            elif st == "colon":
+                if ch.isspace():
+                    continue
+                self._state = "value" if ch == ":" else "dead"
+            elif st == "value":            # 值的第一个非空白字符：必须是引号
+                if ch.isspace():
+                    continue
+                self._state = "text" if ch == '"' else "dead"
+            elif st == "text":
+                if ch == "\\":
+                    self._state = "esc"    # 转义可能在本块末尾被切开 —— 交给下一个字符
+                elif ch == '"':            # 未转义的引号 = 这段写完
+                    self._seg_end()
+                    self._state = "pair"
+                else:
+                    self._hi = 0           # 正常字符：代理对只可能在两个 \u 之间
+                    self._buf.append(ch)
+            elif st == "esc":
+                if ch == "u":
+                    self._hex = ""
+                    self._state = "u"
+                else:
+                    self._hi = 0
+                    c = _ESC_MAP.get(ch)
+                    if c is None:          # \x 之类：JSON 里本来就不合法 → 判形状不对
+                        self._state = "dead"
+                        return
+                    self._buf.append(c)
+                    self._state = "text"
+            elif st == "u":
+                if ch in "0123456789abcdefABCDEF":
+                    self._hex += ch
+                    if len(self._hex) == 4:
+                        self._unicode(int(self._hex, 16))
+                        self._state = "text"
+                else:
+                    self._state = "dead"
+                    return
+        self._flush()
+
+    def finish(self) -> None:
+        """流结束：把缓冲收尾（半截的转义是残片，丢掉 —— 吐出来就是垃圾）。"""
+        self._flush()
+        self._hex = ""
+        self._hi = 0
+
+
+def _read_lines(resp):
+    """把 HTTP 响应按行读出来（SSE 一行一帧）。readline() 收到一行就给一行，不等满缓冲。"""
+    while True:
+        raw = resp.readline()
+        if not raw:
+            return
+        yield raw.decode("utf-8", errors="replace")
+
+
+def read_stream_text(lines, live: "LiveProse | None" = None) -> tuple:
+    """把 SSE 行流里的 delta 正文累加出来 —— 累加结果 = 非流式接口的 message.content。
+
+    只认 `data:` 开头的行；`data: [DONE]` 结束；其余 json.loads 后取
+    `choices[0].delta.content`（没有该键就跳过 —— role 帧、心跳帧、usage 帧都走这里）。
+    返回 (整段文本, 是否见到 [DONE])。
+
+    ★ 保命②：**中途断流**时把已收到的照样返回（主流程会拿它试解析，解析不出来才退回
+      一次性调用）；开局就断（一个字符都没有）则原样抛出，由保命① 接住。
+    """
+    chunks: list = []
+    done = False
+    try:
+        for raw in lines:
+            line = raw.strip()
+            if not line.startswith("data:"):
+                continue                   # 空行 / ": ping" / event: 之类，不是正文
+            payload = line[5:].strip()
+            if payload == "[DONE]":
+                done = True
+                break
+            try:
+                obj = json.loads(payload)
+            except ValueError:
+                continue                   # 半行/心跳帧：跳过，正文照收
+            choices = obj.get("choices") or []
+            if not choices:
+                continue
+            delta = choices[0].get("delta") or {}
+            text = delta.get("content")
+            if not text or not isinstance(text, str):
+                continue
+            chunks.append(text)
+            if live is not None:
+                try:
+                    live.feed(text)
+                except Exception as e:     # 写「正在写」失败：不吐字了，**正文照收**
+                    print(f"⚠️ 写「正在写」文件失败（{type(e).__name__}）—— 停止吐字，正文照收",
+                          file=sys.stderr)
+                    live = None
+    except Exception as e:
+        if not chunks:
+            raise
+        print(f"⚠️ 流式读到一半断开（{type(e).__name__}: {str(e)[:80]}）—— 用已收到的内容试解析",
+              file=sys.stderr)
+    return "".join(chunks), done
+
+
+def call_model(prompt: str, max_tokens: int = 12000, live: "LiveProse | None" = None) -> str:
+    """调模型拿整段输出。
+
+    `live` 不为 None → 走**流式**，边收边把正文喂给它（只影响显示）；
+    返回值与原来**完全一样**：各 delta.content 拼起来的整段文本
+    （= 非流式接口的 message.content），后面 parse_blocks 那一套一个字不改。
+    """
     body = {"model": MODEL,
             "messages": [{"role": "user", "content": prompt}],
             "temperature": 0.2,
             "max_tokens": max_tokens,
             "chat_template_kwargs": {"enable_thinking": False}}
+    if live is None:                           # 今天的老路：一次性调用（行为一字不改）
+        req = urllib.request.Request(MODEL_BASE + "/chat/completions",
+                                     data=json.dumps(body).encode(),
+                                     headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=1800) as r:
+            return json.load(r)["choices"][0]["message"]["content"]
+    body["stream"] = True
     req = urllib.request.Request(MODEL_BASE + "/chat/completions",
                                  data=json.dumps(body).encode(),
                                  headers={"Content-Type": "application/json"})
-    with urllib.request.urlopen(req, timeout=1800) as r:
-        return json.load(r)["choices"][0]["message"]["content"]
+    try:
+        with urllib.request.urlopen(req, timeout=1800) as r:
+            text, _done = read_stream_text(_read_lines(r), live)
+        return text
+    finally:
+        try:
+            live.finish()
+        except Exception:                      # 收尾失败不该掩盖正文
+            pass
 
 
 def parse_blocks(text: str) -> dict:
@@ -229,6 +489,42 @@ def parse_blocks(text: str) -> dict:
     return json.loads(s[i:j + 1])
 
 
+def _parses(text) -> bool:
+    """收到的内容能不能按 JSON 拆出各段（流式中途断流时的第一次判断就靠它）。"""
+    try:
+        parse_blocks(text)
+        return True
+    except Exception:                                # noqa: BLE001
+        return False
+
+
+def call_model_resilient(prompt: str, pkg: Path, total: int) -> str:
+    """★ 主流程调模型的唯一入口：能流式就流式，出事就退回**今天的一次性调用**。
+
+    四道保命里的前三道都在这里（第四道：`_正在写.txt` 由 main 的 finally 删）：
+      ① 流式**开头**失败（连不上 / 非 200 / 抛异常）→ 退回一次性调用；
+      ② 流式**中途断**（没等到 [DONE]，收到的拼不成 JSON）→ 退回一次性调用；
+      ③ 一次性也失败 → 异常抛给调用方（main 沿用今天的告警 + 跳过 AI 撰写，不让链路断）。
+    """
+    live = None
+    try:
+        live = LiveProse(open_live_sink(pkg), total=total)
+    except OSError as e:                       # 写不了就不流式 —— 不影响正文
+        print(f"⚠️ 建不了「正在写」文件（{type(e).__name__}: {str(e)[:80]}）—— 本次不流式",
+              file=sys.stderr)
+        live = None
+    if live is not None:
+        try:
+            out = call_model(prompt, live=live)
+            if _parses(out):
+                return out
+            print("⚠️ 流式结果解析不出来（可能中途断流）—— 退回一次性调用", file=sys.stderr)
+        except Exception as e:                 # noqa: BLE001
+            print(f"⚠️ 流式调模型失败（{type(e).__name__}: {str(e)[:80]}）—— 退回一次性调用",
+                  file=sys.stderr)
+    return call_model(prompt)                  # ← 今天的老行为
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="调本机模型写判断类章节（21 段）")
     ap.add_argument("--package", default=".")
@@ -236,6 +532,14 @@ def main() -> int:
     ap.add_argument("--dry-run", action="store_true")
     args = ap.parse_args()
     pkg = Path(args.package).resolve()
+    try:
+        return _write_sections(pkg, args)
+    finally:
+        # ★ 保命④：收工**一定要删**「正在写」—— 留着会让页面以为"还在写"（陈旧正文更误导）。
+        live_file(pkg).unlink(missing_ok=True)
+
+
+def _write_sections(pkg: Path, args) -> int:
     only = [x.strip() for x in args.only.split(",")] if args.only else None
     _skip = skipped_blocks(pkg)
     # ★ 2026-10-13：数据里没有对应内容的小节**不发给模型**（否则它会拿别的条目重复充数）
@@ -252,8 +556,8 @@ def main() -> int:
         return 0
 
     try:
-        out = call_model(prompt)
-    except Exception as e:                       # 模型不可用不该让整条链断掉
+        out = call_model_resilient(prompt, pkg, len(todo))
+    except Exception as e:                       # 模型不可用不该让整条链断掉（保命③）
         print(f"⚠️ 调模型失败（{type(e).__name__}: {str(e)[:120]}）—— 跳过 AI 撰写，"
               "报告将只有程序段", file=sys.stderr)
         if "404" in str(e) or "Not Found" in str(e):
@@ -296,7 +600,8 @@ def main() -> int:
         repair = {bid: [msg.strip()] for bid, msg in bad}
         print(f"  ↻ {len(repair)} 段未过自动校验 → 已自动回灌重写：{'、'.join(repair)}")
         try:
-            out2 = call_model(build_prompt(pkg, list(repair), repair))
+            # ★ 回灌重写这次调用也走**同样两条路**（能流式就流式、失败退回一次性）
+            out2 = call_model_resilient(build_prompt(pkg, list(repair), repair), pkg, len(repair))
             got2 = {k: v for k, v in parse_blocks(out2).items() if k in repair}
             got.update(got2)
             batch.write_text(json.dumps(got, ensure_ascii=False, indent=1), encoding="utf-8")
