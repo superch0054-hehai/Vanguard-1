@@ -456,19 +456,19 @@ def render_home(root: Path, share_dir: Path | None, msg: str = "") -> bytes:
             f"<td>{ret_cell}</td>"
             f"<td>{esc(r.get('detail_count', 0))}</td>"
             f"<td>{'✅' if r.get('upload_complete') else '⚠️ 未传完'}</td>"
-            f"<td>{esc(r.get('collected_at', ''))}</td>"
+            f"<td>{esc(ui_ai.human_ts(r.get('collected_at')))}</td>"
             f"<td><a href='/dataset?channel={chan}&testid={tid}'>查看</a></td>"
             "</tr>")
 
-    table = ("<table><tr><th>通道</th><th>测试号</th><th>电池条码</th><th>循环数</th>"
-             "<th>容量保持率</th><th>明细行数</th><th>数据完整</th><th>采集时间</th>"
+    table = ("<table><tr><th>通道</th><th>测试编号</th><th>电池条码</th><th>循环数</th>"
+             "<th>容量保持率</th><th>数据行数</th><th>数据已传完</th><th>采集时间</th>"
              "<th></th></tr>" + "".join(rows) + "</table>") if rows else \
             "<p class='muted'>还没有采集到任何数据集。等测试跑完一轮，或检查采集服务是否在运行。</p>"
 
     if n_flagged:
         table += (
             "<p class='muted'>⚠️ 有 "
-            f"<b>{n_flagged}</b> 个数据集的容量保持率带问号："
+            f"<b>{n_flagged}</b> 份数据的容量保持率带问号："
             "它的第 1 圈疑似<b>化成（预充）循环</b>，拿第 1 圈当基准算出的保持率会明显偏低。"
             "点开「查看」看具体说明。</p>")
 
@@ -485,18 +485,18 @@ def render_home(root: Path, share_dir: Path | None, msg: str = "") -> bytes:
                 esc(r["channel"]), esc(r["testid"]),
                 esc(r["rows"] if r["rows"] is not None else "—"),
                 esc(r["total"] if r["total"] is not None else "—"),
-                esc(r["updated_at"] or "—"))
+                esc(ui_ai.human_ts(r["updated_at"])))
             for r in live)
         live_html = (
-            "<h2>进行中的测试（每日增量）</h2>"
+            "<h2>正在跑的测试（每天自动补一次）</h2>"
             "<div class='sub'>采集器每天自动从<b>跑着的测试</b>里追加一次明细，"
             "存放在 live/ 区 —— <b>与正式数据集相互独立</b>，"
             "测试结束后仍会做一次完整采集作为正式数据。</div>"
-            "<table><tr><th>通道</th><th>测试号</th><th>已拉行数</th>"
-            "<th>设备端总数</th><th>最近更新</th></tr>" + live_rows + "</table>")
+            "<table><tr><th>通道</th><th>测试编号</th><th>已取回行数</th>"
+            "<th>设备上一共</th><th>最近更新</th></tr>" + live_rows + "</table>")
     elif working_n:
         live_html = (
-            "<h2>进行中的测试（每日增量）</h2>"
+            "<h2>正在跑的测试（每天自动补一次）</h2>"
             f"<p class='muted'>有 {working_n} 个通道正在跑测试，"
             "但还没有增量数据 —— 等采集器的下一次节拍"
             "（每天 02:00），或在盒子上手动跑 "
@@ -505,7 +505,7 @@ def render_home(root: Path, share_dir: Path | None, msg: str = "") -> bytes:
         live_html = ""
 
     body = f"""
-<div class="sub">数据目录 <code>{esc(root)}</code> ｜ 控制台 v{VERSION}</div>
+<div class="sub">数据目录 <code>{esc(root)}</code> ｜ 界面 v{VERSION}</div>
 
 <div class="banner">
   <b>这是只读界面。</b>它只读取已采集的数据并展示结果，
@@ -516,33 +516,33 @@ def render_home(root: Path, share_dir: Path | None, msg: str = "") -> bytes:
 
 <h2>采集服务状态</h2>
 <div class="cards">
-  <div class="card"><div class="k">心跳</div>
+  <div class="card"><div class="k">服务状态</div>
     <div class="v {age_cls}">{esc(age_txt)}</div></div>
-  <div class="card"><div class="k">正在测试的通道</div>
+  <div class="card"><div class="k">正在跑测试的通道</div>
     <div class="v">{esc(st.get('working_now', '—'))}</div></div>
-  <div class="card"><div class="k">已采集数据集</div>
+  <div class="card"><div class="k">已采集的数据</div>
     <div class="v">{esc(st.get('collected_datasets', len(recs)))}</div></div>
-  <div class="card"><div class="k">数据不完整</div>
+  <div class="card"><div class="k">有数据没传完</div>
     <div class="v {incomplete_cls}">{n_incomplete}</div></div>
 </div>
 <div class="sub" style="margin-top:10px">
-  服务版本 {esc(st.get('service', '—'))} ｜ 已运行 {esc(st.get('uptime_seconds', '—'))} 秒
-  ｜ 监听通道 {esc(st.get('watched_channels', '—'))} 个
+  采集程序 {esc(st.get('service', '—'))} ｜ 已运行 {esc(st.get('uptime_seconds', '—'))} 秒
+  ｜ 正在监视 {esc(st.get('watched_channels', '—'))} 个通道
 </div>
 
-<h2>数据集（{len(recs)} 个）</h2>
+<h2>已采集的数据（{len(recs)} 份）</h2>
 {table}
 
 {live_html}
-<h2>给 AI 助手的数据</h2>
+<h2>报告用到的数据</h2>
 <div class="sub">
-  共享目录 <code>{esc(share_dir or '（未配置）')}</code>。
-  重新生成后，AI 助手就能读到最新的数据集摘要。
+  数据放在 <code>{esc(share_dir or '（未配置）')}</code>。
+  重新生成后，出报告那一步就能读到最新的数据摘要。
 </div>
 <form method="post" action="/refresh">
-  <button type="submit" {"disabled" if not share_dir else ""}>刷新共享数据</button>
+  <button type="submit" {"disabled" if not share_dir else ""}>同步最新数据</button>
   <span class="muted" style="margin-left:10px">
-    只读 data/ 重新生成摘要，不重启服务、不碰测试机
+    只读数据重新生成一份摘要；不重启任何服务、不碰测试机
   </span>
 </form>
 """
@@ -761,7 +761,7 @@ echarts.init(document.getElementById('ch-dcir'), ECH_THEME, {{renderer:'svg'}})
 {brand("数据集详情", "河海大学 · 电池实验室 ｜ 单颗电芯的指标、曲线与明细")}
 <div class="sub">
   <a href="/">← 返回列表</a> ｜ 通道 <code>{esc(rec.get('channel'))}</code>
-  ｜ 测试号 <b>{esc(rec.get('testid'))}</b>
+  ｜ 测试编号 <b>{esc(rec.get('testid'))}</b>
 </div>
 
 <h2>基本信息</h2>
@@ -770,8 +770,8 @@ echarts.init(document.getElementById('ch-dcir'), ECH_THEME, {{renderer:'svg'}})
   <tr><td>设备</td><td>{esc(rec.get('devtype_name'))}（设备号 {esc(rec.get('devid'))}）</td></tr>
   <tr><td>采集时间</td><td>{esc(rec.get('collected_at'))}</td></tr>
   <tr><td>数据完整性</td><td>{"✅ 客户端确认已传完" if rec.get("upload_complete") else "⚠️ <b>未传完</b>，数据可能不完整"}
-      （明细 {esc(rec.get('detail_count', 0))} 条，工步 {esc(rec.get('step_count', 0))} 条）</td></tr>
-  <tr><td>解析器</td><td>{esc(rec.get('parser_version'))}</td></tr>
+      （逐条数据 {esc(rec.get('detail_count', 0))} 行，工步 {esc(rec.get('step_count', 0))} 条）</td></tr>
+  <tr><td>数据由哪个版本写入</td><td>{esc(rec.get('parser_version'))}</td></tr>
 </table>
 
 <h2>关键指标</h2>

@@ -44,7 +44,6 @@ def _c():
 # ============================================================================
 BRAND = "河海电池智能分析平台"
 SUB = "从测试数据到分析报告，一次点完"
-NAV = [("分析", "/ai"), ("数据", "/"), ("报告", "/reports")]
 
 # 报告产物的两个落点（进行中那份 / 正式数据集那份）。
 # ★ 唯一出处：报告页列文件（render_reports）与 console.find_report() 都按它找。
@@ -73,13 +72,13 @@ ACTIONS = [
 # 键 = console.REPORT_STAGES 里的**日志标记串**；值 = 界面上说给人听的名字。
 # 用"标记→名字"的字典（而不是按位置 zip），是因为插/删一步时名字会静默错配。
 MODULE_BY_MARK = {
-    "✓ 报告工程已同步": "环境自检 · 工程同步",
-    "── ① 重建任务包": "数据解析 · 计算指标",
-    "── ① 程序段按最新数据重填": "段落按最新数据重填",
-    "── ② AI 撰写判断类章节": "大模型撰写判断正文",
-    "── ③④ 校验": "自动校验 · 回灌重写",
-    "── ⑤ 渲染": "渲染报告",
-    "── ③ 验收闸门": "验收 · 成品自检",
+    "✓ 报告工程已同步": "检查运行环境",
+    "── ① 重建任务包": "读取数据 · 计算指标",
+    "── ① 程序段按最新数据重填": "把最新数据填进报告",
+    "── ② AI 撰写判断类章节": "大模型撰写分析结论",
+    "── ③④ 校验": "自动检查 · 不合格重写",
+    "── ⑤ 渲染": "生成报告",
+    "── ③ 验收闸门": "最后验收",
 }
 
 # 「大模型撰写分析结论」是第几个模块（1-based）—— 进度页要在那一段里放"正在写"。
@@ -183,12 +182,15 @@ body{margin:0;background:var(--bg);color:var(--fg);
 .aitop{display:flex;align-items:center;justify-content:space-between;gap:16px;
        padding:14px 0 12px;border-bottom:1px solid var(--line);flex-wrap:wrap}
 .aiside{display:flex;align-items:center;gap:10px}
-.aiside .seal{width:30px;height:30px;border-radius:8px;
+.aiside .seal{width:30px;height:30px;border-radius:8px;display:inline-block;
               background:var(--seal) center/contain no-repeat}
 .aiside b{font-size:15.5px;color:var(--ink)}
-.ainav{display:flex;gap:20px;font-size:14px}
-.ainav a{color:var(--mut);text-decoration:none;padding-bottom:13px;border-bottom:2px solid transparent}
-.ainav a.on{color:var(--accent);font-weight:600;border-bottom-color:var(--accent)}
+/* 平台名 + 校徽可点回首页；「← 返回」只在子页出现 */
+.aibrand{display:inline-flex;align-items:center;gap:10px;text-decoration:none;
+         color:inherit;border-radius:8px;padding:3px 6px;margin:-3px -6px}
+.aibrand:hover{background:var(--tint)}
+.aiback{color:var(--accent);text-decoration:none;font-size:13.5px;margin-right:6px}
+.aiback:hover{text-decoration:underline}
 .aihint{display:flex;align-items:center;gap:7px;font-size:12.5px;color:var(--mut)}
 .dot{width:8px;height:8px;border-radius:50%;display:inline-block;background:var(--ok)}
 .dot.warn{background:var(--warn)} .dot.bad{background:var(--bad)}
@@ -229,22 +231,36 @@ def _esc(v) -> str:
 
 
 def top_bar(root: Path, active: str) -> str:
-    """页头。右侧放两项**真信息**：服务心跳 + 数据截至时间（没有登录，就不放"个人中心"）。"""
+    """页头：`[← 返回] 校徽 平台名` …… 右侧两项**真信息**：服务是否正常 + 数据到什么时候。
+
+    ★ 平台名与校徽**可点**，回首页（`/ai`）——顶部那条导航取消了，页面之间的走动靠
+      "首页那三张卡进、子页「← 返回」出"（用户 2026-10-15 拍板）。
+    ★ `active` 现在只用来决定**要不要显示「← 返回」**（首页不显示）。
+    ★ 时间一律 `YYYY-MM-DD HH:MM`（原来是 ISO 的 `2026-10-15T05:45:31`，机器味太重）。
+    """
     c = _c()
     st = c.load_status(root)
     age_txt, age_cls = c.latest_status_age(st)
     cls = {"ok": "", "warn": " warn", "bad": " bad"}.get(age_cls, "")
-    nav = "".join(
-        "<a href='{}'{}>{}</a>".format(
-            _esc(href), " class='on'" if href == active else "", _esc(label))
-        for label, href in NAV)
-    return (f"<div class='aitop'><div class='aiside'>"
-            f"<div class='seal' role='img' aria-label='河海大学校徽'></div>"
-            f"<b>{_esc(BRAND)}</b></div>"
-            f"<nav class='ainav'>{nav}</nav>"
+    back = "" if active == "/ai" else "<a class='aiback' href='/ai'>← 返回</a>"
+    return (f"<div class='aitop'><div class='aiside'>{back}"
+            f"<a class='aibrand' href='/ai' title='回到首页'>"
+            f"<span class='seal' role='img' aria-label='河海大学校徽'></span>"
+            f"<b>{_esc(BRAND)}</b></a></div>"
             f"<div class='aihint'><span class='dot{cls}'></span>"
-            f"<span>服务 {_esc(age_txt)}</span>"
-            f"<span>数据截至 {_esc(st.get('updated_at') or '—')}</span></div></div>")
+            f"<span>服务正常（{_esc(age_txt)}更新）</span>"
+            f"<span>数据截至 {_esc(human_ts(st.get('updated_at')))}</span></div></div>")
+
+
+def human_ts(ts) -> str:
+    """把 ISO 时间戳（`2026-10-15T05:45:31`）写成 `2026-10-15 05:45`；认不出就原样返回。
+
+    ★ 页面上的时间一律走这里 —— ISO 那个 `T` 是给机器看的（用户 2026-10-15 指出的"机器味"）。
+    """
+    s = str(ts or "").strip()
+    if len(s) >= 16 and s[4] == "-" and s[10] in ("T", " "):
+        return f"{s[:10]} {s[11:16]}"
+    return s or "—"
 
 
 def shell(root: Path, title: str, active: str, body: str, extra_css: str = "") -> bytes:
@@ -304,7 +320,11 @@ HOME_CSS = """
 .aicardmain{background:linear-gradient(150deg,#e6f3fc,#f2f9fe);border:1px solid #cfe6f6;
             border-radius:14px;padding:16px;display:flex;flex-direction:column;
             justify-content:space-between}
-.aicard{background:var(--tint);border-radius:14px;padding:11px 13px}
+/* 三张小卡是 <a>（真入口）：去掉下划线、继承文字色，悬停给一点反馈 */
+.aicard{display:block;background:var(--tint);border-radius:14px;padding:11px 13px;
+        text-decoration:none;color:inherit;transition:background .15s ease}
+a.aicard:hover{background:#e2f0fa}
+@media (prefers-color-scheme:dark){ a.aicard:hover{background:#1f2f3d} }
 .aicardh{display:flex;align-items:center;gap:9px}
 .aicardh b{font-size:13px;color:var(--ink)}
 .aicardmain .aicardh b{font-size:15px}
@@ -578,14 +598,17 @@ def _card_body(a: dict, primary: bool, can_run: bool = True) -> str:
     head = (f"<div class='aicardh'><span class='aiico'>{_icon(a['id'])}</span>"
             f"<b>{_esc(a['title'])}</b></div>")
     body = f"<div class='aicardd'>{_esc(a['desc'])}</div>"
-    btn = ""
-    if primary:
-        if can_run:
-            btn = "<button type='button' class='aibtn' onclick='aiPick()'>开始分析</button>"
-        else:
-            btn = ("<button type='button' class='aibtn' disabled "
-                   "title='还没有采集到任何数据，无法开始分析'"
-                   ">暂无数据，无法开始</button>")
+    if not primary:
+        # ★ 三张小卡是**真入口**（用户 2026-10-15：顶部导航取消，靠这三张卡进出）——
+        #   必须是 <a>，不是看着像按钮的死 div。目标地址来自 ACTIONS（唯一出处）。
+        return (f"<a class='{cls}' data-action='{_esc(a['id'])}' href='{_esc(a['href'])}'>"
+                f"<div class='aicardtop'>{head}{body}</div></a>")
+    if can_run:
+        btn = "<button type='button' class='aibtn' onclick='aiPick()'>开始分析</button>"
+    else:
+        btn = ("<button type='button' class='aibtn' disabled "
+               "title='还没有采集到任何数据，无法开始分析'"
+               ">暂无数据，无法开始</button>")
     return (f"<div class='{cls}' data-action='{_esc(a['id'])}'>"
             f"<div class='aicardtop'>{head}{body}</div>{btn}</div>")
 
@@ -1182,7 +1205,7 @@ def metrics_html(root: Path, chs: list[str]) -> str:
         for r in rows)
     return (f"<div class='aimet' id='aimet' hidden><h5>{len(cols)} 颗电芯关键指标</h5>"
             f"<table class='aimett'><tr><th>指标</th>{head}</tr>{body}</table>"
-            f"<div class='aimetnote'>数据取自各通道「当前」那份数据集："
+            f"<div class='aimetnote'>数据取自各通道最新一次测试："
             f"{_esc(dataset_labels(root, cols))}。"
             f"⚠ 容量保持率以第 1 圈为基准；报告里的保持率以第 4 圈（化成后首个 1C 循环）为基准，"
             f"两处数字不可直接对比。比容量（mAh·g⁻¹）需要活性物质质量，本页不折算。</div></div>")

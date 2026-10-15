@@ -195,8 +195,11 @@ def test_shell() -> int:
     home = ui_ai.render_ai_home(DATA, SHARE).decode("utf-8")
     c.ok(home.startswith("<!doctype html>"), "整页 HTML（不是片段）")
     c.ok(ui_ai.BRAND in home, f"页头有平台名 {ui_ai.BRAND}")
-    for label, _ in ui_ai.NAV:
-        c.ok(label in home, f"导航项「{label}」在页头")
+    c.ok("class='ainav'" not in home, "★ 顶部导航取消了（用户 2026-10-15 拍板）")
+    c.ok("<a class='aibrand' href='/ai'" in home, "★ 平台名/校徽可点回首页")
+    _sub = ui_ai.render_reports(DATA, SHARE).decode("utf-8")
+    c.ok("<a class='aiback' href='/ai'>← 返回</a>" in _sub, "★ 子页有「← 返回」")
+    c.ok("class='aiback'" not in home, "首页自己不要「← 返回」")
     c.ok(home.count("data:image/png;base64,") == 1, "★ 校徽整页只内嵌一份")
     c.ok("个人中心" not in home, "★ 没有假「个人中心」")
     c.ok("<footer" in home and "河海大学" in home, "页脚仍在")
@@ -225,9 +228,9 @@ def test_modules() -> int:
     real = [m for m, _ in console.REPORT_STAGES]
     c.ok([m for m, _ in mods] == real, "★ 标记逐个来自 REPORT_STAGES 且顺序一致", str(mods))
     # ★ 钉住具体映射：错配时这两条会当场红（旧写法是恒真的，等于没测）
-    c.ok(dict(mods).get("✓ 报告工程已同步") == "环境自检 · 工程同步",
-         "第一条：工程同步 → 环境自检 · 工程同步")
-    c.ok(dict(mods).get("── ② AI 撰写判断类章节") == "大模型撰写判断正文",
+    c.ok(dict(mods).get("✓ 报告工程已同步") == "检查运行环境",
+         "第一条：工程同步 → 检查运行环境（说人话版）")
+    c.ok(dict(mods).get("── ② AI 撰写判断类章节") == "大模型撰写分析结论",
          "大模型那一步的名字钉住了")
     c.ok(len(mods) == len(real), f"模块数一致（{len(mods)}）")
     # ★ 标记对不上时必须当场报错，不许静默
@@ -617,6 +620,43 @@ def test_live_text() -> int:
     os.utime(p, (old, old))
     c.ok(console.live_text(share) == "", "★ 超过 5 秒没更新 → 当空（不显示陈旧内容）")
     shutil.rmtree(share, ignore_errors=True)
+    return c.report()
+
+
+def _visible(html: str) -> str:
+    """页面正文（去掉 <style>/<script>）—— 查文案时用。"""
+    t = re.sub(r"<style[\s\S]*?</style>", "", html)
+    return re.sub(r"<script[\s\S]*?</script>", "", t)
+
+
+def test_no_jargon() -> int:
+    """★ 界面文案里不许再有"计算机味的词"（用户 2026-10-15：所有呈现的页面都不能有）。
+
+    ★ 只查**界面自己写的字**（服务端渲染出来的正文）。"思考过程"里那些行是**程序的原话**、
+      由 JS 在运行时插进来，服务端 HTML 里根本没有，也**故意不查**（用户拍板 a+c）。
+    """
+    c = Checker()
+    print(BAR); print("㉘ 说人话：界面文案里不许有这些词"); print(BAR)
+    banned = ["心跳", "监听通道", "每日增量", "渲染报告", "回灌", "成品自检",
+              "共享目录", "给 AI 助手", "AI 助手", "数据集摘要", "已拉行数",
+              "设备端总数", "明细行数", "数据完整", "测试号", "控制台 v",
+              "工程同步", "数据解析", "段落按最新数据重填", "验收 · 成品自检"]
+    pages = {
+        "/ai": ui_ai.render_ai_home(DATA, SHARE),
+        "/ai/run": ui_ai.render_ai_run(DATA, SHARE, {"a": "10-1", "b": "10-2"}),
+        "/reports": ui_ai.render_reports(DATA, SHARE),
+        "/": console.render_home(DATA, SHARE),
+    }
+    for name, raw in pages.items():
+        body = _visible(raw.decode("utf-8"))
+        for w in banned:
+            c.ok(w not in body, f"{name} 文案里没有「{w}」")
+    # 页头时间不许是 ISO（机器味）
+    home = ui_ai.render_ai_home(DATA, SHARE).decode("utf-8")
+    c.ok(re.search(r"数据截至 \d{4}-\d{2}-\d{2} \d{2}:\d{2}", home) is not None,
+         "★ 页头时间是「YYYY-MM-DD HH:MM」（不是 ISO 的 T）")
+    c.ok("T05:" not in home and "T0" not in home.split("数据截至")[1][:22],
+         "★ 页头时间字符串里没有那个 T")
     return c.report()
 
 
@@ -1601,7 +1641,7 @@ def test_data_and_reports() -> int:
         c.ok(ui_ai.BRAND in home, "★ 数据页用了新外壳（新品牌名）")
         c.ok("只读界面" in home and "不会对测试机发任何命令" in home,
              "★ 数据页仍明确写着「只读、不操作测试机」")
-        c.ok("刷新共享数据" in home, "数据页仍能刷新共享数据")
+        c.ok("同步最新数据" in home, "数据页仍能同步最新数据（原「刷新共享数据」）")
         c.ok("27-188-10-1" in home and "D:测试数据黄坤1" in home, "数据集仍然列出来")
         body = home.split("<body", 1)[-1]
         c.ok("#0f1720" not in body, "★ 数据页不再有黑底日志面板")
@@ -1760,7 +1800,7 @@ if __name__ == "__main__":
     rc = (test_shell() | test_modules() | test_routes() | test_home()
           | test_chat_contract() | test_chat_routing() | test_chat_wired()
           | test_pick_panel() | test_pick_panel_empty() | test_run_start()
-          | test_run_page() | test_live_text() | test_run_page_aimods()
+          | test_run_page() | test_live_text() | test_no_jargon() | test_run_page_aimods()
           | test_run_js_behaviour() | test_aimods_escaping()
           | test_metrics() | test_metrics_newest_dataset() | test_metrics_in_page()
           | test_figures()

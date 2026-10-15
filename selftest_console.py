@@ -191,7 +191,7 @@ def main() -> int:
         c.ok(code == 200, "首页返回 200")
         c.ok("只读界面" in home, "首页明确写着「这是只读界面」")
         c.ok("不会对测试机发任何命令" in home, "首页说明不会向测试机发命令")
-        c.ok("刷新共享数据" in home, "提供了刷新共享数据的入口")
+        c.ok("同步最新数据" in home, "提供了同步最新数据的入口（原「刷新共享数据」）")
 
         print()
         print(BAR)
@@ -213,20 +213,20 @@ def main() -> int:
         c.ok("17.24" in home, "★ 没有 steps.csv 时退回读缓存值（17.24%）")
         c.ok("17.24" in home, "第二个数据集的保持率也在")
         c.ok("未传完" in home, "未传完的数据集有警示")
-        c.ok("心跳" in home, "显示心跳")
+        c.ok("服务状态" in home, "显示服务状态（原「心跳」）")
 
         print()
         print(BAR)
-        print("③b ★ 进行中的测试（每日增量，live 区）")
+        print("③b ★ 正在跑的测试（原「进行中的测试（每日增量）」，live 区）")
         print(BAR)
-        c.ok("进行中的测试" in home, "首页有「进行中的测试」栏目")
+        c.ok("正在跑的测试" in home, "首页有「正在跑的测试」栏目")
         c.ok("27-188-10-2" in home and "263" in home,
              "显示了 live 里的通道和测试号")
         c.ok("4,921" in home or "4921" in home, "显示了已拉行数")
         c.ok("与正式数据集相互独立" in home,
              "★ 说明了 live 和正式数据集的关系（口径不掺水）")
         # 坏的水位文件不能拖垮页面，也不能把坏数据当进度显示
-        c.ok(home.count("进行中的测试") >= 1, "页面正常渲染（坏文件没拖垮它）")
+        c.ok(home.count("正在跑的测试") >= 1, "页面正常渲染（坏文件没拖垮它）")
         import re as _re
         live_rows = _re.findall(r"<tr><td>(27-188-10-\d)</td><td>(\d+)</td>", home)
         c.ok(("27-188-10-3", "265") not in live_rows,
@@ -250,7 +250,7 @@ def main() -> int:
         # 所以必须显式标出来，而不是把数字直白地摆在那里。
         c.ok("⚠️ 17.24 %" in home, "★ 列表上那颗带问号的保持率标了 ⚠️")
         c.ok("化成" in home and "疑似" in home, "★ 列表下面解释了为什么带问号")
-        c.ok("1</b> 个数据集" in home, "★ 统计了有几个数据集带问号")
+        c.ok("1</b> 份数据" in home, "★ 统计了有几份数据带问号")
         code2, det2 = get(base + "/dataset?channel=27-188-10-2&testid=244")
         c.ok(code2 == 200, "带警告的数据集详情页返回 200")
         c.ok("要打个问号" in det2, "★ 详情页在指标表下面给了完整说明")
