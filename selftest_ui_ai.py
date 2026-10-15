@@ -492,11 +492,25 @@ def test_run_start() -> int:
         d3 = _json_of(js3)
         c.ok(d3 is not None and d3.get("ok") is True, "★ 合法四通道 → 起任务成功", js3)
         st = {}
-        for _ in range(150):
+        for _ in range(450):                      # 90 秒：拉 bash 慢的机器上也够（原来 30 秒）
             st = _json_of(get(base + "/report/status?since=0")[1]) or {}
             if st.get("state") != "running":
                 break
             time.sleep(0.2)
+        if st.get("state") != "done":
+            # ★ 卡住时把现场打出来 —— 这条偶发过一次（state=running 且日志空），
+            #   当时没留下证据、事后复现不出来。下次一出现就能直接看出卡在哪。
+            _lp, _sp = console.report_paths(DATA)
+            print("  ---- 诊断：任务没在 90 秒内跑完 ----")
+            print("  状态:", json.dumps(st, ensure_ascii=False)[:200])
+            for _p in (_sp, _lp):
+                try:
+                    print(f"  {_p.name}: {_p.stat().st_size} 字节")
+                    if _p.suffix == ".log":
+                        print("    尾部:", repr(_p.read_text(encoding='utf-8', errors='replace')[-300:]))
+                except OSError as e:
+                    print(f"  {_p.name}: 读不到（{e}）")
+            print("  夹具脚本在不在:", (SHARE / "换通道出报告.sh").exists())
         c.ok(st.get("state") == "done", f"★ 假任务跑完（state={st.get('state')}）", str(st.get("state")))
         c.ok(st.get("stage") == len(console.REPORT_STAGES) - 1,
              f"★ 阶段推进到最后一格（stage={st.get('stage')}）", str(st.get("stage")))
@@ -748,6 +762,7 @@ def test_dataset_page() -> int:
     _shell_tail = ui_ai.SHELL_CSS.rsplit("__SEAL__", 1)[1]
     c.ok(html.index(ui_ai.DETAIL_CSS) > html.index(_shell_tail),
          "★ 详情页样式拼在外壳样式**之后**（页面专属的覆盖才赢）")
+    c.ok(no_md_asterisks(html), "★ 详情页正文里没有裸 `**`（B8：会被原样显示出来）")
     return c.report()
 
 

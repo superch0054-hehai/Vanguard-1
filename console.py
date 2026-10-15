@@ -764,7 +764,7 @@ echarts.init(document.getElementById('ch-main'), ECH_THEME, {{renderer:'svg'}})
 echarts.init(document.getElementById('ch-dcir'), ECH_THEME, {{renderer:'svg'}})
        .setOption({json.dumps(opt_dcir, ensure_ascii=False)});
 </script>
-<p class="muted">⚠️ DCIR 那一栏的**单位存疑**：协议标称 mΩ，但实测值在 10⁶ 量级、
+<p class="muted">⚠️ DCIR 那一栏的「单位存疑」：协议标称 mΩ，但实测值在 10⁶ 量级、
 按 mΩ 算相当于上万欧姆，明显不合理。详见数据目录里 README 的字段字典。</p>
 """
         else:
