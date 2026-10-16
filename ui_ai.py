@@ -812,8 +812,9 @@ function aiEsc(s){
                   .replace(/'/g,'&#39;');
 }
 var AIA_T = null, AIA_PEND = '';
-/* 首页一打开就盯着"有没有助手交过来的请求" */
+/* 首页一打开就盯着"有没有助手交过来的请求"、并绑好回车发送 */
 try { aiConfirmPoll(); } catch (e) {}
+try { aiBindEnter(); } catch (e) {}
 /* ★ 只在加载时采样一次：会话中途改系统设置不生效 —— 可接受，不值得为它挂 media 监听。 */
 var AIA_REDUCED = !!(window.matchMedia
       && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
@@ -913,6 +914,17 @@ function aiClearQ(){
   if (!el) return;
   el.value = "";
   try { el.focus(); } catch (e) {}
+}
+/* 回车=发送（Shift+回车不拦）—— ★ 放在这里而不是内联 script：
+   一是前端行为都收在一处，二是 Node 桩能直接跑它（内联那段桩里跑不到）。
+   ⚠ 自动化点击/按键**送不进真键盘事件**（2026-10-16 实测 press("Enter") 页面收不到 keydown），
+     所以这条只能靠桩里的"注册了没、调了会不会发"来钉。 */
+function aiBindEnter(){
+  var el = document.getElementById('aigq');
+  if (!el || !el.addEventListener) return;
+  el.addEventListener('keydown', function(e){
+    if (e && e.key === 'Enter' && !e.shiftKey){ e.preventDefault(); aiAsk(); }
+  });
 }
 function aiAsk(){
   var el = document.getElementById('aigq'), m = document.getElementById('aimsg');
@@ -1025,9 +1037,6 @@ def render_ai_home(root: Path, share_dir) -> bytes:
         f"<div class='aigq'><input id='aigq' type='text' autocomplete='off' "
         f"placeholder='请输入您的问题或指令…'>"
         f"<button id='aisend' type='button' title='发送' onclick='aiAsk()'>➤</button></div>"
-        # ★ 回车就发送（2026-10-16 用户按回车没反应 —— 别的聊天应用都能回车发）
-        f"<script>document.getElementById('aigq').addEventListener('keydown',"
-        f"function(e){{if(e.key==='Enter'&&!e.shiftKey){{e.preventDefault();aiAsk();}}}});</script>"
         f"<div class='aiqtip'>提示：可以输入“生成 SOH 分析报告”、“查看电池数据”…"
         f"　<a href='#' id='ainew' onclick='aiNewChat();return false;'>开始新对话</a></div>"
         # ★ 回话区紧挨着输入框（用户 2026-10-16 指出：原来排在"快捷操作"**下面**，

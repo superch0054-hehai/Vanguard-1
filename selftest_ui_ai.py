@@ -2163,6 +2163,8 @@ function boot(frames) {
       querySelectorAll: () => [],
       setAttribute: () => {}, getAttribute: () => null,
       focus: () => {},                    /* aiNewChat 会把焦点还给输入框 */
+      _handlers: {},
+      addEventListener: (t, fn) => { (el._handlers[t] = el._handlers[t] || []).push(fn); },
     };
     let html = ''; el._writes = 0;
     Object.defineProperty(el, 'innerHTML', {
@@ -2261,6 +2263,15 @@ const out = {};
   out.quick_after_new = String(h.els.aiquick.style.display || '');
   out.msg_after_new = h.els.aimsg.innerHTML;
 }
+{ /* ④' 回车=发送：绑上了没？调它会不会真发出去？ */
+  const h = boot([ev('delta', { text: '好' }), ev('done', { text: '好', actions: [] })]);
+  out.enter_bound = !!((h.els.aigq._handlers || {}).keydown || []).length;
+  h.els.aigq.value = '回车发一句';
+  /* 真键盘事件送不进自动化，但桩里可以直接叫那个回调 —— 等价于按了回车 */
+  const e = { key: 'Enter', shiftKey: false, preventDefault: () => { out.enter_prevented = true; } };
+  ((h.els.aigq._handlers || {}).keydown || []).forEach((fn) => fn(e));
+  out.enter_q_after = h.els.aigq.value;      /* 发出即清空 */
+}
 { /* ⑤ 待确认条：有请求就显示（说人话 + 两个按钮），没请求就藏起来 */
   const h = boot([ev('done', { text: '好', actions: [] })]);
   h.ctx.aiConfirmRender({ ch_a: '10-1', ch_b: '10-2', ch_c: '10-3', ch_d: '10-4' }, false);
@@ -2347,6 +2358,10 @@ def test_home_js_ask_behaviour() -> int:
     c.ok(o["quick_before"] == "" and o["quick_asking"] == "none",
          "★★ 一提问就把「快捷操作」卡收起来（不与指路按钮重复）",
          "before=%r asking=%r" % (o["quick_before"], o["quick_asking"]))
+    # ★ 回车=发送（用户 2026-10-16 按回车没反应；自动化送不进真键盘事件，所以用桩直接叫回调）
+    c.ok(o["enter_bound"] and o["enter_q_after"] == "" and o.get("enter_prevented") is True,
+         "★★ 回车能发送（绑在输入框上，且发出即清空）",
+         f"bound={o['enter_bound']} 回车后输入框={o['enter_q_after']!r}")
     # ★★ 待确认条（助手"想请你出报告" → 人点头才跑）。文案说人话、两个按钮都在。
     c.ok(o["confirm_shown"]["hidden"] is False and "10-1 vs 10-2" in o["confirm_shown"]["html"]
          and "10-3 vs 10-4" in o["confirm_shown"]["html"] and "长循环" in o["confirm_shown"]["html"]
