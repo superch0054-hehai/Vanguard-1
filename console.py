@@ -1184,16 +1184,19 @@ class Handler(BaseHTTPRequestHandler):
             if not pend:
                 self._json({"ok": False, "msg": "这个请求已经处理过了（或已过期）。"})
                 return
-            a, b = pend.get("ch_a", ""), pend.get("ch_b", "")
+            # ★ 四颗都要：两条对（长循环 a/b、倍率 c/d）—— 只给两颗会出一份**没有倍率那对**
+            #   的报告，而闸门抓不到（不是占位符）。实测踩过（用户一眼看出来的）。
+            four = [str(pend.get(k, "")).strip() for k in ("ch_a", "ch_b", "ch_c", "ch_d")]
             known = {short_channel(str(r.get("channel") or ""))
                      for r in load_manifest(self.data_dir)}
-            if a not in known or b not in known or a == b:
+            if len(set(four)) != 4 or any(x not in known for x in four):
                 mcp_actions.clear_pending(self.data_dir)
-                self._json({"ok": False, "msg": f"请求里的通道现在不可用（{a} vs {b}），已作废。"})
+                self._json({"ok": False,
+                            "msg": f"请求里的通道现在不可用（{'、'.join(four)}），已作废。"})
                 return
             # ★ source 必须是入口脚本认的那三个值之一（否则它当场 rc=2）；谁提的另记
-            ok, msg = report_start(self.data_dir, self.share_dir, a, b, "auto",
-                                   requested_by="agent")
+            ok, msg = report_start(self.data_dir, self.share_dir, four[0], four[1], "auto",
+                                   ch_c=four[2], ch_d=four[3], requested_by="agent")
             if ok:
                 mcp_actions.clear_pending(self.data_dir)
             self._json({"ok": ok, "msg": msg})

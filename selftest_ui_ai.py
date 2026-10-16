@@ -957,20 +957,32 @@ def test_mcp_actions() -> int:
     import mcp_actions as M2
     M2.clear_pending(DATA)
     r9 = req("tools/call", 9, {"name": "lab_request_report",
-                              "arguments": {"ch_a": "10-1", "ch_b": "不存在"}})
+                              "arguments": {"ch_a": "10-1", "ch_b": "10-2",
+                                            "ch_c": "10-3", "ch_d": "不存在"}})
     t9 = r9["result"]["content"][0]["text"]
     c.ok("没有通道 不存在" in t9 and "10-1" in t9 and not M2.read_pending(DATA),
          "★★ 通道不存在 → 当场拒绝、**不落请求**（不许让人在一个假的对比上点确认）", t9[:80])
     r10 = req("tools/call", 10, {"name": "lab_request_report",
-                                "arguments": {"ch_a": "10-1", "ch_b": "10-1"}})
-    c.ok("不能是同一个" in r10["result"]["content"][0]["text"] and not M2.read_pending(DATA),
-         "★ 两个通道相同 → 拒绝（报告要对比两颗）", r10["result"]["content"][0]["text"][:60])
+                                "arguments": {"ch_a": "10-1", "ch_b": "10-1",
+                                              "ch_c": "10-3", "ch_d": "10-4"}})
+    c.ok("重复" in r10["result"]["content"][0]["text"] and not M2.read_pending(DATA),
+         "★ 四颗里有重复 → 拒绝（每对的实验样与对比样要是不同的电芯）",
+         r10["result"]["content"][0]["text"][:60])
+    # ★ 报告是**两条对、四颗通道**（少给 c/d 会出一份没有倍率那对的报告，闸门抓不到）
+    r10b = req("tools/call", 12, {"name": "lab_request_report",
+                                 "arguments": {"ch_a": "10-1", "ch_b": "10-2"}})
+    c.ok("倍率·实验样" in r10b["result"]["content"][0]["text"]
+         and not M2.read_pending(DATA),
+         "★★ 只给两颗 → 拒绝并指出缺哪一颗（一份报告要四颗）",
+         r10b["result"]["content"][0]["text"][:80])
     r11 = req("tools/call", 11, {"name": "lab_request_report",
-                                "arguments": {"ch_a": "10-1", "ch_b": "10-2"}})
+                                "arguments": {"ch_a": "10-1", "ch_b": "10-2",
+                                              "ch_c": "10-3", "ch_d": "10-4"}})
     t11 = r11["result"]["content"][0]["text"]
     _pd = M2.read_pending(DATA)
-    c.ok(_pd.get("ch_a") == "10-1" and _pd.get("ch_b") == "10-2",
-         "★ 合法请求 → 落一条待确认（谁都没开始跑）", str(_pd)[:90])
+    c.ok([_pd.get(k) for k in ("ch_a", "ch_b", "ch_c", "ch_d")]
+         == ["10-1", "10-2", "10-3", "10-4"],
+         "★ 合法请求 → 落一条待确认，四颗都在（谁都没开始跑）", str(_pd)[:110])
     c.ok("还没有开始跑" in t11 and "点「开始生成」" in t11,
          "★★ 文案说清「还没开始」并指向页面上那一下（不许说已开始）", t11[:110])
     c.ok("lab_request_report" in M.tool_names() and
@@ -1177,7 +1189,7 @@ def test_agent_action_confirm() -> int:
     import mcp_actions as M
 
     # 夹具里真实存在的两个通道（短名）—— 请求必须用真的，别再写一个假名单
-    _SHORT_A, _SHORT_B = "10-1", "10-2"
+    _SHORT_A, _SHORT_B, _SHORT_C, _SHORT_D = "10-1", "10-2", "10-3", "10-4"
     _clear_report_state()
     M.clear_pending(DATA)
     port = free_port(); base = f"http://127.0.0.1:{port}"
@@ -1189,7 +1201,7 @@ def test_agent_action_confirm() -> int:
         c.ok(q0 == {"pending": {}, "running": False}, "没请求时 /ai/pending 回空", str(q0))
 
         # ① 登记一条（模拟 agent 调的）
-        M.write_pending(DATA, {"ch_a": _SHORT_A, "ch_b": _SHORT_B,
+        M.write_pending(DATA, {"ch_a": _SHORT_A, "ch_b": _SHORT_B, "ch_c": _SHORT_C, "ch_d": _SHORT_D,
                                "requested_at": "2026-01-01 00:00:00", "source": "agent"})
         q1 = json.loads(get(base + "/ai/pending")[1])
         c.ok(q1["pending"].get("ch_a") and q1["running"] is False,
@@ -1205,6 +1217,7 @@ def test_agent_action_confirm() -> int:
         # ③ 再登记 + 人点确认：起任务（走的是与首页浮层同一条 report_start）
         add_fake_entry()
         M.write_pending(DATA, {"ch_a": _SHORT_A, "ch_b": _SHORT_B,
+                               "ch_c": _SHORT_C, "ch_d": _SHORT_D,
                                "requested_at": "2026-01-01 00:00:00", "source": "agent"})
         r_go = json.loads(post(base + "/ai/report-approve")[1])
         st = console.report_state(DATA)
@@ -2237,16 +2250,16 @@ const out = {};
 }
 { /* ⑤ 待确认条：有请求就显示（说人话 + 两个按钮），没请求就藏起来 */
   const h = boot([ev('done', { text: '好', actions: [] })]);
-  h.ctx.aiConfirmRender({ ch_a: '10-1', ch_b: '10-2' }, false);
+  h.ctx.aiConfirmRender({ ch_a: '10-1', ch_b: '10-2', ch_c: '10-3', ch_d: '10-4' }, false);
   out.confirm_shown = { hidden: !!(h.els.aiconfirm.hidden), html: h.els.aiconfirm.innerHTML };
   h.ctx.aiConfirmRender(null, false);
   out.confirm_hidden = { hidden: !!(h.els.aiconfirm.hidden), html: h.els.aiconfirm.innerHTML };
-  h.ctx.aiConfirmRender({ ch_a: '10-1', ch_b: '10-2' }, true);   /* 已有任务在跑 */
+  h.ctx.aiConfirmRender({ ch_a: '10-1', ch_b: '10-2', ch_c: '10-3', ch_d: '10-4' }, true);
   out.confirm_running = h.els.aiconfirm.innerHTML;
   /* ★★ 同样内容再画一次**不许动 DOM**：每 3 秒重建会把用户正要点的按钮换掉
      （实测：自动化点击卡在"等待按钮"；真人手快也会点空）。数 innerHTML 被写了几次。 */
   var _w0 = h.els.aiconfirm._writes;
-  h.ctx.aiConfirmRender({ ch_a: '10-1', ch_b: '10-2' }, true);   /* 同样的内容再来一次 */
+  h.ctx.aiConfirmRender({ ch_a: '10-1', ch_b: '10-2', ch_c: '10-3', ch_d: '10-4' }, true);
   out.confirm_same_again = { before: _w0, after: h.els.aiconfirm._writes };
 }
 console.log('RESULT ' + JSON.stringify(out));
@@ -2318,6 +2331,8 @@ def test_home_js_ask_behaviour() -> int:
          "before=%r asking=%r" % (o["quick_before"], o["quick_asking"]))
     # ★★ 待确认条（助手"想请你出报告" → 人点头才跑）。文案说人话、两个按钮都在。
     c.ok(o["confirm_shown"]["hidden"] is False and "10-1 vs 10-2" in o["confirm_shown"]["html"]
+         and "10-3 vs 10-4" in o["confirm_shown"]["html"] and "长循环" in o["confirm_shown"]["html"]
+         and "倍率" in o["confirm_shown"]["html"]
          and "id='aicgo'" in o["confirm_shown"]["html"]
          and "id='aicno'" in o["confirm_shown"]["html"]
          and "开始生成" in o["confirm_shown"]["html"],

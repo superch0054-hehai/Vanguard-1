@@ -183,15 +183,18 @@ TOOLS = (
     },
     {
         "name": "lab_request_report",
-        "description": ("请求平台生成一份 SOH 分析报告（给两颗电芯：长循环的实验样与对比样）。"
-                        "**只登记请求，不会立刻开跑** —— 使用者在页面上点确认后才开始。"),
+        "description": ("请求平台生成一份 SOH 分析报告。**一份报告要四颗通道（两条对）**："
+                        "长循环那对（ch_a 实验样 / ch_b 对比样）＋ 倍率那对（ch_c 实验样 / ch_d 对比样）。"
+                        "只登记请求，**不会立刻开跑** —— 使用者在页面上点确认后才开始。"),
         "inputSchema": {
             "type": "object",
             "properties": {
-                "ch_a": {"type": "string", "description": "实验样通道短名，例如 10-1"},
-                "ch_b": {"type": "string", "description": "对比样通道短名，例如 10-2"},
+                "ch_a": {"type": "string", "description": "长循环 · 实验样 通道短名，例如 10-1"},
+                "ch_b": {"type": "string", "description": "长循环 · 对比样 通道短名，例如 10-2"},
+                "ch_c": {"type": "string", "description": "倍率 · 实验样 通道短名，例如 10-3"},
+                "ch_d": {"type": "string", "description": "倍率 · 对比样 通道短名，例如 10-4"},
             },
-            "required": ["ch_a", "ch_b"],
+            "required": ["ch_a", "ch_b", "ch_c", "ch_d"],
             "additionalProperties": False,
         },
         # ★ 它**不是只读**（会写一条待确认请求）—— 如实标 true 会让客户端以为没副作用。
@@ -202,7 +205,8 @@ TOOLS = (
         #   若按注解推成 ask，QwenPaw 会**阻塞等 300 秒**（实测）⇒ 演示先卡住再报连不上。
         #   所以这里的 allow 不是"放松"，是"把闸门放在正确的地方"（我们页面上那一下）。
         "policy_effect": "allow",
-        "handler": lambda root, args: tool_request_report(root, args.get("ch_a", ""), args.get("ch_b", "")),
+        "handler": lambda root, args: tool_request_report(root, args.get("ch_a", ""), args.get("ch_b", ""),
+                                                           args.get("ch_c", ""), args.get("ch_d", "")),
     },
 )
 
@@ -245,27 +249,43 @@ def clear_pending(root: Path) -> None:
         pass
 
 
-def tool_request_report(root: Path, ch_a: str, ch_b: str) -> str:
+def tool_request_report(root: Path, ch_a: str, ch_b: str,
+                        ch_c: str = "", ch_d: str = "") -> str:
     """登记一条"请平台生成报告"的请求（**不启动任何东西**），等人在页面上确认。
 
+    ★ **一份报告要四颗通道**（两条对）——与首页那个"确认这次对比的四个通道"浮层一致：
+        · a/b = 长循环那对（实验样 / 对比样）
+        · c/d = 倍率那对（实验样 / 对比样）
+      ⚠ 少给 c/d 会出一份**没有倍率那对**的报告（"倍率"那节全是"数据未到"），
+        而**验收闸门抓不到**（它不是占位符）—— 2026-10-16 我用两通道试过，
+        真机上就出了这么一份，用户一眼看出来的。所以这里**必须四颗**。
+
     通道必须真存在（拿 manifest 校验）——不能让 agent 编一个通道名，
-    让人在一个不存在的对比上点确认。两个通道还必须不同。
+    让人在一个不存在的对比上点确认；四颗还不能重复。
     """
     import console
-    a, b = str(ch_a or "").strip(), str(ch_b or "").strip()
-    if not a or not b:
-        return "要生成报告得先给两个通道（实验样与对比样），比如 10-1 和 10-2。"
-    if a == b:
-        return f"两个通道不能是同一个（都是 {a}）——报告要对比两颗不同的电芯。"
+    vals = {"长循环·实验样": ch_a, "长循环·对比样": ch_b,
+            "倍率·实验样": ch_c, "倍率·对比样": ch_d}
+    vals = {k: str(v or "").strip() for k, v in vals.items()}
+    miss = [k for k, v in vals.items() if not v]
+    if miss:
+        return (f"报告要**四颗**通道（两条对）：{'、'.join(miss)} 还没给。"
+                f"长循环那对是 a/b、倍率那对是 c/d，比如 10-1 / 10-2 / 10-3 / 10-4。")
+    given = list(vals.values())
+    dup = sorted({x for x in given if given.count(x) > 1})
+    if dup:
+        return f"四颗通道里 {'、'.join(dup)} 重复了 —— 每条对的实验样与对比样要是**不同的**电芯。"
     known = sorted({console.short_channel(str(r.get("channel") or ""))
                     for r in console.load_manifest(root)})
-    bad = [x for x in (a, b) if x not in known]
+    bad = [x for x in given if x not in known]
     if bad:
         return (f"没有通道 {'、'.join(bad)}。本实验室目前在用的通道是："
                 f"{'、'.join(known) if known else '（一份数据都还没有）'}。")
-    write_pending(root, {"ch_a": a, "ch_b": b, "requested_at": time.strftime("%Y-%m-%d %H:%M:%S"),
-                         "source": "agent"})
-    return (f"已把请求交给平台：生成 {a} vs {b} 的分析报告。"
+    write_pending(root, {"ch_a": vals["长循环·实验样"], "ch_b": vals["长循环·对比样"],
+                         "ch_c": vals["倍率·实验样"], "ch_d": vals["倍率·对比样"],
+                         "requested_at": time.strftime("%Y-%m-%d %H:%M:%S"), "source": "agent"})
+    return (f"已把请求交给平台：{vals['长循环·实验样']} vs {vals['长循环·对比样']}（长循环）"
+            f"＋ {vals['倍率·实验样']} vs {vals['倍率·对比样']}（倍率），共四颗。"
             f"**这还没有开始跑** —— 请让使用者在页面上点「开始生成」来确认；"
             f"在确认之前不要说报告已经开始或已经生成。")
 

@@ -834,13 +834,17 @@ function aiConfirmRender(p, running){
   if (!el) return;
   /* ★ 只在**内容变了**才重建 DOM：每 3 秒重建一次会把用户正要点的那个按钮换掉
      （实测：自动化点击卡在"等待按钮"，真人手快也会点空）。 */
-  var sig = (p && p.ch_a && p.ch_b) ? (p.ch_a + "|" + p.ch_b + "|" + (running ? "r" : "-")) : "";
+  var sig = (p && p.ch_a && p.ch_b)
+          ? [p.ch_a, p.ch_b, p.ch_c || "", p.ch_d || "", running ? "r" : "-"].join("|") : "";
   if (sig === AIC_SIG) return;
   AIC_SIG = sig;
   if (!sig){ el.hidden = true; el.innerHTML = ""; return; }
   el.hidden = false;
-  el.innerHTML = "<div>分析助手想生成一份报告：<b>" + aiEsc(p.ch_a) + " vs " + aiEsc(p.ch_b)
-               + "</b>（约 1 分钟，过程可见）"
+  /* 一份报告是**两条对、四颗通道**（报告里那两对是分开的：长循环 + 倍率） */
+  var pairs = "长循环 <b>" + aiEsc(p.ch_a) + " vs " + aiEsc(p.ch_b) + "</b>";
+  if (p.ch_c && p.ch_d) pairs += "　倍率 <b>" + aiEsc(p.ch_c) + " vs " + aiEsc(p.ch_d) + "</b>";
+  el.innerHTML = "<div>分析助手想生成一份报告：" + pairs
+               + "（共四颗，约 1 分钟，过程可见）"
                + (running ? "<br><span class='muted'>不过现在正有一份在跑，先等它跑完。</span>" : "")
                + "</div><div class='btns'>"
                + "<button type='button' id='aicgo'" + (running ? " disabled" : "") + ">开始生成</button>"

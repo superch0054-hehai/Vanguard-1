@@ -74,6 +74,26 @@ def make_fake_data() -> None:
                         for i in range(1, 13)]},
         },
     ]
+    # ★ 2026-10-16 补两条：一份报告要**四颗**通道（长循环 a/b + 倍率 c/d），
+    #   夹具只有 10-1/10-2 就测不了那条路（真机上 10-3/10-4 本来就在用）。
+    recs += [
+        {"key": "27-188-10-3|265", "channel": "27-188-10-3", "devtype": 27,
+         "devtype_name": "BTS85", "devid": 188, "subdevid": 10, "chlid": 3,
+         "testid": "265", "barcode": "D:倍率实验样",
+         "collected_at": "2026-09-25T13:54:00", "upload_complete": True,
+         "step_count": 3, "detail_count": 900, "dir": "channel=27-188-10-3/testid=265",
+         "parser_version": "collector 1.0",
+         "soh": {"available": True, "cycle_count": 78, "cycle_range": [1, 78],
+                 "capacity_retention_pct": 85.49}},
+        {"key": "27-188-10-4|266", "channel": "27-188-10-4", "devtype": 27,
+         "devtype_name": "BTS85", "devid": 188, "subdevid": 10, "chlid": 4,
+         "testid": "266", "barcode": "D:倍率对比样",
+         "collected_at": "2026-09-25T13:55:00", "upload_complete": True,
+         "step_count": 3, "detail_count": 900, "dir": "channel=27-188-10-4/testid=266",
+         "parser_version": "collector 1.0",
+         "soh": {"available": True, "cycle_count": 78, "cycle_range": [1, 78],
+                 "capacity_retention_pct": 90.81}},
+    ]
     lines = [json.dumps(r, ensure_ascii=False) for r in recs]
     lines.append("{ 这不是合法 JSON —— 坏行应该被跳过，而不是让界面崩掉")
     lines.append("")
@@ -235,8 +255,11 @@ def main() -> int:
         c.ok(home.count("正在跑的测试") >= 1, "页面正常渲染（坏文件没拖垮它）")
         import re as _re
         live_rows = _re.findall(r"<tr><td>(27-188-10-\d)</td><td>(\d+)</td>", home)
-        c.ok(("27-188-10-3", "265") not in live_rows,
-             "★ 损坏的水位条目被跳过（不显示假进度）")
+        # ★ 2026-10-16：夹具里 10-3/265 现在是**正式数据集**（补倍率那对用的），
+        #   所以不能再用"它不该出现在进行中列表"判坏水位 —— 改成断言**坏那份的进度没被显示**
+        #   （坏文件里是 "{ 这不是 JSON"，跳过了就不会有它的行数/总数）。
+        c.ok("这不是 JSON" not in home and home.count("正在跑的测试") <= 1,
+             "★ 损坏的水位条目被跳过（没把坏数据当进度显示）", str(live_rows[:2]))
         c.ok(("27-188-10-2", "263") in live_rows, "正常条目显示了")
 
         print()
@@ -329,8 +352,9 @@ def main() -> int:
         c.ok(code == 200, "/api/overview 返回 200")
         try:
             obj = json.loads(js)
-            c.ok(isinstance(obj.get("datasets"), list) and len(obj["datasets"]) == 2,
-                 "API 里正好 2 个数据集（坏行被跳过）")
+            # ★ 夹具 2026-10-16 补了倍率那对（10-3/265、10-4/266）→ 4 份
+            c.ok(isinstance(obj.get("datasets"), list) and len(obj["datasets"]) == 4,
+                 "API 里正好 4 个数据集（坏行被跳过；含倍率那对）")
         except json.JSONDecodeError:
             c.ok(False, "API 返回的是合法 JSON")
 
