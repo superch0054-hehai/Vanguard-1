@@ -2322,10 +2322,9 @@ def test_home_js_ask_behaviour() -> int:
          "★ 全部吐完后是完整回答", json.dumps(o["tool_then_text"], ensure_ascii=False))
     # ★ 用户 2026-10-16 要求：**答完**把输入框清空（不是发出就清 —— 等的时候还看得见自己问的是什么）
     _q = o["tool_then_text"]
-    c.ok(_q["q_at_start"] == "10-2 的容量保持率是多少" and _q["q_mid"] == "10-2 的容量保持率是多少"
-         and _q["q_after"] == "",
-         "★★ 流式过程中输入框留着原话、**答完才清空**（清的是「结束」那一刻）",
-         f"开始={_q['q_at_start']!r} 中途={_q['q_mid']!r} 答完={_q['q_after']!r}")
+    c.ok(_q["q_at_start"] == "" and _q["q_mid"] == "" and _q["q_after"] == "",
+         "★★ **点发送就把输入框清空**（和其他聊天应用一致；用户 2026-10-16 定的）",
+         f"发出后={_q['q_at_start']!r} 中途={_q['q_mid']!r} 答完={_q['q_after']!r}")
     c.ok(o["late_status"]["kept"] == "保持率是 17.",
          "★ 半句话吐到一半又来一条 status —— **不许把半句盖掉**（这条就是那个 bug）",
          json.dumps(o["late_status"], ensure_ascii=False))

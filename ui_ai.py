@@ -901,9 +901,8 @@ function aiNewChat(){
   var el = document.getElementById('aigq');
   if (el){ el.value = ''; el.focus(); }
 }
-/* ★ 回答**结束**（成功或失败）后把输入框清空、焦点还回去 —— 用户 2026-10-16 要求。
-   注意是"结束"才清，不是"发出就清"：等待与流式过程中框里还留着那句话，
-   方便他看清自己问的是什么、也能直接改一改再问。 */
+/* ★ **点发送就清空输入框、焦点还回去** —— 用户 2026-10-16 定的（与其他聊天应用一致）。
+   （我先做成了"答完才清"，用户当场纠正：应该是发出去就空。） */
 function aiClearQ(){
   var el = document.getElementById('aigq');
   if (!el) return;
@@ -915,6 +914,7 @@ function aiAsk(){
   var q = (el.value || '').trim();
   if (!q) return;
   aiStopTyping();
+  aiClearQ();                          /* ★ 点发送就把框清空（问题已经送出去了） */
   aiQuick(false);                      /* 开始对话 → 收起快捷卡（回答就落在输入框正下方） */
   /* ★ 顺序：**回答在前、动作按钮在后** —— 反过来读起来像"先让你点、才回答" */
   m.innerHTML = "<div class='aians' id='aians'>…</div>"
@@ -952,7 +952,6 @@ function aiAsk(){
               fin = true;
               if (!got && d.text){ got = d.text; box.textContent = got; }
               aiActions(d.actions);
-              aiClearQ();                      /* 答完了 → 输入框清空，准备下一句 */
             } else if (ev === 'error'){
               fin = true;
               aiFallback(q, got, d.message || d.code || "分析助手这一轮没成功");
@@ -984,7 +983,6 @@ function aiActions(list){
 function aiFallback(q, got, why){
   var box = document.getElementById('aians'), note = document.getElementById('aiwhy');
   function say(t){ if (note) note.textContent = t || ""; }
-  aiClearQ();                              /* 这一轮结束了（不管成没成）→ 清空 */
   if (got){
     if (box) box.textContent = got;
     say(why ? (why + "（上面这段是已经拿到的部分）") : "回答可能不完整。");
