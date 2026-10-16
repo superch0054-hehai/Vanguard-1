@@ -104,8 +104,11 @@ def _digest(channel: str, testid, soh: dict, caveat: str = "") -> str:
            f"内阻 DCIR 首→末 {g('dcir_first_mohm', '', 0)} → {g('dcir_last_mohm', '', 0)} mΩ。")
     ratio = console.retention_caveat(soh)
     if ratio:
-        out += (f"⚠ 注意：第 1 圈可能是化成（预充）循环（其容量约为后续圈的 {ratio:.1f} 倍），"
-                f"以它为基准的这个保持率会**明显偏低**，别直接当成电池衰减。")
+        # ★ 2026-10-16：基准改成第 4 圈之后，化成**不再**影响保持率 —— 这句话必须跟着改。
+        #   （原来写"以它为基准的这个保持率会明显偏低"，现在不成立了；留着就会误导。）
+        out += (f"注：第 1 圈是化成（预充）循环（容量约为后续圈的 {ratio:.1f} 倍）——"
+                f"首圈放电容量与首圈内阻要按化成解读，别当成正常循环；"
+                f"容量保持率**不受影响**（基准是第 {soh.get('retention_baseline_cycle') or 4} 圈）。")
     return out
 
 
