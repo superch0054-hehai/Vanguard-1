@@ -349,6 +349,16 @@ def test_actions_for_text() -> int:
          "动作永远出自我们自己的登记表（agent 决定不了）", "")
     c.ok([a["id"] for a in ui_ai.actions_for_text("")] == [],
          "空回答 → 不给按钮（不抛异常）", "")
+    # ★ 用户截图里的误伤：答案里的「测试编号 282」含"测试"⇒ 冒出「进行中的测试」按钮。
+    #   匹配前要先把这类**数据说明**摘掉（它们是在说数据，不是在指路）。
+    _real = "10-1 目前跑了 111 圈（测试编号 282）。"
+    c.ok([a["id"] for a in ui_ai.actions_for_text(_real)] == [],
+         "★★ 只说数据（含「测试编号 282」）→ 不给任何指路按钮（别被「测试」二字误伤）",
+         str([a["id"] for a in ui_ai.actions_for_text(_real)]))
+    _mix = "10-1 跑了 111 圈（测试编号 282）。想看逐圈曲线可以去「数据」页。"
+    c.ok([a["id"] for a in ui_ai.actions_for_text(_mix)] == ["data"],
+         "★ 但真让你去数据页时仍给（摘掉的是数据说明，不是指路的话）",
+         str([a["id"] for a in ui_ai.actions_for_text(_mix)]))
     return c.report()
 
 

@@ -166,6 +166,11 @@ def actions_for_text(text: str) -> list[dict]:
       宁可多给一条相关的，也不要漏掉真正的指路 —— 但**绝不再"全给四条"**。
     """
     t = text or ""
+    # ★ 先摘掉"数据说明"里的词，再拿去匹配（2026-10-16 用户截图里看到的误伤：
+    #   回答里的「测试编号 282」含"测试"⇒ 冒出一个「进行中的测试」按钮，可它并不是在指路）。
+    import re as _re
+    t = _re.sub(r"测试编号\s*[0-9A-Za-z\-]+", " ", t)
+    t = _re.sub(r"第\s*\d+\s*圈", " ", t)
     hit = {aid for aid, keys in _RULES if any(k in t for k in keys)}
     return [_action_of(a["id"]) for a in ACTIONS if a["id"] in hit]
 
@@ -1020,6 +1025,9 @@ def render_ai_home(root: Path, share_dir) -> bytes:
         f"<div class='aigq'><input id='aigq' type='text' autocomplete='off' "
         f"placeholder='请输入您的问题或指令…'>"
         f"<button id='aisend' type='button' title='发送' onclick='aiAsk()'>➤</button></div>"
+        # ★ 回车就发送（2026-10-16 用户按回车没反应 —— 别的聊天应用都能回车发）
+        f"<script>document.getElementById('aigq').addEventListener('keydown',"
+        f"function(e){{if(e.key==='Enter'&&!e.shiftKey){{e.preventDefault();aiAsk();}}}});</script>"
         f"<div class='aiqtip'>提示：可以输入“生成 SOH 分析报告”、“查看电池数据”…"
         f"　<a href='#' id='ainew' onclick='aiNewChat();return false;'>开始新对话</a></div>"
         # ★ 回话区紧挨着输入框（用户 2026-10-16 指出：原来排在"快捷操作"**下面**，
