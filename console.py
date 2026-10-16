@@ -42,7 +42,7 @@ from figures import (MASS_G, CycleChart, ce_never_healthy, cycles_of, load_steps
                      sp_implausible)
 from make_share import first_cycle_outlier_ratio
 from neware_client import STEPTYPE_NAMES
-from probe import soh_preview
+from probe import soh_preview, RETENTION_BASELINE_CYCLE   # 基准圈：单一出处仍是 probe
 import agent_client
 import mcp_actions
 import ui_ai
@@ -445,14 +445,16 @@ def render_home(root: Path, share_dir: Path | None, msg: str = "") -> bytes:
     for r in recs:
         soh = resolve_soh(root, r)
         ret = soh.get("capacity_retention_pct")
-        # 首圈是化成循环的，保持率本身不可信 —— 在列表上就标出来，
-        # 别让人点进详情才发现数字要打问号。
-        if retention_caveat(soh):
+        # ★ 2026-10-16 起基准圈是**第 4 圈**（用户拍板）：分子末圈 ÷ **第 4 圈**。
+        #   没跑到第 4 圈就明确写"未到基准圈"，**不许**拿第 1 圈凑一个数出来。
+        #   （原来这里给"首圈化成"的保持率打 ⚠️ —— 那个坑已经被基准圈解决了，
+        #     现在需要说明的是"还没到基准圈"。）
+        if ret is None:
             n_flagged += 1
-            ret_cell = (f"<span class='warn' title='首圈疑似化成循环，此值不可直接使用'>"
-                        f"⚠️ {esc(ret)} %</span>") if ret is not None else "—"
+            ret_cell = ("<span class='muted' title='还没跑到第 4 圈（基准圈），"
+                        "暂不计算容量保持率'>未到基准圈</span>")
         else:
-            ret_cell = f"{esc(ret)} %" if ret is not None else "—"
+            ret_cell = f"{esc(ret)} %"
         chan, tid = esc(r.get("channel")), esc(r.get("testid"))
         rows.append(
             "<tr>"
@@ -474,10 +476,10 @@ def render_home(root: Path, share_dir: Path | None, msg: str = "") -> bytes:
 
     if n_flagged:
         table += (
-            "<p class='muted'>⚠️ 有 "
-            f"<b>{n_flagged}</b> 份数据的容量保持率带问号："
-            "它的第 1 圈疑似<b>化成（预充）循环</b>，拿第 1 圈当基准算出的保持率会明显偏低。"
-            "点开「查看」看具体说明。</p>")
+            "<p class='muted'>有 "
+            f"<b>{n_flagged}</b> 份数据标着「未到基准圈」：它们还没跑到<b>第 4 圈</b>，"
+            "还不够算容量保持率，所以留空而不是给个偏高的数。"
+            "容量保持率的口径 = 末圈 ÷ <b>第 4 圈</b>（化成 0.1C×3 圈之后的首个 1C 循环）。</p>")
 
     n_incomplete = sum(1 for r in recs if not r.get("upload_complete"))
     incomplete_cls = "bad" if n_incomplete else "ok"
@@ -597,11 +599,13 @@ def render_dataset(root: Path, rec: dict) -> bytes:
     metrics = []
     for key, label, unit in KEY_METRICS:
         v = soh.get(key)
-        if v is not None:
-            flag = (" ⚠️" if (outlier and ce_bad is None
-                             and key == "capacity_retention_pct") else "")
+        if key == "capacity_retention_pct" and v is None:
+            # 没跑到基准圈 → 保留这一行并**说明为什么空**（别让它整行消失，那样看不出缺什么）
             metrics.append(f"<tr><td>{esc(label)}</td>"
-                           f"<td><b>{esc(v)}{unit}</b>{flag}</td></tr>")
+                           f"<td class='muted'>{esc(soh.get('retention_note') or '暂不计算')}</td></tr>")
+            continue
+        if v is not None:
+            metrics.append(f"<tr><td>{esc(label)}</td><td><b>{esc(v)}{unit}</b></td></tr>")
 
     steps = steps_preview(ddir) if ddir else []
     if steps:
@@ -647,20 +651,17 @@ def render_dataset(root: Path, rec: dict) -> bytes:
         if avail and metrics else \
         f"<p class='muted'>算不出 SOH 指标：{esc(soh.get('reason', '原因未知'))}</p>"
 
-    # 首圈是化成循环时，容量保持率会严重偏低 —— 必须写在数字旁边，
-    # 不能只放在共享目录的 README 里（看网页的人不会去翻那个）。
+    # 第 1 圈是化成循环这件事**仍然要说**（看网页的人不会去翻共享目录的 README）——
+    # 但说法变了：它影响的是**首圈容量/首圈内阻**的解读，
+    # 而容量保持率自 2026-10-16 起以**第 4 圈**为基准（用户拍板），不再被它带偏。
     if outlier and ce_bad is None:
         soh_html += (
-            "<div class='banner warn'>"
-            f"<b>⚠️ 上面的「容量保持率」要打个问号。</b><br>"
-            f"第 1 圈的放电容量是后续圈中位数的 <b>{outlier:.1f} 倍</b>，"
-            "这通常意味着<b>第 1 圈是化成（预充）循环</b>，测试条件与后续不同。"
-            "而「容量保持率 = 末圈 ÷ 首圈」是<b>拿第 1 圈当基准</b>算的 —— "
-            "基准偏大，算出来的值就会明显偏低。"
-            "<br><b>不要直接把它当 SOH 用。</b>请先确认第 1 圈是不是化成循环；"
-            "如果是，应改用第一个正常循环作基准，或直接看下面曲线的形状。"
-            "<br><span class='muted'>基准该用第 1 圈还是第一个正常循环 —— "
-            "这一条<b>尚未与电池协会确认</b>，两种算法都还没定稿。</span>"
+            "<div class='banner'>"
+            f"<b>第 1 圈是化成（预充）循环。</b>"
+            f"（它的放电容量是后续圈中位数的 <b>{outlier:.1f} 倍</b>，测试条件与后续不同。）"
+            "<br>所以「首圈放电容量」「首圈内阻」要按化成值解读，<b>别当成正常循环</b>。"
+            "<br>容量保持率<b>不受影响</b>：它的基准圈是<b>第 4 圈</b>"
+            "（化成 0.1C×3 圈之后的首个 1C 循环），与报告同一口径。"
             "</div>")
 
     # ---------- 图表数据 ----------
@@ -907,9 +908,9 @@ class Handler(BaseHTTPRequestHandler):
         outlier = retention_caveat(resolve_soh(self.data_dir, rec))
         caveat: list[str] = []
         if outlier:
-            caveat = [f"⚠ 第 1 圈疑似化成（预充）循环（容量是后续圈的 {outlier:.0f} 倍）",
-                      "⚠ 以它为基准算出的容量保持率会明显偏低",
-                      "⚠ 不要直接把它当 SOH 用"]
+            caveat = [f"注：第 1 圈疑似化成（预充）循环（容量是后续圈的 {outlier:.0f} 倍）",
+                      "    首圈放电容量与首圈内阻要按化成解读",
+                      "    （容量保持率不受影响：它的基准是第 4 圈）"]
 
         if what == "csv":
             buf = io.StringIO()

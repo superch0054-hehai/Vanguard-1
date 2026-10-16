@@ -282,6 +282,14 @@ def _sig(v: float, digits: int = 6) -> float:
 
 
 CAP_TO_MAH = 1000.0
+
+# ★★ 容量保持率的基准圈：**第 4 圈**（化成 0.1C×3 圈之后的首个 1C 循环）。
+#   用户 2026-10-16 拍板；与协会《第二版》报告、`report_pack.BASELINE_CYCLE` 同一口径。
+#   为什么必须同一口径：同一颗电芯在页面上说 83%、在报告里是另一个数，用户只会问"哪个对"。
+#   数据没跑到第 4 圈 → 保持率记 **None**（明说"暂不计算"，**不许**拿第 1 圈凑）。
+#   ⚠ 改这个数要三处一起想：这里、`report_pack.BASELINE_CYCLE`、以及各处的文案
+#     （selftest_report 里有一条断言钉着两个常量必须相等）。
+RETENTION_BASELINE_CYCLE = 4
 """容量/能量/电流的换算系数：**原始值是 Ah / Wh / A，×1000 得到 mAh / mWh / mA**。
 
 协议文档 v1.19 写的就是 A / Ah / Wh —— **文档是对的**。
@@ -481,6 +489,13 @@ def soh_preview(steps: list[dict[str, Any]]) -> dict[str, Any]:
     last_no, last = usable[-1]
     first_cap = first["dis_cap"] * CAP_TO_MAH
     last_cap = last["dis_cap"] * CAP_TO_MAH
+    # ★★ 容量保持率的**分母**取哪一圈 —— 用户 2026-10-16 拍板：**第 4 圈**。
+    #    它 = 化成（0.1C×3 圈）之后的首个 1C 循环，与协会《第二版》报告、以及
+    #    `report_pack.BASELINE_CYCLE` 同一口径。
+    #    为什么要一致：页面/工具说 83%、报告里是另一个数，用户只会问"哪个对"（实测踩过）。
+    #    数据没跑到第 4 圈 → **保持率记 None**（不许拿第 1 圈凑数）。
+    base = next((c for no, c in usable if no == RETENTION_BASELINE_CYCLE), None)
+    base_cap = (base["dis_cap"] * CAP_TO_MAH) if base is not None else None
 
     def _ce(c: dict[str, Any]) -> float | None:
         # 口径见模块顶部的 CE_CHARGE_OVER_DISCHARGE（负极半电池：充电 ÷ 放电）
@@ -490,9 +505,13 @@ def soh_preview(steps: list[dict[str, Any]]) -> dict[str, Any]:
     def _ee(c: dict[str, Any]) -> float | None:
         return round(c["dis_eng"] / c["charge_eng"] * 100, 2) if c["charge_eng"] else None
 
+    # ★ 曲线里的 `dis_cap` **始终是原始容量**（不做归一）——「第 1 圈是不是化成」的判据
+    #   （`first_cycle_outlier_ratio`）吃的就是它，归一化会把那条判据弄瞎。
+    #   `retention_pct` 才是"相对基准圈"的比值：基准圈自己 = 100%，它之前的圈会 >100%。
     retention_curve = [
         {"cycle": no, "dis_cap": _sig(c["dis_cap"] * CAP_TO_MAH),
-         "retention_pct": round(c["dis_cap"] / first["dis_cap"] * 100, 3)}
+         "retention_pct": (round(c["dis_cap"] / base["dis_cap"] * 100, 3)
+                           if base is not None else None)}
         for no, c in usable
     ]
 
@@ -502,7 +521,11 @@ def soh_preview(steps: list[dict[str, Any]]) -> dict[str, Any]:
         "cycle_range": [first_no, last_no],
         "first_discharge_cap_mah": _sig(first_cap),
         "last_discharge_cap_mah": _sig(last_cap),
-        "capacity_retention_pct": round(last_cap / first_cap * 100, 2),
+        # 基准是第几圈 / 够不够算 —— **页面上要写明**，否则读者不知道分母是谁
+        "retention_baseline_cycle": RETENTION_BASELINE_CYCLE,
+        "retention_note": (None if base is not None else
+                           f"还没跑到第 {RETENTION_BASELINE_CYCLE} 圈（基准圈），暂不计算容量保持率"),
+        "capacity_retention_pct": round(last_cap / base_cap * 100, 2) if base_cap else None,
         "coulomb_efficiency_first_pct": _ce(first),
         "coulomb_efficiency_last_pct": _ce(last),
         "energy_efficiency_first_pct": _ee(first),
@@ -530,7 +553,11 @@ def print_soh(soh: dict[str, Any]) -> None:
     print(f"  循环数              {soh['cycle_count']}（{soh['cycle_range'][0]} → {soh['cycle_range'][1]}）")
     print(f"  首圈放电容量        {soh['first_discharge_cap_mah']} mAh")
     print(f"  末圈放电容量        {soh['last_discharge_cap_mah']} mAh")
-    print(f"  容量保持率          {soh['capacity_retention_pct']} %")
+    if soh.get("capacity_retention_pct") is None:
+        print(f"  容量保持率          暂不计算（{soh.get('retention_note') or '数据不足'}）")
+    else:
+        print(f"  容量保持率          {soh['capacity_retention_pct']} %"
+              f"（基准：第 {soh.get('retention_baseline_cycle')} 圈）")
     print(f"  库仑效率 首/末      {soh['coulomb_efficiency_first_pct']} % / {soh['coulomb_efficiency_last_pct']} %")
     print(f"  能量效率 首/末      {soh['energy_efficiency_first_pct']} % / {soh['energy_efficiency_last_pct']} %")
     print(f"  DCIR 首/末 (mΩ)     {soh['dcir_first_mohm']} / {soh['dcir_last_mohm']}"

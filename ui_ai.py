@@ -1381,7 +1381,7 @@ aiPoll(0);
 _METRIC_ROWS = (("循环数", "cycle_count", 0),
                 ("首圈放电容量 / mAh", "first_discharge_cap_mah", 1),
                 ("末圈放电容量 / mAh", "last_discharge_cap_mah", 1),
-                ("容量保持率（相对第 1 圈）/ %", "capacity_retention_pct", 2),
+                ("容量保持率（基线第 4 圈）/ %", "capacity_retention_pct", 2),
                 ("首次库伦效率 / %", "coulomb_efficiency_first_pct", 2))
 
 
@@ -1402,9 +1402,9 @@ def metrics_rows(root: Path, chs: list[str]) -> list[list[str]]:
       页面**不擅自折算**（AGENTS.md 五、数据口径）。
     ★ 数据来源 = console.channel_soh()：它取该通道**当前**那个数据集（live 优先、同目录取最大
       testid —— 取**哪一份**与 report_pack.load_cell 一致）、并用 steps.csv **现算**
-      （probe.soh_preview）。⚠ 取哪一份与报告一致，但**计算口径**不同：本表的容量保持率以
-      **第 1 圈**为基准，而报告用 report_pack.BASELINE_CYCLE = 4（化成后首个 1C 循环）——
-      同一颗电芯两处数字不可直接对比（页面表注已如实写明）。
+      （probe.soh_preview）。★ 2026-10-16 起**计算口径也一致了**：容量保持率的基准圈统一为
+      **第 4 圈**（`probe.RETENTION_BASELINE_CYCLE` == `report_pack.BASELINE_CYCLE`，用户拍板），
+      所以本表与报告里的同一个指标可以直接对照；还没跑到第 4 圈的显示「—」。
       ⚠ 2026-10-15 真机踩到：原来取的是"manifest 里第一条匹配该通道的"记录，而一个通道
         历史上有很多次测试（10-1 有 247/263/282 三个）⇒ 页面显示的是**最老**那份的数字，
         与报告对不上（10-1 显示 1 圈 / 0.0009 mAh，实际 92 圈 / 0.5977 mAh）。
@@ -1459,8 +1459,8 @@ def metrics_html(root: Path, chs: list[str]) -> str:
             f"<table class='aimett'><tr><th>指标</th>{head}</tr>{body}</table>"
             f"<div class='aimetnote'>数据取自各通道最新一次测试："
             f"{_esc(dataset_labels(root, cols))}。"
-            f"⚠ 容量保持率以第 1 圈为基准；报告里的保持率以第 4 圈（化成后首个 1C 循环）为基准，"
-            f"两处数字不可直接对比。比容量（mAh·g⁻¹）需要活性物质质量，本页不折算。</div></div>")
+            f"容量保持率以<b>第 4 圈</b>为基准（化成后首个 1C 循环）—— 与报告同一口径；"
+            f"还没跑到第 4 圈的显示「—」。比容量（mAh·g⁻¹）需要活性物质质量，本页不折算。</div></div>")
 
 
 # ---------------------------------------------------------------------------

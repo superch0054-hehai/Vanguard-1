@@ -796,8 +796,8 @@ def test_dataset_page() -> int:
          "★ 条码里的 <script> 仍被转义（没当标签执行）")
     c.ok("<script>alert(1)</script>" not in body,
          "★ 正文里没有裸的 <script>alert(1)</script>（上面那条不是空转）")
-    c.ok("要打个问号" in body and "尚未与电池协会确认" in body,
-         "★ 那条 ⚠️ 化成（预充）循环的警告还在（含「基准未定」那句）")
+    c.ok("第 1 圈是化成（预充）循环" in body and "不受影响" in body,
+         "★ 详情页仍说明第 1 圈是化成，但讲清它不影响保持率（基准是第 4 圈）")
     c.ok("容量保持率" in body and "循环数范围 1 → 185" in body,
          "关键指标与圈数范围都在")
     c.ok("这个测试做了什么" in body and "数据是否传完" in body,
@@ -925,10 +925,15 @@ def test_mcp_actions() -> int:
     #    不标的话 agent 会把"17%"当事实讲、下结论"这批电池衰减快" —— 而那是分母造成的假象。
     #    夹具里 10-2 的 soh.retention_curve 就是"第 1 圈是后续 10 倍"的形状。
     t3 = r3["result"]["content"][0]["text"]
-    c.ok("⚠" in t3 and "化成" in t3,
-         "★★ 首圈疑为化成的行**标了 ⚠**（不能让 agent 把假象当衰减）", t3[:120].replace(chr(10), " "))
-    c.ok("不能据此判断电池衰减" in t3,
-         "★ 标记后面把话说清（不是只放个符号）", t3[-90:].replace(chr(10), " "))
+    # ★ 2026-10-16 基准圈改成第 4 圈之后，"首圈化成"不再让保持率偏低 → 那个 ⚠ 撤了。
+    #   现在钉的是：**表头写明基准圈**、**没跑到的明确说「未到基准圈」**（缺数 ≠ 衰减）。
+    c.ok("基准：第 4 圈" in t3, "★ 列表写明保持率的基准圈（第 4 圈）",
+         t3[:90].replace(chr(10), " "))
+    _short = "未到基准圈" in t3
+    _why = "不是衰减" in t3 or "数据还不够" in t3
+    c.ok(_short and _why,
+         "★★ 没跑到第 4 圈的**不给数**、并说清「这是数据还不够」（不许拿第 1 圈凑）",
+         t3[-110:].replace(chr(10), " "))
     r4 = req("tools/call", 4, {"name": "lab_cell_summary", "arguments": {"channel": "10-1"}})
     c.ok("通道 10-1" in r4["result"]["content"][0]["text"], "★ 带参数的工具也能调",
          r4["result"]["content"][0]["text"][:50])
@@ -1438,14 +1443,13 @@ def test_metrics() -> int:
          str(html.count("data-cell=")))
     c.ok(">循环数<" in html and "mAh" in html and "mΩ" in html and "%" in html,
          "行名与三个单位都在")
-    # ★ H2：行名写明基准 + 表注说清与报告口径不同（原来那句"与报告的取数口径一致"是假话：
-    #   本表保持率相对第 1 圈，报告用 BASELINE_CYCLE=4）。
-    c.ok("容量保持率（相对第 1 圈）/ %" in names,
-         "★ 保持率行名写明基准（相对第 1 圈）", str(names))
-    c.ok("以第 1 圈为基准" in html and "第 4 圈" in html and "不可直接对比" in html,
-         "★ 表注如实写明两处保持率口径不同、不可直接对比")
-    c.ok("与报告的取数口径一致" not in html,
-         "★ 删掉了「与报告的取数口径一致」那句假话")
+    # ★ 2026-10-16：基准圈统一成第 4 圈（用户拍板）→ 行名与表注跟着改。
+    #   （原来这里是"相对第 1 圈"+"两处口径不同、不可直接对比"——那两句现在都不成立了。）
+    c.ok("容量保持率（基线第 4 圈）/ %" in names,
+         "★ 保持率行名写明基准（基线第 4 圈）", str(names))
+    c.ok("第 4 圈</b>为基准" in html and "与报告同一口径" in html and "不可直接对比" not in html,
+         "★ 表注写明与报告同口径（不再说「不可直接对比」）")
+    c.ok("第 1 圈为基准" not in html, "★ 表里不再出现「以第 1 圈为基准」的旧说法")
     # ★ H4：表题跟**真实列数**走；没有通道就整表不渲染。
     html2 = ui_ai.metrics_html(DATA, ["10-1", "10-2"])
     c.ok(">2 颗电芯关键指标</h5>" in html2,

@@ -38,32 +38,33 @@ def _short_channel(full: str) -> str:
 def tool_list_datasets(root: Path) -> str:
     """列出已采集的数据集（通道 / 测试编号 / 圈数 / 容量保持率）。
 
-    ★ 首圈像化成循环的那些**要当场标出来**（2026-10-16 评测集抓到的真事故）：
-      不标的话 agent 会把"17.01%"当事实讲，进而下结论"这批电池衰减很快、表现不行"
-      —— 而那个数只是"第 1 圈是化成、分母偏大"造成的假象（曲线其实是平的）。
-      网页与 `make_share` 早就标了，工具这里必须同样标（同一份判据：`console.retention_caveat`）。
+    ★ 口径（2026-10-16 用户拍板）：容量保持率的**基准圈是第 4 圈**（化成 0.1C×3 圈之后的
+      首个 1C 循环），与报告、页面一致。没跑到第 4 圈的**不给数**（写「未到基准圈」）——
+      那是**缺数**，不是衰减；**不许**拿第 1 圈凑一个偏低的数出来。
+    ★ 曾经这里给"首圈疑为化成"的行标过 ⚠（因为那时基准是第 1 圈、分母偏大、数字假低；
+      实测踩过：agent 拿 17.01% 下结论"这批电池衰减快"）。基准改成第 4 圈之后那个坑
+      不存在了，⚠ 也一并撤掉 —— 留着只会误导（**别把已经解掉的坑继续标着**）。
     """
     import console                        # 只读地用控制台那套取数口径（唯一出处）
     recs = console.load_manifest(root)
     if not recs:
         return "还没有采集到任何数据集。"
-    lines = [f"共 {len(recs)} 份数据集（通道 ｜ 测试编号 ｜ 圈数 ｜ 容量保持率）："]
-    n_caveat = 0
+    base_cyc = console.RETENTION_BASELINE_CYCLE
+    lines = [f"共 {len(recs)} 份数据集"
+             f"（通道 ｜ 测试编号 ｜ 圈数 ｜ 容量保持率，基准：第 {base_cyc} 圈）："]
+    n_short = 0
     for r in recs:
         soh = console.resolve_soh(root, r)
         keep = soh.get("capacity_retention_pct")
-        mark = ""
-        if console.retention_caveat(soh):
-            mark = "  ⚠首圈疑为化成循环，这个保持率偏低"
-            n_caveat += 1
-        lines.append("- {} ｜ {} ｜ {} ｜ {}{}".format(
+        if keep is None:
+            n_short += 1
+        lines.append("- {} ｜ {} ｜ {} ｜ {}".format(
             _short_channel(str(r.get("channel") or "")), r.get("testid"),
             soh.get("cycle_count", "—"),
-            ("%s%%" % keep) if keep is not None else "—", mark))
-    if n_caveat:
-        lines.append(f"（带 ⚠ 的 {n_caveat} 份：第 1 圈可能是化成/预充循环，"
-                     f"以它为基准算的保持率会明显偏低，**不能据此判断电池衰减**；"
-                     f"要看趋势请用不带 ⚠ 的那些，或让我给某颗电芯的详细摘要。）")
+            ("%s%%" % keep) if keep is not None else "未到基准圈"))
+    if n_short:
+        lines.append(f"（有 {n_short} 份标着「未到基准圈」：它们还没跑到第 {base_cyc} 圈，"
+                     f"所以不给保持率 —— 这是**数据还不够**，不是衰减。）")
     return "\n".join(lines)
 
 
@@ -92,7 +93,10 @@ def _digest(channel: str, testid, soh: dict) -> str:
     import console
     out = (f"通道 {channel}（测试编号 {testid}）：共 {soh.get('cycle_count', '—')} 圈；"
            f"首圈放电容量 {g('first_discharge_cap_mah')} mAh，末圈 {g('last_discharge_cap_mah')} mAh；"
-           f"容量保持率 {g('capacity_retention_pct', '%', 2)}（基线第 1 圈）；"
+           f"容量保持率 {g('capacity_retention_pct', '%', 2)}"
+           f"（{('基线：第 %d 圈' % soh['retention_baseline_cycle']) if soh.get('retention_baseline_cycle') else '基线'}"
+           + ("；数据还没跑到基准圈，暂不计算" if soh.get("capacity_retention_pct") is None else "")
+           + "）；"
            f"首次库伦效率 {g('coulomb_efficiency_first_pct', '%', 2)}；"
            f"内阻 DCIR 首→末 {g('dcir_first_mohm', '', 0)} → {g('dcir_last_mohm', '', 0)} mΩ。")
     ratio = console.retention_caveat(soh)

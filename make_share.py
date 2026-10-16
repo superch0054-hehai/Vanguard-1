@@ -440,7 +440,7 @@ def build_index(recs: list[dict], generated: str, data_dir: Path,
 
     a("## 一、已结束的正式数据集（旧测试 —— 不要当成当前那颗电芯）")
     a("")
-    a("| 通道 | 测试号 | 电池条码 | 采集时间 | 循环数 | 容量保持率 | 明细行数 | 完整 |")
+    a("| 通道 | 测试号 | 电池条码 | 采集时间 | 循环数 | 容量保持率（基线第 4 圈） | 明细行数 | 完整 |")
     a("|---|---|---|---|---|---|---|---|")
     for r in sorted(recs, key=lambda x: x.get("collected_at", ""), reverse=True):
         # ★ 和 summary.md 用同一套口径：现算，不照抄 manifest 里的缓存值，
@@ -457,7 +457,7 @@ def build_index(recs: list[dict], generated: str, data_dir: Path,
         a(f"| `{r.get('channel','')}` | {r.get('testid','')}{tag} "
           f"| `{r.get('barcode') or '（空）'}` "
           f"| {str(r.get('collected_at',''))[:16]} "
-          f"| {cycles} | {ret if ret is not None else '—'} % "
+          f"| {cycles} | {ret if ret is not None else '未到基准圈'} % "
           f"| {r.get('detail_count','')} "
           f"| {'✅' if r.get('upload_complete') else '⚠️ 未传完'} |")
     a("")
@@ -642,9 +642,11 @@ def build_summary(r: dict, data_dir: Path, generated: str, live_entries: list[di
         a(f"| 循环数 | {soh.get('cycle_count')}（{rng[0]} → {rng[1]}） |")
         a(f"| 首圈放电容量 | {fmt(soh.get('first_discharge_cap_mah'))} mAh |")
         a(f"| 末圈放电容量 | {fmt(soh.get('last_discharge_cap_mah'))} mAh |")
-        outlier = first_cycle_outlier_ratio(full_curve)
-        a(f"| **容量保持率** | **{soh.get('capacity_retention_pct')} %**"
-          + (" ⚠️ 见下方说明" if outlier else "") + " |")
+        a(f"| **容量保持率** | "
+          + (f"**{soh['capacity_retention_pct']} %**"
+             f"（末圈 ÷ 第 {soh.get('retention_baseline_cycle') or 4} 圈）"
+             if soh.get("capacity_retention_pct") is not None
+             else f"（{soh.get('retention_note') or '暂不计算'}）") + " |")
         a(f"| 库仑效率（首/末） | {soh.get('coulomb_efficiency_first_pct')} % / "
           f"{soh.get('coulomb_efficiency_last_pct')} % |")
         a(f"| 能量效率（首/末） | {soh.get('energy_efficiency_first_pct')} % / "
@@ -656,19 +658,17 @@ def build_summary(r: dict, data_dir: Path, generated: str, live_entries: list[di
             a(f"| DCIR 增长率 | **+{growth:.1f} %**（相对首圈） |")
         a("")
         a("**指标定义**：")
-        a("- 容量保持率 = 末圈放电容量 ÷ 首圈放电容量")
+        a("- 容量保持率 = 末圈放电容量 ÷ **第 4 圈**放电容量（基准圈 = 化成 0.1C×3 圈之后的首个 1C 循环）")
         a("- 库仑效率 = 同圈**充电容量 ÷ 放电容量**（负极半电池口径：每圈先放电后充电，故首效 <100%，实测 89.4%）")
         a("- 能量效率 = 同圈放电能量 ÷ 充电能量")
         a("- DCIR = 工步切换点的 |ΔV| ÷ |ΔI|（mΩ）")
+        outlier = first_cycle_outlier_ratio(full_curve)   # ★ 判据吃原始容量，必须在曲线之后算
         if outlier:
             a("")
-            a(f"> ⚠️ **上表的容量保持率要打个问号。**")
-            a(f"> 第 1 圈的放电容量是后续圈中位数的 **{outlier:.1f} 倍**，"
-              "这通常意味着**第 1 圈是化成（预充）循环**、测试条件与后续不同。")
-            a("> 而「容量保持率 = 末圈 ÷ 首圈」是**拿第 1 圈当基准**算的 —— "
-              "基准偏大，算出来的保持率就会**明显偏低**。")
-            a("> **不要直接把它当 SOH 用。** 请先确认第 1 圈是不是化成循环；"
-              "如果是，应改用第一个正常循环作基准，或直接看下面的逐圈曲线形状。")
+            a(f"> ℹ️ **第 1 圈的放电容量是后续圈中位数的 {outlier:.1f} 倍** —— "
+              "这通常意味着**第 1 圈是化成（预充）循环**，测试条件与后续不同。")
+            a("> 所以「首圈放电容量」「首圈内阻」是按化成值看的，**别当成正常循环**。")
+            a("> **容量保持率不受影响**：它的基准是第 4 圈（化成后首个 1C 循环）。")
         a("")
         a("### 逐圈容量衰减（判断衰减趋势和「跳水」的依据）")
         a("")

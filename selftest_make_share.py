@@ -188,6 +188,66 @@ def test_agent_entry(c: Checker) -> None:
          "同通道没有 live 的数据集不加该横幅（别误标）")
 
 
+def test_retention_baseline() -> int:
+    """★ 容量保持率的**基准圈 = 第 4 圈**（用户 2026-10-16 拍板）—— 直接喂合成工步验。
+
+    为什么单独测：这条口径同时决定「页面上那个数」「agent 答的数」「报告里的数」，
+    而它曾经是**第 1 圈**（于是首圈化成会把保持率压到 17% 那种假低值，实测误导过 agent）。
+    这里用"第 1 圈是化成、后续正常"的合成数据，把三种情形一次钉住。
+    """
+    c = Checker()
+    print(BAR); print("容量保持率的基准圈（第 4 圈）"); print(BAR)
+    import probe
+    import report_pack
+
+    c.ok(probe.RETENTION_BASELINE_CYCLE == report_pack.BASELINE_CYCLE == 4,
+         "★ 页面/工具与报告**用同一个基准圈**（不然同一颗电芯两个数）",
+         f"probe={probe.RETENTION_BASELINE_CYCLE} report_pack={report_pack.BASELINE_CYCLE}")
+
+    def steps(caps):
+        """每圈 rest→dc→rest→cc（先放后充，与本批工步一致）；caps = 各圈放电容量（Ah）。"""
+        rows, seq = [], 1
+        for cap in caps:
+            for st, v in (("rest", 0.0), ("dc", cap), ("rest", 0.0), ("cc", cap * 1.1)):
+                rows.append({"startseqid": seq, "endseqid": seq + 9, "stepid": seq,
+                             "cycleid": 0, "steptype": st, "cap": v, "eng": v, "dcir": 0})
+                seq += 10
+        return rows
+
+    # ① 第 1 圈化成（容量是后续的 10 倍）→ 基准必须是第 4 圈，不是首圈
+    soh = probe.soh_preview(steps([1.0, 0.1, 0.1, 0.1, 0.09]))
+    c.ok(soh["retention_baseline_cycle"] == 4, "结果里写明基准圈 = 4", str(soh.get("retention_baseline_cycle")))
+    c.ok(soh["capacity_retention_pct"] == 90.0,
+         "★ 末圈 ÷ 第 4 圈 = 90%（**不是** 末圈 ÷ 首圈 = 9%）",
+         str(soh["capacity_retention_pct"]))
+    c.ok(soh["first_discharge_cap_mah"] == 1000.0,
+         "首圈放电容量照旧是首圈的值（它是事实，不随基准变）", str(soh["first_discharge_cap_mah"]))
+    _curve = [p for p in soh["retention_curve"] if "cycle" in p]
+    c.ok([p["retention_pct"] for p in _curve[:5]] == [1000.0, 100.0, 100.0, 100.0, 90.0],
+         "★ 曲线以第 4 圈为 1.000（基准圈自己 = 100%；它之前的圈 >100%）",
+         str([p["retention_pct"] for p in _curve[:5]]))
+    c.ok([p["dis_cap"] for p in _curve[:2]] == [1000.0, 100.0],
+         "★ 曲线里的 dis_cap 仍是**原始容量**（判「首圈是不是化成」要靠它，不能归一）",
+         str([p["dis_cap"] for p in _curve[:2]]))
+    from make_share import first_cycle_outlier_ratio   # 判据在 make_share（probe 不管它）
+    c.ok(first_cycle_outlier_ratio(_curve) == 10.0,
+         "★ 化成判据仍认得出第 1 圈（10 倍）", str(first_cycle_outlier_ratio(_curve)))
+
+    # ② 只跑到 3 圈 → 明确"暂不计算"，**不许**拿第 1 圈凑
+    s3 = probe.soh_preview(steps([0.1, 0.1, 0.1]))
+    c.ok(s3["capacity_retention_pct"] is None and "还没跑到第 4 圈" in (s3["retention_note"] or ""),
+         "★★ 没跑到第 4 圈 → 保持率记 None 并说明原因（不许拿第 1 圈凑）",
+         str((s3["capacity_retention_pct"], s3["retention_note"])))
+    c.ok(all(p.get("retention_pct") is None for p in s3["retention_curve"]),
+         "此时曲线上的保持率也是空（不给半真半假的曲线）", "")
+
+    # ③ 正巧第 5 圈才是首个正常循环（化成 4 圈）→ 仍按"第 4 圈"这个**圈号**取基准
+    s4 = probe.soh_preview(steps([1.0, 1.0, 1.0, 1.0, 0.1]))
+    c.ok(s4["capacity_retention_pct"] == 10.0,
+         "基准是**圈号 4**（不随数据情形漂移）", str(s4["capacity_retention_pct"]))
+    return c.report()
+
+
 def main() -> int:
     make_fake_data()
     if SHARE.exists():
@@ -283,7 +343,10 @@ def main() -> int:
     c.ok("27-188-10-1" in idx and "27-188-10-2" in idx, "索引列了两个数据集")
     c.ok("D672035TAA112" in idx, "索引里有条码")
     c.ok("未传完" in idx, "索引标出了未传完的数据集")
-    c.ok("86.0" in idx, "★ 索引里的保持率和 summary 一致（都现算，不照抄缓存）")
+    # ★ 2026-10-16 基准圈改成第 4 圈：末圈 0.000172 ÷ 第 4 圈 0.000197 = 87.31%
+    #   （旧口径是 ÷ 首圈 0.000200 = 86.0%）—— 仍要求"索引与 summary 一致、都现算"。
+    c.ok("87.31" in idx and "86.0" not in idx,
+         "★ 索引里的保持率按第 4 圈现算（87.31%，不是旧口径的 86.0%）", )
 
     s1 = (d1 / "summary.md").read_text(encoding="utf-8")
     c.ok("D:测试数据黄坤1" in s1, "摘要里有条码")
@@ -378,12 +441,14 @@ def main() -> int:
                    "capacity_retention_pct": 8.8,
                    "retention_curve": formed}}
     txt = M.build_summary(rec, Path("_no_such_dir_xyz"), "2026-01-01 00:00")
-    c.ok("打个问号" in txt, "化成循环时，摘要里出现「保持率要打问号」的警示")
-    c.ok("化成（预充）循环" in txt, "并说明了原因")
-    c.ok("不要直接把它当 SOH 用" in txt, "明确写了不要直接用这个数")
+    # ★ 2026-10-16 基准圈改成第 4 圈之后，这段话的**结论变了**：
+    #   首圈化成不再让保持率偏低 → 警示改成"首圈容量/内阻按化成解读、保持率不受影响"。
+    c.ok("第 1 圈是化成（预充）循环" in txt, "化成循环时，摘要里说明第 1 圈的性质")
+    c.ok("容量保持率不受影响" in txt, "并说明它不影响容量保持率（基准是第 4 圈）")
+    c.ok("打个问号" not in txt, "★ 旧的「保持率要打个问号」已撤（那个坑被基准圈解决了）")
     txt2 = M.build_summary({**rec, "soh": {**rec["soh"], "retention_curve": plain}},
                            Path("_no_such_dir_xyz"), "2026-01-01 00:00")
-    c.ok("打个问号" not in txt2, "正常曲线不会乱报警示")
+    c.ok("第 1 圈是化成（预充）循环" not in txt2, "正常曲线不会乱报警示")
 
     # 容量小幅回升时，衰减率是极小的负数 —— 不能印成 "-0.000"（看着像 bug）
     bump = [{"cycle": 1, "dis_cap": 100.0, "retention_pct": 100.0},
@@ -434,7 +499,7 @@ def main() -> int:
     print()
     print(BAR)
     print("验证：")
-    rc = c.report()
+    rc = test_retention_baseline() | c.report()
 
     print()
     print("--- 生成的目录结构 ---")
