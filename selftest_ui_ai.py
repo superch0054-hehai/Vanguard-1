@@ -2145,6 +2145,7 @@ function thenable(value) {
 function boot(frames) {
   const els = {};
   const marks = [];          /* 每喂一块之前，先记下框里当时的样子 */
+  const qmarks = [];         /* 同上，记的是**输入框**里的值 */
   function makeEl(id) {
     const el = {
       id: id || '', tagName: 'DIV', children: [], className: '', textContent: '', style: {},
@@ -2190,6 +2191,7 @@ function boot(frames) {
         const q = frames.slice();
         return thenable({ ok: true, status: 200, body: { getReader: () => ({ read: () => {
           marks.push(els.aians ? els.aians.textContent : null);
+          qmarks.push(els.aigq ? els.aigq.value : null);   /* 输入框在每一块之前长什么样 */
           if (!q.length) return thenable({ done: true });
           return thenable({ done: false, value: Buffer.from(q.shift(), 'utf8') });
         } }) } });
@@ -2202,7 +2204,7 @@ function boot(frames) {
   const ctx = vm.createContext(sandbox);
   vm.runInContext(SRC, ctx, { filename: 'home_js_under_test.js' });
   /* ctx 也交出去：桩里要能直接调页面上的函数（如 aiNewChat） */
-  return { els: els, marks: marks, ctx: ctx, ask: () => ctx.aiAsk() };
+  return { els: els, marks: marks, qmarks: qmarks, ctx: ctx, ask: () => ctx.aiAsk() };
 }
 
 const ev = (name, obj) => 'event: ' + name + '\ndata: ' + JSON.stringify(obj) + '\n\n';
@@ -2217,7 +2219,8 @@ const out = {};
   ]);
   h.ask();
   out.tool_then_text = { at_status: h.marks[1], at_first_delta: h.marks[2],
-                         final: h.els.aians.textContent, actions: h.els.aido.innerHTML };
+                         final: h.els.aians.textContent, actions: h.els.aido.innerHTML,
+                         q_at_start: h.qmarks[0], q_mid: h.qmarks[2], q_after: h.els.aigq.value };
 }
 { /* ② 半句话吐到一半又来一条 status：**不许盖掉**（这一组就是钉这个 bug 的）
      ⚠ 末尾必须补一个 done：没有 done 就会走"退回规则后端"那条路，而它会把 got **重写回框里** ——
@@ -2317,6 +2320,12 @@ def test_home_js_ask_behaviour() -> int:
          json.dumps(o["tool_then_text"], ensure_ascii=False))
     c.ok(o["tool_then_text"]["final"] == "保持率是 17.32%",
          "★ 全部吐完后是完整回答", json.dumps(o["tool_then_text"], ensure_ascii=False))
+    # ★ 用户 2026-10-16 要求：**答完**把输入框清空（不是发出就清 —— 等的时候还看得见自己问的是什么）
+    _q = o["tool_then_text"]
+    c.ok(_q["q_at_start"] == "10-2 的容量保持率是多少" and _q["q_mid"] == "10-2 的容量保持率是多少"
+         and _q["q_after"] == "",
+         "★★ 流式过程中输入框留着原话、**答完才清空**（清的是「结束」那一刻）",
+         f"开始={_q['q_at_start']!r} 中途={_q['q_mid']!r} 答完={_q['q_after']!r}")
     c.ok(o["late_status"]["kept"] == "保持率是 17.",
          "★ 半句话吐到一半又来一条 status —— **不许把半句盖掉**（这条就是那个 bug）",
          json.dumps(o["late_status"], ensure_ascii=False))
