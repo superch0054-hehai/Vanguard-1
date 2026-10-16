@@ -123,8 +123,21 @@ def tool_cell_summary(root: Path, channel: str) -> str:
     cur = console.latest_dataset(root, ch)
     if cur is not None:
         soh = console.channel_soh(root, ch)
-        if soh:
+        # ★ 当前那份**能算出保持率**才直接回它（"有圈数"不够 —— 刚起的新测试可能只跑了 1~3 圈，
+        #   还到不了基准圈。那时回"未到基准圈"虽然老实，但对"这颗电芯保持率多少"没用，
+        #   还会让人以为这颗电芯没数据）。算不出就往下退到最近一份算得出的。
+        if soh and soh.get("capacity_retention_pct") is not None:
             return _digest(ch, _testid_of(cur), soh)
+        if soh and soh.get("cycle_count"):
+            # 当前那份有数据但算不出保持率（没到基准圈）—— 退档时**把原因说清**
+            for r in sorted(recs, key=lambda x: _tid_int(x.get("testid")), reverse=True):
+                s2 = console.resolve_soh(root, r)
+                if s2.get("capacity_retention_pct") is not None:
+                    return (_digest(ch, r.get("testid"), s2)
+                            + f"（该通道最新那份是测试编号 {_testid_of(cur)}，只跑了 "
+                              f"{soh.get('cycle_count')} 圈、还没到第 {soh.get('retention_baseline_cycle')} 圈"
+                              f"（基准圈），所以上面是它上一份）")
+            return _digest(ch, _testid_of(cur), soh)     # 只有这一份 → 如实说它算不出
     if not recs:
         return f"没有通道 {ch} 的数据（可用的通道名形如 10-1、10-2）。"
     for r in sorted(recs, key=lambda x: _tid_int(x.get("testid")), reverse=True):
