@@ -282,6 +282,13 @@ def test_home() -> int:
     c.ok("id='aisend'" in home and "➤" in home and "border-radius:50%" in home,
          "发送按钮在（圆形 + ➤）")
     c.ok("快捷操作" in home, "有「快捷操作」区")
+    # ★ 顺序（用户 2026-10-16 反馈）：回话区必须**紧挨着输入框**、在"快捷操作"**之前** ——
+    #   原来它在四张卡下面，回答看着像卡片的脚注。取值一律在 <body> 之后（CSS 里有同名选择器）。
+    _b = home[home.index("<body"):]
+    _i_msg, _i_quick = _b.index("id='aimsg'"), _b.index("id='aiquick'")
+    c.ok(_i_msg < _i_quick,
+         "★ 回话区排在「快捷操作」之前（回答落在输入框正下方）",
+         f"aimsg@{_i_msg} vs aiquick@{_i_quick}")
     for a in ui_ai.ACTIONS:
         c.ok(a["title"] in home, f"卡片「{a['title']}」在首页")
         c.ok(f"data-action='{a['id']}'" in home, f"卡片带 data-action='{a['id']}'")
@@ -317,6 +324,31 @@ def test_home() -> int:
     c.ok(_cards is not None and "align-items:start" not in _cards.group(0)
          and ".aiside3{display:grid;gap:10px;align-content:start}" in home,
          "★ 一大三小：大卡撑满整行、小卡保持内容高度（改了要重新肉眼验一遍）")
+    return c.report()
+
+
+def test_actions_for_text() -> int:
+    """`actions_for_text`：**照一句话挑动作**（agent 那条路用它给指路按钮）。
+
+    ★ 用户 2026-10-16 反馈："下面又有四个小按钮，难道不重复？" —— 原来是无条件给全部四条，
+      和页面上"快捷操作"那四张卡重复。现在的规矩：**提到才给，没提到就不给**。
+    """
+    c = Checker()
+    print(BAR); print("⑤之二 指路按钮：按回答正文挑（不是全给）"); print(BAR)
+    ids = [a["id"] for a in ui_ai.ACTIONS]
+    c.ok([a["id"] for a in ui_ai.actions_for_text("10-1 这颗电芯跑了 104 圈，末圈 0.5 mAh。")] == [],
+         "★ 答完就没下文的 → 一条都不给", "")
+    c.ok([a["id"] for a in ui_ai.actions_for_text("……去「数据」页看逐圈曲线。")] == ["data"],
+         "★ 回答里指向数据页 → 只给「电池数据总览」", "")
+    c.ok([a["id"] for a in ui_ai.actions_for_text("或者在首页点「生成 SOH 分析报告」获取更多信息。")] == ["report"],
+         "★ 回答里指向生成报告 → 只给那一条", "")
+    _two = [a["id"] for a in ui_ai.actions_for_text("去「数据」页看逐圈曲线，或点「生成 SOH 分析报告」。")]
+    c.ok(_two == ["report", "data"],
+         "★ 两条都提到 → 两条都给，顺序按登记表（稳定）", str(_two))
+    c.ok(all(a["id"] in ids for a in ui_ai.actions_for_text("报告 数据 测试 下载 曲线 容量")),
+         "动作永远出自我们自己的登记表（agent 决定不了）", "")
+    c.ok([a["id"] for a in ui_ai.actions_for_text("")] == [],
+         "空回答 → 不给按钮（不抛异常）", "")
     return c.report()
 
 
@@ -1284,9 +1316,13 @@ def test_ai_ask_route() -> int:
         c.ok("event: done" in raw, "★ 有 done 事件")
         _done = json.loads(raw.split("event: done")[1].split("data: ", 1)[1].split(chr(10))[0])
         c.ok(_done["text"] == "我是电池平台的助手", "★ done 里是整段回答", str(_done)[:80])
-        c.ok([a["id"] for a in _done["actions"]] == [a["id"] for a in ui_ai.ACTIONS],
-             "★ 动作永远是**我们自己的**指路动作（agent 决定不了）",
-             str([a["id"] for a in _done["actions"]]))
+        # ★ 指路按钮 = 回答里**真提到**的那几条（不是无条件全给）——
+        #   用户 2026-10-16 反馈"下面又有四个小按钮，难道不重复"。
+        #   这句回答里没有"数据/报告/在跑"这类词 → 一条都不给。
+        _ids = [a["id"] for a in _done["actions"]]
+        c.ok(_ids == [], "★ 答完就没下文的 → 不给指路按钮（不再是重复的四条）", str(_ids))
+        c.ok(all(a["id"] in [x["id"] for x in ui_ai.ACTIONS] for a in _done["actions"]),
+             "★ 动作永远是**我们自己的**指路动作（agent 决定不了）", str(_ids))
         # agent 挂了 → 前端能据此降级。
         # ★ 得**另起一个控制台**（AGENT_BASE 是它启动时从环境变量读的，本进程改没用）。
         A.AGENT_BASE = "http://127.0.0.1:9"          # 打不通
@@ -1983,6 +2019,7 @@ function boot(frames) {
       appendChild: (c) => { el.children.push(c); return c; },
       querySelectorAll: () => [],
       setAttribute: () => {}, getAttribute: () => null,
+      focus: () => {},                    /* aiNewChat 会把焦点还给输入框 */
     };
     let html = '';
     Object.defineProperty(el, 'innerHTML', {
@@ -1999,6 +2036,7 @@ function boot(frames) {
   }
   const box0 = makeEl('aimsg'); els.aimsg = box0;
   els.aigq = makeEl('aigq'); els.aigq.value = '10-2 的容量保持率是多少';
+  els.aiquick = makeEl('aiquick');      /* 服务端渲染的"快捷操作"整块（聊天时收起） */
   const store = {};
   const win = {
     localStorage: {
@@ -2030,7 +2068,8 @@ function boot(frames) {
   sandbox.globalThis = sandbox;
   const ctx = vm.createContext(sandbox);
   vm.runInContext(SRC, ctx, { filename: 'home_js_under_test.js' });
-  return { els: els, marks: marks, ask: () => ctx.aiAsk() };
+  /* ctx 也交出去：桩里要能直接调页面上的函数（如 aiNewChat） */
+  return { els: els, marks: marks, ctx: ctx, ask: () => ctx.aiAsk() };
 }
 
 const ev = (name, obj) => 'event: ' + name + '\ndata: ' + JSON.stringify(obj) + '\n\n';
@@ -2063,6 +2102,18 @@ const out = {};
   const h = boot([ev('done', { text: '只发了完整值', actions: ACTIONS })]);
   h.ask();
   out.plain = { final: h.els.aians.textContent, actions: h.els.aido.innerHTML };
+}
+{ /* ④ 快捷操作卡：聊起来就收起（不与回答下的指路按钮重复），开新对话后回来 */
+  const h = boot([ev('delta', { text: '保持率是 17.32%' }),
+                  ev('done', { text: '保持率是 17.32%', actions: [] })]);
+  /* ★ 一律转成字符串：桩里"从没设过"时 style.display 是 undefined，
+     JSON.stringify 会把整个键**丢掉**（于是断言读到 KeyError，而不是看到"空"）。 */
+  out.quick_before = String(h.els.aiquick.style.display || '');
+  h.ask();
+  out.quick_asking = String(h.els.aiquick.style.display || '');
+  h.ctx.aiNewChat();
+  out.quick_after_new = String(h.els.aiquick.style.display || '');
+  out.msg_after_new = h.els.aimsg.innerHTML;
 }
 console.log('RESULT ' + JSON.stringify(out));
 """
@@ -2126,6 +2177,14 @@ def test_home_js_ask_behaviour() -> int:
          "★ 只发 done（没有逐字片段）时也能显示整段", json.dumps(o["plain"], ensure_ascii=False))
     c.ok(o["plain"]["actions"] and "生成 SOH 分析报告" in o["plain"]["actions"],
          "★ done 里的动作按钮照样画出来（status 那条路不影响动作）", str(o["plain"]["actions"])[:120])
+    # ★★ 用户在真机上反馈的第二条："下面又有四个小按钮，难道不重复？"
+    #    规矩：聊起来就把「快捷操作」那四张卡收起来（空状态才显示），开新对话再放回来。
+    c.ok(o["quick_before"] == "" and o["quick_asking"] == "none",
+         "★★ 一提问就把「快捷操作」卡收起来（不与指路按钮重复）",
+         "before=%r asking=%r" % (o["quick_before"], o["quick_asking"]))
+    c.ok(o["quick_after_new"] == "" and o["msg_after_new"] == "",
+         "★ 「开始新对话」把卡片放回来、清掉上一轮回答（回到空状态）",
+         "quick=%r msg=%r" % (o["quick_after_new"], o["msg_after_new"]))
     return c.report()
 
 
@@ -2706,7 +2765,7 @@ if __name__ == "__main__":
     make_fake_data()
     make_fake_share()
     rc = (test_shell() | test_modules() | test_routes() | test_home()
-          | test_chat_contract() | test_chat_routing() | test_chat_wired()
+          | test_chat_contract() | test_actions_for_text() | test_chat_routing() | test_chat_wired()
           | test_pick_panel() | test_pick_panel_empty() | test_run_start()
           | test_run_page() | test_live_text() | test_no_jargon() | test_entries_and_links() | test_fig_titles_match_report() | test_mcp_actions() | test_mcp_sync() | test_agent_client() | test_ai_ask_route() | test_dataset_page()
           | test_run_page_aimods()

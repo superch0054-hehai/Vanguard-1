@@ -1590,7 +1590,11 @@ def ai_ask_events(text: str, session_id: str = ""):
         elif ev[0] == "tool":
             yield ("status", {"text": ev[1]})
         elif ev[0] == "done":
-            yield ("done", {"text": ev[1], "actions": ui_ai.chat_actions()})
+            # ★ 指路按钮**只给回答里真提到的那几条**（`actions_for_text`）——
+            #   原来是"无条件给全部四条"，于是回答下面又冒出四个按钮、和页面上
+            #   "快捷操作"那四张卡重复（用户 2026-10-16 指出）。答完就没下文的那种
+            #   （"10-1 跑了 104 圈"）一条都不给。
+            yield ("done", {"text": ev[1], "actions": ui_ai.actions_for_text(ev[1])})
         else:
             yield ("error", {"code": ev[1], "message": ev[2]})
 

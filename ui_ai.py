@@ -152,6 +152,24 @@ def chat_reply(text: str) -> dict:
     return {"text": _CHAT_HINT, "actions": [_action_of(a["id"]) for a in ACTIONS]}
 
 
+def actions_for_text(text: str) -> list[dict]:
+    """**照着一句话**（agent 的回答）挑出该给的动作 —— 只挑它真的指到的那些。
+
+    ★ 为什么要有这个（用户 2026-10-16 指出）：agent 那条路原来**无条件把四条动作全给出去**，
+      于是回答下面又出现四个按钮，和页面上"快捷操作"那四张卡**一模一样** —— 重复。
+      现在按同一张关键词表 `_RULES` 从**回答正文**里认，认到才给：
+        · 答完就没下文了（"10-1 跑了 104 圈"）→ 一条都不给；
+        · 回答里让你"去数据页看逐圈曲线" → 给「电池数据总览」；
+        · 让你"点生成 SOH 分析报告" → 给「生成 SOH 分析报告」。
+    ★ 顺序按登记表 `ACTIONS`（稳定），**不是**按 `_RULES` 的优先级 —— 那是给"猜问题"用的。
+    ⚠ 权衡：关键词匹配天生会有"答里提到某词但并没让你去那一页"的误给（比如答案里出现"容量"）。
+      宁可多给一条相关的，也不要漏掉真正的指路 —— 但**绝不再"全给四条"**。
+    """
+    t = text or ""
+    hit = {aid for aid, keys in _RULES if any(k in t for k in keys)}
+    return [_action_of(a["id"]) for a in ACTIONS if a["id"] in hit]
+
+
 # ============================================================================
 # ③ 模块表：把 console.REPORT_STAGES 的日志标记翻成人话
 # ============================================================================
@@ -805,17 +823,27 @@ function aiSid(){
     return v;
   } catch (e) { return 'web-anon'; }
 }
+function aiQuick(show){
+  /* ★ 一开始聊就把"快捷操作"那四张卡收起来（用户反馈：回答下边又出现同样四个按钮 = 重复）。
+     空状态才显示它们 —— 它本来就是"不知道问什么时"的入口。 */
+  var q = document.getElementById('aiquick');
+  if (q) q.style.display = show ? '' : 'none';
+}
 function aiNewChat(){
   try { window.localStorage.removeItem('ailab_sid'); } catch (e) {}
   aiStopTyping();
   var m = document.getElementById('aimsg');
-  if (m) m.innerHTML = "<div class='aians muted'>已经开了一段新对话。</div>";
+  if (m) m.innerHTML = "";
+  aiQuick(true);                       /* 回到空状态：卡片回来 */
+  var el = document.getElementById('aigq');
+  if (el){ el.value = ''; el.focus(); }
 }
 function aiAsk(){
   var el = document.getElementById('aigq'), m = document.getElementById('aimsg');
   var q = (el.value || '').trim();
   if (!q) return;
   aiStopTyping();
+  aiQuick(false);                      /* 开始对话 → 收起快捷卡（回答就落在输入框正下方） */
   /* ★ 顺序：**回答在前、动作按钮在后** —— 反过来读起来像"先让你点、才回答" */
   m.innerHTML = "<div class='aians' id='aians'>…</div>"
               + "<div class='aido' id='aido'></div>"
@@ -922,11 +950,15 @@ def render_ai_home(root: Path, share_dir) -> bytes:
         f"<button id='aisend' type='button' title='发送' onclick='aiAsk()'>➤</button></div>"
         f"<div class='aiqtip'>提示：可以输入“生成 SOH 分析报告”、“查看电池数据”…"
         f"　<a href='#' id='ainew' onclick='aiNewChat();return false;'>开始新对话</a></div>"
-        f"<div class='aisec-t'>快捷操作</div>"
+        # ★ 回话区紧挨着输入框（用户 2026-10-16 指出：原来排在"快捷操作"**下面**，
+        #   回答看着像那四张卡的脚注）。顺序：输入框 → 回话 → 快捷操作。
+        f"<div class='aimsg' id='aimsg'></div>"
+        # ★ 快捷操作整块（标题 + 卡）包一层：**一开始聊就把它们收起来** ——
+        #   否则那四张卡与回答下边的指路按钮重复（同一次反馈里的第 2 条）。
+        f"<div id='aiquick'><div class='aisec-t'>快捷操作</div>"
         f"<div class='aicards'>{_card_body(primary, True, bool(_panel))}"
         f"<div class='aiside3'>{''.join(_card_body(a, False) for a in smalls)}</div>"
-        f"</div>"
-        f"<div class='aimsg' id='aimsg'></div>"
+        f"</div></div>"
         f"{_panel}"
         f"<script>{home_js()}</script>")
     return shell(root, BRAND, "/ai", body, extra_css=HOME_CSS)
