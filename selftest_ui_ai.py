@@ -2136,13 +2136,13 @@ function boot(frames) {
       setAttribute: () => {}, getAttribute: () => null,
       focus: () => {},                    /* aiNewChat 会把焦点还给输入框 */
     };
-    let html = '';
+    let html = ''; el._writes = 0;
     Object.defineProperty(el, 'innerHTML', {
       get: () => html,
       /* ★ 桩不解析 HTML，只认「新出现了一个 id」—— aiAsk 会立刻 getElementById 取它们，
          不登记就是 null（真浏览器里当然有）。 */
       set: (v) => {
-        html = String(v);
+        html = String(v); el._writes += 1;
         const re = /id='([^']+)'/g; let m;
         while ((m = re.exec(html))) { if (!els[m[1]]) els[m[1]] = makeEl(m[1]); }
       },
@@ -2239,6 +2239,11 @@ const out = {};
   out.confirm_hidden = { hidden: !!(h.els.aiconfirm.hidden), html: h.els.aiconfirm.innerHTML };
   h.ctx.aiConfirmRender({ ch_a: '10-1', ch_b: '10-2' }, true);   /* 已有任务在跑 */
   out.confirm_running = h.els.aiconfirm.innerHTML;
+  /* ★★ 同样内容再画一次**不许动 DOM**：每 3 秒重建会把用户正要点的按钮换掉
+     （实测：自动化点击卡在"等待按钮"；真人手快也会点空）。数 innerHTML 被写了几次。 */
+  var _w0 = h.els.aiconfirm._writes;
+  h.ctx.aiConfirmRender({ ch_a: '10-1', ch_b: '10-2' }, true);   /* 同样的内容再来一次 */
+  out.confirm_same_again = { before: _w0, after: h.els.aiconfirm._writes };
 }
 console.log('RESULT ' + JSON.stringify(out));
 """
@@ -2316,6 +2321,10 @@ def test_home_js_ask_behaviour() -> int:
          o["confirm_shown"]["html"][:120])
     c.ok(o["confirm_hidden"]["hidden"] is True and o["confirm_hidden"]["html"] == "",
          "★ 没请求 → 确认条收起来（不留空壳）", o["confirm_hidden"]["html"][:60])
+    _sq = o["confirm_same_again"]
+    c.ok(_sq["before"] >= 1 and _sq["after"] == _sq["before"],
+         "★★ 同样的内容重复轮询**不许重建 DOM**（否则用户正要点的按钮会被换掉）",
+         "再画一次前后 innerHTML 写入次数：%s → %s（应相等）" % (_sq["before"], _sq["after"]))
     c.ok("现在正有一份在跑" in o["confirm_running"] and "disabled" in o["confirm_running"],
          "★ 已有任务在跑时：说清原因且按钮不可点（别让人点下去没反应）",
          o["confirm_running"][:110])

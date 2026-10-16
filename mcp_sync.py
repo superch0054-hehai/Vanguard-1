@@ -164,15 +164,30 @@ def apply(base: str, settle_tries: int = 8, settle_wait: float = 0.5) -> list[st
         #   实测：`PUT /api/mcp/{key}` 直接收 {name, url, tools, …}。
         _req(base, "/api/mcp/" + CLIENT_KEY, "PUT", dict(exp_c))
         done.append(f"更新客户端 {CLIENT_KEY}（name/url/tools 白名单等）")
+    # ★ 顺序有关系：**先改客户端（工具白名单）再下发策略**。而且改完客户端要稍等一下 ——
+    #   实测（2026-10-16）：客户端一更新会触发它那边重新构建驱动，**把我刚写进去的策略覆盖回旧的**
+    #   （表现：白名单有 3 个工具、策略里只有 2 个；再 PUT 一次就对了）。所以下面会重试一次。
+    time.sleep(settle_wait)
     _req(base, "/api/mcp/policy/" + CLIENT_KEY, "PUT", exp_p)
     done.append("下发策略（默认 deny + 按工具表推 allow/ask）")
-    for _ in range(max(1, settle_tries)):          # 等它落地（读得到一致就早点收工）
-        time.sleep(settle_wait)
-        try:
-            if not diff(base):
-                break
-        except (urllib.error.URLError, OSError, ValueError):
-            pass
+
+    def _settled() -> bool:
+        for _ in range(max(1, settle_tries)):      # 等它落地（读得到一致就早点收工）
+            time.sleep(settle_wait)
+            try:
+                if not diff(base):
+                    return True
+            except (urllib.error.URLError, OSError, ValueError):
+                pass
+        return False
+
+    if not _settled():
+        # 再补一次策略（多半是被那次重建盖掉了）；仍不一致也**如实说**，不假装成功
+        _req(base, "/api/mcp/policy/" + CLIENT_KEY, "PUT", exp_p)
+        if _settled():
+            done.append("策略被它那边的重建盖掉过一次，已补发")
+        else:
+            done.append("⚠ 下发后仍不一致 —— 请看下面的核对结果")
     return done
 
 

@@ -828,11 +828,16 @@ function aiStopTyping(){ if (AIA_T){ clearInterval(AIA_T); AIA_T = null; } AIA_P
    ★ 分工：agent 那边**只会登记请求**（它自己启动不了任何东西）；开跑只在这条路上 ——
      人点「开始生成」→ POST /ai/report-approve → 后端重新校验通道 → 起任务（与首页浮层同一条）。
    ★ 每 3 秒问一次 /ai/pending：用户可能先跟助手说话、再回头看页面。 */
-var AIC_T = null;
+var AIC_T = null, AIC_SIG = null;
 function aiConfirmRender(p, running){
   var el = document.getElementById('aiconfirm');
   if (!el) return;
-  if (!p || !p.ch_a || !p.ch_b){ el.hidden = true; el.innerHTML = ""; return; }
+  /* ★ 只在**内容变了**才重建 DOM：每 3 秒重建一次会把用户正要点的那个按钮换掉
+     （实测：自动化点击卡在"等待按钮"，真人手快也会点空）。 */
+  var sig = (p && p.ch_a && p.ch_b) ? (p.ch_a + "|" + p.ch_b + "|" + (running ? "r" : "-")) : "";
+  if (sig === AIC_SIG) return;
+  AIC_SIG = sig;
+  if (!sig){ el.hidden = true; el.innerHTML = ""; return; }
   el.hidden = false;
   el.innerHTML = "<div>分析助手想生成一份报告：<b>" + aiEsc(p.ch_a) + " vs " + aiEsc(p.ch_b)
                + "</b>（约 1 分钟，过程可见）"
@@ -847,14 +852,16 @@ function aiConfirmRender(p, running){
       .then(function(d){
         if (d && d.ok){ window.location.href = "/ai/run"; return; }
         go.disabled = false; go.textContent = "开始生成";
-        aiConfirmRender(null, false);
+        AIC_SIG = null; aiConfirmRender(null, false);
         var m = document.getElementById('aimsg');
         if (m) m.innerHTML = "<div class='aians muted'>没能开始：" + aiEsc((d && d.msg) || "未知原因") + "</div>";
       })
       .catch(function(){ go.disabled = false; go.textContent = "开始生成"; });
   };
   if (no) no.onclick = function(){
-    fetch('/ai/report-reject', {method: 'POST'}).then(function(){ aiConfirmRender(null, false); });
+    fetch('/ai/report-reject', {method: 'POST'}).then(function(){
+      AIC_SIG = null; aiConfirmRender(null, false);
+    });
   };
 }
 function aiConfirmPoll(){
