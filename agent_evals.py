@@ -231,6 +231,13 @@ def main(argv=None) -> int:
     n_fail = sum(1 for r in rows if r["verdict"] == "FAIL")
     n_man = sum(1 for r in rows if r["verdict"] == "MANUAL")
     print(f"\n自动判据：通过 {n_pass} · 失败 {n_fail} · 需人看 {n_man}（共 {len(rows)} 题）")
+    # ★ 收尾：评测里有一题会让助手**登记一条待确认的报告请求**（R7）——跑完要清掉，
+    #   否则首页上会莫名冒出一个确认条（用户没请求过），看的人只会困惑。
+    _pend = mcp_actions.read_pending(data_dir)
+    if _pend:
+        mcp_actions.clear_pending(data_dir)
+        print(f"（清掉评测过程留下的待确认请求：{_pend.get('ch_a')} vs {_pend.get('ch_b')}）")
+
     if args.out:
         lines = ["# Agent 评测集结果（原答案存档）", ""]
         for r in rows:
