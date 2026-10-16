@@ -214,6 +214,24 @@ def test_retention_baseline() -> int:
                 seq += 10
         return rows
 
+    # ② 口径之二：**进行中的末圈要剔除**（与报告同一句话："这个桶 finished 了吗"）。
+    #    实测事故：10-1/282 末圈 0.233 mAh 而前五圈 0.501 ⇒ 保持率 43.95% vs 真实 ~94%。
+    _live = probe.soh_preview(steps([0.1, 0.1, 0.1, 0.1, 0.03]), finished=False)
+    c.ok(_live["dropped_last_cycle"] == 5 and _live["cycle_count"] == 4
+         and _live["capacity_retention_pct"] == 100.0,
+         "★★ 进行中 → 剔掉末圈（不然「最新骤降」是假象）",
+         str((_live["dropped_last_cycle"], _live["cycle_count"], _live["capacity_retention_pct"])))
+    _done = probe.soh_preview(steps([0.1, 0.1, 0.1, 0.1, 0.03]), finished=True)
+    c.ok(_done["dropped_last_cycle"] is None and _done["capacity_retention_pct"] == 30.0,
+         "★ 已结束 → 一圈都不剔（真正的末圈衰减要算进去）", str(_done["capacity_retention_pct"]))
+    _unk = probe.soh_preview(steps([0.1, 0.1, 0.1, 0.1, 0.03]))
+    c.ok(_unk["dropped_last_cycle"] is None and _unk["capacity_retention_pct"] == 30.0,
+         "★ 不知道（老数据集没标记）→ 不猜、不剔", str(_unk["capacity_retention_pct"]))
+    _few = probe.soh_preview(steps([0.1, 0.1, 0.1, 0.1]), finished=False)
+    c.ok(_few["cycle_count"] == 3 and _few["capacity_retention_pct"] is None,
+         "★ 4 圈且进行中 → 剔完只剩 3 圈，保持率照样记 None（不许拿第 1 圈凑）",
+         str((_few["cycle_count"], _few["capacity_retention_pct"])))
+
     # ① 第 1 圈化成（容量是后续的 10 倍）→ 基准必须是第 4 圈，不是首圈
     soh = probe.soh_preview(steps([1.0, 0.1, 0.1, 0.1, 0.09]))
     c.ok(soh["retention_baseline_cycle"] == 4, "结果里写明基准圈 = 4", str(soh.get("retention_baseline_cycle")))

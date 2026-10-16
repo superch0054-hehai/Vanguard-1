@@ -473,8 +473,10 @@ class Collector:
             write_rows(detail, str(ddir / "detail.csv"))
 
         # ---- 5. 算派生指标 + 记元数据 ----
-        soh = soh_preview(steps) if steps else {"available": False,
-                                                "reason": "无工步层数据"}
+        # 这一趟把设备上的数据全拉下来了（下面 _write_progress 就写 finished=True）
+        # → 末圈是完整的，不用剔（口径见 probe.soh_preview 第 5 条）。
+        soh = soh_preview(steps, finished=True) if steps else {"available": False,
+                                                              "reason": "无工步层数据"}
         record = {
             "key": key,
             "channel": ch.key,
@@ -649,8 +651,10 @@ class Collector:
         JSONL 只能追加，所以同一 key 会出现多行；**读的一侧按 key 取最后一行**（= 更新）。
         """
         key = f"{ch.key}|{testid}"
-        soh = soh_preview(steps) if steps else {"available": False,
-                                                "reason": "无工步层数据"}
+        # ★ `complete` 就是"这轮测试跑完没有"：**没跑完就剔末圈**（数据还在写、容量偏小），
+        #   与报告、页面同一口径。增量那条路（complete 可能为 False）也走这里。
+        soh = soh_preview(steps, finished=complete) if steps else {"available": False,
+                                                                  "reason": "无工步层数据"}
         self.manifest.append({
             "key": key, "channel": ch.key, "testid": testid,
             "devtype": ch.devtype, "devid": ch.devid,

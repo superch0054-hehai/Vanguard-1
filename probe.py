@@ -30,6 +30,7 @@ import sys
 import traceback
 import unicodedata
 from datetime import datetime
+from pathlib import Path
 from typing import Any, Sequence
 
 # ★ 设备客户端是**可选依赖**：报告链路（figures/report_pack）只需要下面的纯常量，
@@ -442,7 +443,27 @@ def _group_by_cycleid(rows: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
     return [groups[c] for c in sorted(groups)]
 
 
-def soh_preview(steps: list[dict[str, Any]]) -> dict[str, Any]:
+def bucket_finished(ddir: Path | None) -> bool | None:
+    """这个桶跑完了吗？读桶里 `progress.json` 的 `finished`；读不到/没有 → None（不知道）。
+
+    ★ 为什么算指标之前必须问这一句：**进行中的最后一圈必然是被截断的**（数据还在往里写）。
+      不剔除就会算出"最新容量骤降"的假象 —— 实测 10-1/testid=282：末圈 0.233 mAh，
+      而它前面五圈都是 0.501 ⇒ 保持率从 ~94% 掉成 43.95%（同一颗电芯、同一份数据）。
+      报告早就在剔除（`report_pack`：`done[:-1] if kind == "live"`），页面/工具以前没剔 ——
+      于是同一个指标两个数。现在两边问的是**同一句话**：这个桶 finished 了吗。
+    """
+    if ddir is None:
+        return None
+    try:
+        d = json.loads((Path(ddir) / "progress.json").read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return None
+    if isinstance(d, dict) and isinstance(d.get("finished"), bool):
+        return d["finished"]
+    return None                      # 老数据集没有这个标记 → 不知道（那就一圈都不剔，不猜）
+
+
+def soh_preview(steps: list[dict[str, Any]], finished: bool | None = None) -> dict[str, Any]:
     """用工步层数据算 SOH 关键指标。
 
     口径说明：
@@ -453,6 +474,8 @@ def soh_preview(steps: list[dict[str, Any]]) -> dict[str, Any]:
     3. **圈号是顺序号**（1..N），和 BTSDA / 客户端显示的一致。
     4. `cap` / `eng` 原始值是 **Ah / Wh**，这里 ×1000 输出成 **mAh / mWh**
        （字段名 `_mah` / `_mwh` 才是名副其实的）。
+    5. ★ **进行中的数据集要剔除末圈**（`finished=False`）：那一圈还在写、容量必然偏小。
+       与报告同一口径；`finished=None` = 不知道（老数据集没标记）→ 一圈都不剔，**不猜**。
     """
     blocks = group_cycles(steps)
     if blocks is None:
@@ -484,6 +507,14 @@ def soh_preview(steps: list[dict[str, Any]]) -> dict[str, Any]:
     if not usable:
         return {"available": False,
                 "reason": "工步层数据中找不到有效的放电容量（cap），可能工步类型定义与预期不同"}
+
+    # ★ 进行中（finished=False）→ **剔除末圈**：它还在写，容量必然偏小。
+    #   与报告同一口径（`report_pack`：`done[:-1] if kind == "live"`）。
+    #   不剔就会出现"最新容量骤降"的假象（实测 10-1/282：43.95% vs 真实 ~94%）。
+    dropped = None
+    if finished is False and len(usable) >= 2:
+        dropped = usable[-1][0]
+        usable = usable[:-1]
 
     first_no, first = usable[0]
     last_no, last = usable[-1]
@@ -519,6 +550,8 @@ def soh_preview(steps: list[dict[str, Any]]) -> dict[str, Any]:
         "available": True,
         "cycle_count": len(usable),
         "cycle_range": [first_no, last_no],
+        # 剔掉了哪一圈（进行中的末圈）—— 页面上要说出来，否则读者对不上"圈数"
+        "dropped_last_cycle": dropped,
         "first_discharge_cap_mah": _sig(first_cap),
         "last_discharge_cap_mah": _sig(last_cap),
         # 基准是第几圈 / 够不够算 —— **页面上要写明**，否则读者不知道分母是谁

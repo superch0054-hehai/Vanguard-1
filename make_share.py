@@ -46,7 +46,7 @@ from typing import Any
 
 from export_review import FIELD_DICT_DF, FIELD_DICT_STEP
 from neware_client import DEVTYPE_NAMES, STEPTYPE_NAMES
-from probe import soh_preview
+from probe import soh_preview, bucket_finished
 
 VERSION = "1.0"
 SHARE_TAG = "batterylab-data"
@@ -552,7 +552,7 @@ def backfill_curve(ddir: Path) -> list[dict]:
     （现在 `resolve_soh` 会直接用 `steps.csv` 现算，正常人已经不走这条；
      留着是给"缓存里只有部分字段"的边角情况兜底。）
     """
-    return soh_preview(load_steps(ddir)).get("retention_curve") or []
+    return soh_preview(load_steps(ddir), finished=bucket_finished(ddir)).get("retention_curve") or []
 
 
 def load_steps(ddir: Path) -> list[dict[str, Any]]:
@@ -582,7 +582,7 @@ def resolve_soh(r: dict, ddir: Path) -> tuple[dict[str, Any], str]:
     if ddir.is_dir():
         rows = load_steps(ddir)
         if rows:
-            fresh = soh_preview(rows)
+            fresh = soh_preview(rows, finished=bucket_finished(ddir))
             if fresh.get("available"):
                 return fresh, "根据 `steps.csv` 现算（和当前口径一致）"
     return (r.get("soh") or {}), "取自采集时的缓存（`steps.csv` 读不到，退回 manifest）"

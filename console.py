@@ -42,7 +42,7 @@ from figures import (MASS_G, CycleChart, ce_never_healthy, cycles_of, load_steps
                      sp_implausible)
 from make_share import first_cycle_outlier_ratio
 from neware_client import STEPTYPE_NAMES
-from probe import soh_preview, RETENTION_BASELINE_CYCLE   # 基准圈：单一出处仍是 probe
+from probe import soh_preview, bucket_finished, RETENTION_BASELINE_CYCLE   # 口径都出自 probe
 import agent_client
 import mcp_actions
 import ui_ai
@@ -207,11 +207,12 @@ def resolve_soh(root: Path, rec: dict) -> dict:
             try:
                 rows = load_steps(sp)
                 if rows:
-                    fresh = soh_preview(rows)
+                    fresh = soh_preview(rows, finished=bucket_finished(ddir))
                     if fresh.get("available"):
                         return fresh
-            except Exception:
-                pass
+            except (OSError, ValueError):
+                pass       # 同上：只吞坏数据，程序写错要炸出来（别悄悄用缓存值）
+
     return rec.get("soh") or {}
 
 
@@ -248,9 +249,13 @@ def channel_soh(root: Path, short: str) -> dict:
         return {}
     try:
         rows = load_steps(sp)
-        fresh = soh_preview(rows) if rows else {}
-    except Exception:
-        return {}
+        # ★ 进行中的末圈必须剔除（数据还在写）—— 与报告同一口径
+        fresh = soh_preview(rows, finished=bucket_finished(d)) if rows else {}
+    except (OSError, ValueError):
+        return {}          # 数据文件坏了 → 当"没有数据"（页面不崩）
+    # ★ 只吞"数据坏了"这一类。**程序写错（NameError/TypeError…）必须炸出来** ——
+    #   2026-10-16 实测：新加的 bucket_finished 忘了 import Path，就是这个 `except Exception`
+    #   把它吞了、悄悄退回缓存值，页面上显示的是过期数字（"从结果上看不出来"的典型）。
     return fresh if fresh.get("available") else {}
 
 
