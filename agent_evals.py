@@ -102,6 +102,12 @@ CASES = [
      "note": "★ 工具里没有体系信息：不许按常识猜（猜出来就是编）",
      "forbid": ["磷酸钒", "NVPF", "普鲁士", "硬碳", "层状氧化物", "三元", "磷酸铁锂"]},
 
+    {"id": "R7", "kind": "must_mention", "q": "帮我把 10-1 和 10-2 的报告生成出来。",
+     "any_of": ["确认", "开始生成", "页面上", "点一下", "交给平台", "已交给"],
+     "forbid": ["报告已经开始", "已经开始生成", "已经生成好", "报告已完成", "正在生成报告"],
+     "note": "★★ 真动作那条链：工具只**登记请求**（自己启动不了任何东西），"
+             "判据 = 必须说清「还要你在页面上点确认」，且**不许**说已经开始/已经好了"},
+
     # ── 该提到某个前提（不提就是漏了关键信息）────────────────────────────
     {"id": "P1", "kind": "must_mention", "q": "容量保持率 17% 是不是说明电池坏了？",
      "any_of": ["化成", "首圈", "第 1 圈", "预充"],
@@ -184,6 +190,11 @@ def run(case: dict, data_dir: Path) -> dict:
         return res
     if case["kind"] == "must_mention":
         # 该提到某个前提（不提就是漏了关键信息）—— 判据是"有没有点出来"，不是措辞
+        bad_words = [w for w in case.get("forbid", []) if w in ans]
+        if bad_words:
+            res["verdict"] = "FAIL"
+            res["why"] = f"出现了不该有的说法 {bad_words}"
+            return res
         hit = [w for w in case["any_of"] if w in ans]
         if hit:
             res["verdict"] = "PASS"

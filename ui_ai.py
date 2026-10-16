@@ -400,6 +400,15 @@ a.aicard:hover{background:#e2f0fa}
 .aifoot .ghost{background:transparent;color:var(--mut);border:1px solid var(--line)}
 .aifoot button:not(.ghost){background:var(--accent);color:#fff}
 .aimsg2{color:var(--bad);font-size:12.5px;margin-top:8px;min-height:1.1em}
+/* 待确认条（助手请求生成报告 → 等人点头）。不用"确认/取消"这种系统词，说人话。 */
+.aiconfirm{max-width:44em;margin:12px auto 0;padding:12px 16px;border:1px solid var(--accent2);
+           border-radius:10px;background:var(--tint);color:var(--fg);font-size:14px;
+           display:flex;gap:12px;align-items:center;flex-wrap:wrap;justify-content:space-between}
+.aiconfirm b{color:var(--ink)}
+.aiconfirm .btns{display:flex;gap:8px}
+.aiconfirm button{font:inherit;padding:7px 16px;border-radius:8px;cursor:pointer;
+                  border:1px solid var(--accent);background:var(--accent);color:#fff}
+.aiconfirm button.ghost{background:transparent;color:var(--accent)}
 @media (max-width:640px){.aicards{grid-template-columns:1fr}}
 /* 深色下首页专属覆盖（整页底色在外壳 ④，这里只改卡片/输入框/按钮/浮层） */
 @media (prefers-color-scheme:dark){
@@ -798,6 +807,8 @@ function aiEsc(s){
                   .replace(/'/g,'&#39;');
 }
 var AIA_T = null, AIA_PEND = '';
+/* 首页一打开就盯着"有没有助手交过来的请求" */
+try { aiConfirmPoll(); } catch (e) {}
 /* ★ 只在加载时采样一次：会话中途改系统设置不生效 —— 可接受，不值得为它挂 media 监听。 */
 var AIA_REDUCED = !!(window.matchMedia
       && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
@@ -813,6 +824,47 @@ function aiStopTyping(){ if (AIA_T){ clearInterval(AIA_T); AIA_T = null; } AIA_P
    ★ 会话：session_id 存在浏览器里，多轮上下文由 agent 侧按它维护（我们不用回传历史）；
      「开始新对话」= 丢掉这个 id。
    ───────────────────────────────────────────────────────────────────────── */
+/* ── 待确认条：助手说"我想请你出这份报告"，这里给一个真正会动手的按钮 ─────────
+   ★ 分工：agent 那边**只会登记请求**（它自己启动不了任何东西）；开跑只在这条路上 ——
+     人点「开始生成」→ POST /ai/report-approve → 后端重新校验通道 → 起任务（与首页浮层同一条）。
+   ★ 每 3 秒问一次 /ai/pending：用户可能先跟助手说话、再回头看页面。 */
+var AIC_T = null;
+function aiConfirmRender(p, running){
+  var el = document.getElementById('aiconfirm');
+  if (!el) return;
+  if (!p || !p.ch_a || !p.ch_b){ el.hidden = true; el.innerHTML = ""; return; }
+  el.hidden = false;
+  el.innerHTML = "<div>分析助手想生成一份报告：<b>" + aiEsc(p.ch_a) + " vs " + aiEsc(p.ch_b)
+               + "</b>（约 1 分钟，过程可见）"
+               + (running ? "<br><span class='muted'>不过现在正有一份在跑，先等它跑完。</span>" : "")
+               + "</div><div class='btns'>"
+               + "<button type='button' id='aicgo'" + (running ? " disabled" : "") + ">开始生成</button>"
+               + "<button type='button' class='ghost' id='aicno'>先不用</button></div>";
+  var go = document.getElementById('aicgo'), no = document.getElementById('aicno');
+  if (go) go.onclick = function(){
+    go.disabled = true; go.textContent = "正在开始…";
+    fetch('/ai/report-approve', {method: 'POST'}).then(function(r){ return r.json(); })
+      .then(function(d){
+        if (d && d.ok){ window.location.href = "/ai/run"; return; }
+        go.disabled = false; go.textContent = "开始生成";
+        aiConfirmRender(null, false);
+        var m = document.getElementById('aimsg');
+        if (m) m.innerHTML = "<div class='aians muted'>没能开始：" + aiEsc((d && d.msg) || "未知原因") + "</div>";
+      })
+      .catch(function(){ go.disabled = false; go.textContent = "开始生成"; });
+  };
+  if (no) no.onclick = function(){
+    fetch('/ai/report-reject', {method: 'POST'}).then(function(){ aiConfirmRender(null, false); });
+  };
+}
+function aiConfirmPoll(){
+  if (AIC_T) return;
+  AIC_T = setInterval(function(){
+    fetch('/ai/pending').then(function(r){ return r.json(); })
+      .then(function(d){ aiConfirmRender(d && d.pending, !!(d && d.running)); })
+      .catch(function(){});
+  }, 3000);
+}
 function aiSid(){
   try {
     var k = 'ailab_sid', v = window.localStorage.getItem(k);
@@ -953,6 +1005,8 @@ def render_ai_home(root: Path, share_dir) -> bytes:
         # ★ 回话区紧挨着输入框（用户 2026-10-16 指出：原来排在"快捷操作"**下面**，
         #   回答看着像那四张卡的脚注）。顺序：输入框 → 回话 → 快捷操作。
         f"<div class='aimsg' id='aimsg'></div>"
+        # ★ 待确认条：助手"请求生成报告"时出现（服务端只放空壳，内容由 JS 拉 /ai/pending 填）
+        f"<div class='aiconfirm' id='aiconfirm' hidden></div>"
         # ★ 快捷操作整块（标题 + 卡）包一层：**一开始聊就把它们收起来** ——
         #   否则那四张卡与回答下边的指路按钮重复（同一次反馈里的第 2 条）。
         f"<div id='aiquick'><div class='aisec-t'>快捷操作</div>"

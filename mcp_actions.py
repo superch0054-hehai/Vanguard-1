@@ -178,7 +178,93 @@ TOOLS = (
                         "idempotentHint": True, "openWorldHint": False},
         "handler": lambda root, args: tool_cell_summary(root, args.get("channel", "")),
     },
+    {
+        "name": "lab_request_report",
+        "description": ("请求平台生成一份 SOH 分析报告（给两颗电芯：长循环的实验样与对比样）。"
+                        "**只登记请求，不会立刻开跑** —— 使用者在页面上点确认后才开始。"),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "ch_a": {"type": "string", "description": "实验样通道短名，例如 10-1"},
+                "ch_b": {"type": "string", "description": "对比样通道短名，例如 10-2"},
+            },
+            "required": ["ch_a", "ch_b"],
+            "additionalProperties": False,
+        },
+        # ★ 它**不是只读**（会写一条待确认请求）—— 如实标 true 会让客户端以为没副作用。
+        "annotations": {"readOnlyHint": False, "destructiveHint": False,
+                        "idempotentHint": False, "openWorldHint": False},
+        # ★★ 显式声明策略意图 = allow：**这一步本身没有任何危险**（只是登记一条待确认请求），
+        #   真正的动作在人点确认之后、由我们自己的后端执行。
+        #   若按注解推成 ask，QwenPaw 会**阻塞等 300 秒**（实测）⇒ 演示先卡住再报连不上。
+        #   所以这里的 allow 不是"放松"，是"把闸门放在正确的地方"（我们页面上那一下）。
+        "policy_effect": "allow",
+        "handler": lambda root, args: tool_request_report(root, args.get("ch_a", ""), args.get("ch_b", "")),
+    },
 )
+
+
+# ---------------------------------------------------------------------------
+# 「待确认」的生成报告请求 —— ★ 这个工具**自己什么都不做**，只登记
+#
+#   ★ 边界（本项目的红线）：agent 永远启动不了任何东西。
+#     它只能说"我想请你出这份报告"，把**通道与请求时间**写进一个小文件；
+#     真正开跑只有一条路：人在页面上点「开始生成」→ 走 `console.report_start`
+#     （与首页浮层、POST /ai/run 完全同一条校验过的路）。
+#   ★ 为什么不用 QwenPaw 的 ask 闸门：实测它会**阻塞等 300 秒**然后拒绝，
+#     而我们的问答只等 180 秒 —— 演示时会先卡住再报"连不上"（见 docs §14.6）。
+PENDING_NAME = "待确认报告.json"          # 与 报告生成.json 同目录（<data_dir>.parent/logs/）
+
+
+def pending_path(root: Path) -> Path:
+    return Path(root).parent / "logs" / PENDING_NAME
+
+
+def read_pending(root: Path) -> dict:
+    """当前有没有待确认的请求？坏文件当没有（页面上宁可少一条提示，也不能崩）。"""
+    try:
+        d = json.loads(pending_path(root).read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return {}
+    return d if isinstance(d, dict) and d.get("ch_a") and d.get("ch_b") else {}
+
+
+def write_pending(root: Path, rec: dict) -> None:
+    p = pending_path(root)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps(rec, ensure_ascii=False, indent=1), encoding="utf-8")
+
+
+def clear_pending(root: Path) -> None:
+    try:
+        pending_path(root).unlink()
+    except OSError:
+        pass
+
+
+def tool_request_report(root: Path, ch_a: str, ch_b: str) -> str:
+    """登记一条"请平台生成报告"的请求（**不启动任何东西**），等人在页面上确认。
+
+    通道必须真存在（拿 manifest 校验）——不能让 agent 编一个通道名，
+    让人在一个不存在的对比上点确认。两个通道还必须不同。
+    """
+    import console
+    a, b = str(ch_a or "").strip(), str(ch_b or "").strip()
+    if not a or not b:
+        return "要生成报告得先给两个通道（实验样与对比样），比如 10-1 和 10-2。"
+    if a == b:
+        return f"两个通道不能是同一个（都是 {a}）——报告要对比两颗不同的电芯。"
+    known = sorted({console.short_channel(str(r.get("channel") or ""))
+                    for r in console.load_manifest(root)})
+    bad = [x for x in (a, b) if x not in known]
+    if bad:
+        return (f"没有通道 {'、'.join(bad)}。本实验室目前在用的通道是："
+                f"{'、'.join(known) if known else '（一份数据都还没有）'}。")
+    write_pending(root, {"ch_a": a, "ch_b": b, "requested_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+                         "source": "agent"})
+    return (f"已把请求交给平台：生成 {a} vs {b} 的分析报告。"
+            f"**这还没有开始跑** —— 请让使用者在页面上点「开始生成」来确认；"
+            f"在确认之前不要说报告已经开始或已经生成。")
 
 
 def tool_names() -> list[str]:
@@ -205,7 +291,8 @@ def policy_tool_defaults() -> list[dict]:
       这里是"唯一真相在代码里、别处只做派生"的那步派生。
     """
     return [{"tool_name": t["name"],
-             "effect": "allow" if t["annotations"].get("readOnlyHint") else "ask"}
+             "effect": t.get("policy_effect")
+                       or ("allow" if t["annotations"].get("readOnlyHint") else "ask")}
             for t in TOOLS]
 
 

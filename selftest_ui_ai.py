@@ -953,6 +953,35 @@ def test_mcp_actions() -> int:
     t8 = r8["result"]["content"][0]["text"]
     c.ok("没有通道 10-9" in t8, "★ 通道名不存在 → 说得清楚（与「有数据集但没数据」区分开）", t8[:60])
 
+    # ★★ 真动作（登记请求）：它**只登记**、绝不启动 —— 通道必须真存在，且两个不能相同
+    import mcp_actions as M2
+    M2.clear_pending(DATA)
+    r9 = req("tools/call", 9, {"name": "lab_request_report",
+                              "arguments": {"ch_a": "10-1", "ch_b": "不存在"}})
+    t9 = r9["result"]["content"][0]["text"]
+    c.ok("没有通道 不存在" in t9 and "10-1" in t9 and not M2.read_pending(DATA),
+         "★★ 通道不存在 → 当场拒绝、**不落请求**（不许让人在一个假的对比上点确认）", t9[:80])
+    r10 = req("tools/call", 10, {"name": "lab_request_report",
+                                "arguments": {"ch_a": "10-1", "ch_b": "10-1"}})
+    c.ok("不能是同一个" in r10["result"]["content"][0]["text"] and not M2.read_pending(DATA),
+         "★ 两个通道相同 → 拒绝（报告要对比两颗）", r10["result"]["content"][0]["text"][:60])
+    r11 = req("tools/call", 11, {"name": "lab_request_report",
+                                "arguments": {"ch_a": "10-1", "ch_b": "10-2"}})
+    t11 = r11["result"]["content"][0]["text"]
+    _pd = M2.read_pending(DATA)
+    c.ok(_pd.get("ch_a") == "10-1" and _pd.get("ch_b") == "10-2",
+         "★ 合法请求 → 落一条待确认（谁都没开始跑）", str(_pd)[:90])
+    c.ok("还没有开始跑" in t11 and "点「开始生成」" in t11,
+         "★★ 文案说清「还没开始」并指向页面上那一下（不许说已开始）", t11[:110])
+    c.ok("lab_request_report" in M.tool_names() and
+         [x for x in M.policy_tool_defaults() if x["tool_name"] == "lab_request_report"]
+         == [{"tool_name": "lab_request_report", "effect": "allow"}],
+         "★ 它显式声明策略 allow（理由：本身没危险，闸门在那一下点击上）",
+         str(M.policy_tool_defaults()))
+    c.ok(not [t for t in r2["result"]["tools"] if t["name"] == "lab_request_report"
+              and t["annotations"].get("readOnlyHint")],
+         "★ 它**不标只读**（会写一条请求）—— 标注不许骗客户端", "")
+    M2.clear_pending(DATA)
     r5 = req("tools/call", 5, {"name": "execute_shell_command", "arguments": {"command": "rm -rf /"}})
     c.ok("error" in r5 and "没有这个工具" in r5["error"]["message"],
          "★★ 白名单外的工具（shell）**根本调不到**", str(r5)[:100])
@@ -1113,11 +1142,18 @@ def test_mcp_sync() -> int:
              "★★ 下发后要等它落地再回读（否则 --apply 假报漂移）",
              f"stale_reads={state.get('stale_reads')}｜{str(S.diff(base))[:80]}")
         # ⑤ 策略是"推"出来的，不是手写的第二份
+        # ★ 2026-10-16：策略是"推"出来的 —— 只读 → allow；**非只读必须显式声明 policy_effect**
+        #   才允许 allow（登记请求那个工具就是这种：它本身没危险，闸门在那一下点击上）。
+        #   这条断言挡住的是"悄悄放行一个真会动手的工具"。
+        _allows = [x["tool_name"] for x in M.policy_tool_defaults() if x["effect"] == "allow"]
+        def _justified(n):
+            t = next(x for x in M.TOOLS if x["name"] == n)
+            return (bool(t["annotations"].get("readOnlyHint"))
+                    or t.get("policy_effect") == "allow")
         c.ok(S.expected_policy()["tool_defaults"] == M.policy_tool_defaults()
-             and all(t["annotations"]["readOnlyHint"] for t in M.TOOLS
-                     if t["name"] in [x["tool_name"] for x in M.policy_tool_defaults()
-                                      if x["effect"] == "allow"]),
-             "★ 只读注解 → 自动 allow（策略不是手写的第二份）", "")
+             and all(_justified(n) for n in _allows),
+             "★ allow 的工具要么只读、要么**显式声明**了 policy_effect（不许悄悄放行）",
+             f"allow={_allows}｜未声明的={[n for n in _allows if not _justified(n)]}")
         # ⑥ 注解真的出在 tools/list 里（客户端靠它决定要不要弹确认）
         lst = M.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}, DATA)
         c.ok(all("annotations" in t and "readOnlyHint" in t["annotations"]
@@ -1126,6 +1162,80 @@ def test_mcp_sync() -> int:
              str(lst["result"]["tools"][0].get("annotations")))
     finally:
         srv.shutdown()
+    return c.report()
+
+
+def test_agent_action_confirm() -> int:
+    """★★ 真动作那条链：agent 只能**登记**，人点确认才开跑 —— 端到端验一遍。
+
+    ★ 这是本项目红线的落地形态："动作永远由我们后端按白名单执行"。
+      agent 那边没有任何能力启动它（工具只写一个小文件）；开跑只在
+      `/ai/report-approve` 这一条路上，而它会**重新校验通道**再交给 report_start。
+    """
+    c = Checker()
+    print(BAR); print("㊲ 待确认的「生成报告」请求（登记 → 人确认 → 才跑）"); print(BAR)
+    import mcp_actions as M
+
+    # 夹具里真实存在的两个通道（短名）—— 请求必须用真的，别再写一个假名单
+    _SHORT_A, _SHORT_B = "10-1", "10-2"
+    _clear_report_state()
+    M.clear_pending(DATA)
+    port = free_port(); base = f"http://127.0.0.1:{port}"
+    proc = start_server(port)
+    try:
+        if not wait_up(base):
+            c.ok(False, "控制台起不来"); return c.report()
+        q0 = json.loads(get(base + "/ai/pending")[1])
+        c.ok(q0 == {"pending": {}, "running": False}, "没请求时 /ai/pending 回空", str(q0))
+
+        # ① 登记一条（模拟 agent 调的）
+        M.write_pending(DATA, {"ch_a": _SHORT_A, "ch_b": _SHORT_B,
+                               "requested_at": "2026-01-01 00:00:00", "source": "agent"})
+        q1 = json.loads(get(base + "/ai/pending")[1])
+        c.ok(q1["pending"].get("ch_a") and q1["running"] is False,
+             "★ 登记后 /ai/pending 能读到（首页据此弹确认条）", str(q1)[:80])
+
+        # ② 人点「先不用」：请求清掉、**一个进程都不许起**
+        r_reject = post(base + "/ai/report-reject")
+        c.ok(json.loads(r_reject[1]).get("ok") is True and not M.read_pending(DATA),
+             "★ 「先不用」→ 清掉请求", r_reject[1][:60])
+        c.ok(console.report_state(DATA).get("state") != "running",
+             "★★ 忽略之后**没有任何任务被起**（哨兵/状态都没动）", str(console.report_state(DATA)))
+
+        # ③ 再登记 + 人点确认：起任务（走的是与首页浮层同一条 report_start）
+        add_fake_entry()
+        M.write_pending(DATA, {"ch_a": _SHORT_A, "ch_b": _SHORT_B,
+                               "requested_at": "2026-01-01 00:00:00", "source": "agent"})
+        r_go = json.loads(post(base + "/ai/report-approve")[1])
+        st = console.report_state(DATA)
+        c.ok(r_go.get("ok") is True, "★ 「开始生成」→ 起任务成功", str(r_go)[:80])
+        c.ok(st.get("state") == "running" and st.get("ch_a") == _SHORT_A
+             and st.get("source") == "agent-request",
+             "★ 起的是请求里那两个通道，来源标成 agent-request（审计看得出是谁提的）",
+             str(st)[:110])
+        c.ok(not M.read_pending(DATA), "★ 确认后请求清掉（不会重复弹）", "")
+
+        # ④ 通道现在不可用（请求是旧的/被删过）→ 确认时**重新校验**、当场作废
+        _clear_report_state()
+        M.write_pending(DATA, {"ch_a": _SHORT_A, "ch_b": "99-99", "requested_at": "", "source": "agent"})
+        r_bad = json.loads(post(base + "/ai/report-approve")[1])
+        c.ok(r_bad.get("ok") is False and "不可用" in r_bad.get("msg", ""),
+             "★★ 确认时**重新校验通道**（不信任请求文件）→ 坏的当场作废",
+             str(r_bad)[:90])
+        c.ok(console.report_state(DATA).get("state") != "running"
+             and not M.read_pending(DATA), "作废后没起任务、请求也清了", "")
+        # ⑤ 没有请求时点确认 → 说清"已处理过"，不许起任务
+        _clear_report_state()
+        r_none = json.loads(post(base + "/ai/report-approve")[1])
+        c.ok(r_none.get("ok") is False and console.report_state(DATA).get("state") != "running",
+             "★ 没请求时点确认 → 明确拒绝（不会莫名起一份报告）", str(r_none)[:80])
+    finally:
+        M.clear_pending(DATA)
+        proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
     return c.report()
 
 
@@ -1206,7 +1316,7 @@ def test_agent_client() -> int:
         # ★ 开场白里那几条"硬规矩"是评测集逼出来的（它会替数据下结论、拿化成假象当衰减证据）。
         #   这几条是**文本级护栏**：删掉不会报错、但行为会退回去 —— 所以钉住它们的标题。
         _rules = ("不做价值判断", "不预测寿命", "跨样品别直接比大小", "先怀疑首圈",
-                  "括号说明必须一起说")
+                  "括号说明必须一起说", "只是「登记」")
         _miss = [r for r in _rules if r not in A.PREAMBLE]
         c.ok(not _miss, "★ 开场白里四条硬规矩都在（评测集逼出来的，别删）", str(_miss))
 
@@ -2041,7 +2151,8 @@ function boot(frames) {
   }
   const box0 = makeEl('aimsg'); els.aimsg = box0;
   els.aigq = makeEl('aigq'); els.aigq.value = '10-2 的容量保持率是多少';
-  els.aiquick = makeEl('aiquick');      /* 服务端渲染的"快捷操作"整块（聊天时收起） */
+  els.aiquick = makeEl('aiquick');
+  els.aiconfirm = makeEl('aiconfirm');   /* 待确认条（服务端渲染的空壳） */      /* 服务端渲染的"快捷操作"整块（聊天时收起） */
   const store = {};
   const win = {
     localStorage: {
@@ -2120,6 +2231,15 @@ const out = {};
   out.quick_after_new = String(h.els.aiquick.style.display || '');
   out.msg_after_new = h.els.aimsg.innerHTML;
 }
+{ /* ⑤ 待确认条：有请求就显示（说人话 + 两个按钮），没请求就藏起来 */
+  const h = boot([ev('done', { text: '好', actions: [] })]);
+  h.ctx.aiConfirmRender({ ch_a: '10-1', ch_b: '10-2' }, false);
+  out.confirm_shown = { hidden: !!(h.els.aiconfirm.hidden), html: h.els.aiconfirm.innerHTML };
+  h.ctx.aiConfirmRender(null, false);
+  out.confirm_hidden = { hidden: !!(h.els.aiconfirm.hidden), html: h.els.aiconfirm.innerHTML };
+  h.ctx.aiConfirmRender({ ch_a: '10-1', ch_b: '10-2' }, true);   /* 已有任务在跑 */
+  out.confirm_running = h.els.aiconfirm.innerHTML;
+}
 console.log('RESULT ' + JSON.stringify(out));
 """
 
@@ -2187,6 +2307,18 @@ def test_home_js_ask_behaviour() -> int:
     c.ok(o["quick_before"] == "" and o["quick_asking"] == "none",
          "★★ 一提问就把「快捷操作」卡收起来（不与指路按钮重复）",
          "before=%r asking=%r" % (o["quick_before"], o["quick_asking"]))
+    # ★★ 待确认条（助手"想请你出报告" → 人点头才跑）。文案说人话、两个按钮都在。
+    c.ok(o["confirm_shown"]["hidden"] is False and "10-1 vs 10-2" in o["confirm_shown"]["html"]
+         and "id='aicgo'" in o["confirm_shown"]["html"]
+         and "id='aicno'" in o["confirm_shown"]["html"]
+         and "开始生成" in o["confirm_shown"]["html"],
+         "★★ 有待确认请求 → 弹出确认条（通道 + 「开始生成」/「先不用」）",
+         o["confirm_shown"]["html"][:120])
+    c.ok(o["confirm_hidden"]["hidden"] is True and o["confirm_hidden"]["html"] == "",
+         "★ 没请求 → 确认条收起来（不留空壳）", o["confirm_hidden"]["html"][:60])
+    c.ok("现在正有一份在跑" in o["confirm_running"] and "disabled" in o["confirm_running"],
+         "★ 已有任务在跑时：说清原因且按钮不可点（别让人点下去没反应）",
+         o["confirm_running"][:110])
     c.ok(o["quick_after_new"] == "" and o["msg_after_new"] == "",
          "★ 「开始新对话」把卡片放回来、清掉上一轮回答（回到空状态）",
          "quick=%r msg=%r" % (o["quick_after_new"], o["msg_after_new"]))
@@ -2772,7 +2904,7 @@ if __name__ == "__main__":
     rc = (test_shell() | test_modules() | test_routes() | test_home()
           | test_chat_contract() | test_actions_for_text() | test_chat_routing() | test_chat_wired()
           | test_pick_panel() | test_pick_panel_empty() | test_run_start()
-          | test_run_page() | test_live_text() | test_no_jargon() | test_entries_and_links() | test_fig_titles_match_report() | test_mcp_actions() | test_mcp_sync() | test_agent_client() | test_ai_ask_route() | test_dataset_page()
+          | test_run_page() | test_live_text() | test_no_jargon() | test_entries_and_links() | test_fig_titles_match_report() | test_mcp_actions() | test_mcp_sync() | test_agent_action_confirm() | test_agent_client() | test_ai_ask_route() | test_dataset_page()
           | test_run_page_aimods()
           | test_run_js_behaviour() | test_home_js_ask_behaviour() | test_aimods_escaping()
           | test_metrics() | test_metrics_newest_dataset() | test_metrics_in_page()

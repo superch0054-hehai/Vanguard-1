@@ -1108,6 +1108,12 @@ class Handler(BaseHTTPRequestHandler):
             # ★ 当前有哪些图 + **中文图题**，而且按报告里的图序排好 ——
             #   原来只回文件名（页面用文件名当图注、还按字母序排，跟报告对不上）。
             self._json({"figs": ui_ai.fig_ordered(self.share_dir)})
+        elif path == "/ai/pending":
+            # ★ 待确认的"生成报告"请求（agent 只能登记，见 mcp_actions.tool_request_report）。
+            #   首页每几秒问一次；有就弹确认条。**这里只读**，什么都不启动。
+            pend = mcp_actions.read_pending(self.data_dir)
+            st = report_state(self.data_dir)
+            self._json({"pending": pend, "running": st.get("state") == "running"})
         elif path == "/report/status":
             self._json(report_status(self.data_dir, self.share_dir, int(q.get("since") or 0)))
         elif path == "/report/file":
@@ -1169,6 +1175,31 @@ class Handler(BaseHTTPRequestHandler):
                                    q0.get("a", "").strip(), q0.get("b", "").strip(),
                                    "auto", q0.get("c", "").strip(), q0.get("d", "").strip())
             self._json({"ok": ok, "msg": msg})
+            return
+        if u0.path == "/ai/report-approve":
+            # ★★ 人点了「开始生成」——**这才是真正开跑的唯一入口**（agent 那条路到不了这里）。
+            #   通道一律**重新校验**（不信任请求文件里的东西）：拿 mcp_actions 那套规则再验一遍，
+            #   通过才交给 report_start（它还有自己的校验 + 一次只准一个）。
+            pend = mcp_actions.read_pending(self.data_dir)
+            if not pend:
+                self._json({"ok": False, "msg": "这个请求已经处理过了（或已过期）。"})
+                return
+            a, b = pend.get("ch_a", ""), pend.get("ch_b", "")
+            known = {short_channel(str(r.get("channel") or ""))
+                     for r in load_manifest(self.data_dir)}
+            if a not in known or b not in known or a == b:
+                mcp_actions.clear_pending(self.data_dir)
+                self._json({"ok": False, "msg": f"请求里的通道现在不可用（{a} vs {b}），已作废。"})
+                return
+            ok, msg = report_start(self.data_dir, self.share_dir, a, b, "agent-request")
+            if ok:
+                mcp_actions.clear_pending(self.data_dir)
+            self._json({"ok": ok, "msg": msg})
+            return
+        if u0.path == "/ai/report-reject":
+            # 人点了「先不用」——把请求删掉，什么都不做
+            mcp_actions.clear_pending(self.data_dir)
+            self._json({"ok": True, "msg": "已忽略这个请求。"})
             return
         if u0.path == "/ai/cancel":
             # ★ 取消正在跑的报告任务（进度页那个按钮走这里）。核对 + 拒杀 pid<=1
