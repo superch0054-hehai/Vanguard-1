@@ -80,7 +80,7 @@ def _testid_of(d: Path | None) -> str:
     return d.name.split("=")[-1] if d is not None else "—"
 
 
-def _digest(channel: str, testid, soh: dict) -> str:
+def _digest(channel: str, testid, soh: dict, caveat: str = "") -> str:
     """把一份 SOH 说成一句话 —— **永远带测试编号**（数字要能对上是哪一份数据集）。
 
     ★ 首圈像化成循环时**把那个坑顶出来**（`console.retention_caveat` 与网页上那条警告
@@ -96,6 +96,9 @@ def _digest(channel: str, testid, soh: dict) -> str:
            f"容量保持率 {g('capacity_retention_pct', '%', 2)}"
            f"（{('基线：第 %d 圈' % soh['retention_baseline_cycle']) if soh.get('retention_baseline_cycle') else '基线'}"
            + ("；数据还没跑到基准圈，暂不计算" if soh.get("capacity_retention_pct") is None else "")
+           # ★ 退档说明**贴在数字旁边**，不甩在句尾：实测模型总结时会把它省掉（评测题 D6）
+           #   —— 贴着数字的括号更容易被一起抄走。
+           + (("；★ " + caveat) if caveat else "")
            + "）；"
            f"首次库伦效率 {g('coulomb_efficiency_first_pct', '%', 2)}；"
            f"内阻 DCIR 首→末 {g('dcir_first_mohm', '', 0)} → {g('dcir_last_mohm', '', 0)} mΩ。")
@@ -133,18 +136,19 @@ def tool_cell_summary(root: Path, channel: str) -> str:
             for r in sorted(recs, key=lambda x: _tid_int(x.get("testid")), reverse=True):
                 s2 = console.resolve_soh(root, r)
                 if s2.get("capacity_retention_pct") is not None:
-                    return (_digest(ch, r.get("testid"), s2)
-                            + f"（该通道最新那份是测试编号 {_testid_of(cur)}，只跑了 "
-                              f"{soh.get('cycle_count')} 圈、还没到第 {soh.get('retention_baseline_cycle')} 圈"
-                              f"（基准圈），所以上面是它上一份）")
+                    _caveat = (f"这是**上一份**测试（编号 {r.get('testid')}）的数；"
+                               f"最新那份（编号 {_testid_of(cur)}）只跑了 {soh.get('cycle_count')} 圈、"
+                               f"还没到第 {soh.get('retention_baseline_cycle')} 圈（基准圈）")
+                    return _digest(ch, r.get("testid"), s2, caveat=_caveat)
             return _digest(ch, _testid_of(cur), soh)     # 只有这一份 → 如实说它算不出
     if not recs:
         return f"没有通道 {ch} 的数据（可用的通道名形如 10-1、10-2）。"
     for r in sorted(recs, key=lambda x: _tid_int(x.get("testid")), reverse=True):
         soh = console.resolve_soh(root, r)
         if soh.get("cycle_count"):
-            note = "（该通道最新的一份测试还没采到充放电数据，上面是它上一份）" if cur else ""
-            return _digest(ch, r.get("testid"), soh) + note
+            _note = (f"这是**上一份**测试（编号 {r.get('testid')}）的数；"
+                     f"该通道最新那份（编号 {_testid_of(cur)}）还没采到充放电数据") if cur else ""
+            return _digest(ch, r.get("testid"), soh, caveat=_note)
     return f"通道 {ch} 有数据集，但都还没有可用的充放电数据。"
 
 
