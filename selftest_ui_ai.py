@@ -1210,9 +1210,13 @@ def test_agent_action_confirm() -> int:
         st = console.report_state(DATA)
         c.ok(r_go.get("ok") is True, "★ 「开始生成」→ 起任务成功", str(r_go)[:80])
         c.ok(st.get("state") == "running" and st.get("ch_a") == _SHORT_A
-             and st.get("source") == "agent-request",
-             "★ 起的是请求里那两个通道，来源标成 agent-request（审计看得出是谁提的）",
+             and st.get("requested_by") == "agent" and st.get("source") in console.REPORT_SOURCES,
+             "★ 起的是请求里那两个通道；谁提的记在状态里（source 只能 live/official/auto）",
              str(st)[:110])
+        _ok_bad, _msg_bad = console.report_start(DATA, SHARE, _SHORT_A, _SHORT_B, "agent-request")
+        c.ok(_ok_bad is False and "来源" in _msg_bad,
+             "★★ 来源传了非法值 → **当场拒绝**且说清原因（不是碰巧撞上「已有任务在跑」）",
+             f"{_ok_bad}｜{_msg_bad[:60]}")
         c.ok(not M.read_pending(DATA), "★ 确认后请求清掉（不会重复弹）", "")
 
         # ④ 通道现在不可用（请求是旧的/被删过）→ 确认时**重新校验**、当场作废

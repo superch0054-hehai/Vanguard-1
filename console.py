@@ -1191,7 +1191,9 @@ class Handler(BaseHTTPRequestHandler):
                 mcp_actions.clear_pending(self.data_dir)
                 self._json({"ok": False, "msg": f"请求里的通道现在不可用（{a} vs {b}），已作废。"})
                 return
-            ok, msg = report_start(self.data_dir, self.share_dir, a, b, "agent-request")
+            # ★ source 必须是入口脚本认的那三个值之一（否则它当场 rc=2）；谁提的另记
+            ok, msg = report_start(self.data_dir, self.share_dir, a, b, "auto",
+                                   requested_by="agent")
             if ok:
                 mcp_actions.clear_pending(self.data_dir)
             self._json({"ok": ok, "msg": msg})
@@ -1541,9 +1543,22 @@ def report_state(data_dir: Path) -> dict:
     return st
 
 
+# 入口脚本只认这三个来源（实测：传别的它当场 rc=2 退出 —— 2026-10-16 把 "agent-request"
+# 传进去就被拒了）。所以"谁提的"**不能塞进这个参数**，要另记（见 requested_by）。
+REPORT_SOURCES = ("live", "official", "auto")
+
+
 def report_start(data_dir: Path, share_dir: Path | None, ch_a: str, ch_b: str,
-                 source: str = "auto", ch_c: str = "", ch_d: str = "") -> tuple[bool, str]:
-    """起一次「生成报告」。★ **一次只准一个** —— 它们共用同一个输出目录。"""
+                 source: str = "auto", ch_c: str = "", ch_d: str = "",
+                 requested_by: str = "") -> tuple[bool, str]:
+    """起一次「生成报告」。★ **一次只准一个** —— 它们共用同一个输出目录。
+
+    `requested_by`：这活儿是谁提的（空 = 人点的；"agent" = 首页助手登记、人点确认后才跑）。
+    它只写进状态文件（给审计与界面看），**不传给入口脚本**（那个位置只认 live/official/auto）。
+    """
+    if source not in REPORT_SOURCES:
+        # 宁可不跑，也不起一个注定失败的任务（入口脚本会直接 rc=2 退出）
+        return False, f"内部错误：来源只能是 {'/'.join(REPORT_SOURCES)}，收到 {source!r}。"
     if not share_dir:
         return False, "没有配置共享目录（--share-dir），生成报告需要它。"
     script = share_dir / "换通道出报告.sh"
@@ -1605,7 +1620,10 @@ def report_start(data_dir: Path, share_dir: Path | None, ch_a: str, ch_b: str,
     state_p.write_text(json.dumps({
         "state": "running", "pid": proc.pid, "ch_a": ch_a, "ch_b": ch_b,
         "ch_c": ch_c, "ch_d": ch_d,   # 对②（倍率那对）；报告升级成两对后就会用上
-        "source": source, "started_at": datetime.now().isoformat(timespec="seconds"),
+        "source": source,
+        # 谁提的：空 = 人在页面上点的；"agent" = 首页助手登记、人点确认后才跑
+        "requested_by": requested_by,
+        "started_at": datetime.now().isoformat(timespec="seconds"),
     }, ensure_ascii=False, indent=1), encoding="utf-8")
     return True, f"已开始：{ch_a} vs {ch_b}"
 
