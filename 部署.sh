@@ -66,7 +66,9 @@ ENTRY="换通道出报告.sh"
 # ★ 2026-10-04 踩到：清单里**漏了 service.sh**，于是我改了通道数、盒子上却没变
 #   （日志仍说"盯 6 个通道"）—— 正是这个脚本要防的那类错。教训：**凡是盒子要用的
 #   文件都必须进清单**；加文件后请 grep 一遍确认它在清单里。
-ROOT_SH="service.sh"
+# ★ 2026-10-18：td_start.sh / td_stop.sh 是 TDengine 用户态起停入口；
+#   td_common.sh 是它们共用的"认进程"判据（唯一出处），三个必须一起到盒子。
+ROOT_SH="service.sh td_start.sh td_stop.sh td_common.sh"
 
 die() { echo "❌ $*" >&2; exit 1; }
 step() { echo; echo "── $* ──"; }

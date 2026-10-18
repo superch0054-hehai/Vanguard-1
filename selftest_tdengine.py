@@ -13,6 +13,9 @@
     `ts_mode=naive` 确实会撞键。假 adapter 自己按收到的 INSERT 记账并回答
     `SELECT COUNT(*)`，所以"我们发出去几行"与"库里几行"是两笔独立的账。
 
+  · ⑪ 起停脚本（`td_start.sh` / `td_stop.sh` / `td_common.sh`）：存在、按 pidfile+/proc
+    核对、**不含 pkill**（禁止项，检测器自带反证）。
+
     python selftest_tdengine.py
 """
 
@@ -21,7 +24,9 @@ import datetime
 import hashlib
 import json
 import re
+import shutil
 import socket
+import subprocess
 import tempfile
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -35,6 +40,14 @@ HERE = Path(__file__).resolve().parent
 # 真夹具（仓库里的裁剪版样品）：盒子上没有 dev_data ⇒ 这一段会显式 SKIP（按 ⑬/㉟ 的惯例）
 FIXTURE = HERE / "dev_data" / "channel=27-188-10-4" / "testid=266"
 FIXTURE_ROWS = 13436          # 裁剪版样品的确切行数；对不上说明夹具被换过，别当成通过
+
+# 用户态起停脚本（Task 8）。★ 三个一起：td_common.sh 是 start/stop 共用的"认进程"判据。
+TD_SCRIPTS = ("td_start.sh", "td_stop.sh", "td_common.sh")
+
+
+def _banned_hits(text: str) -> list:
+    """脚本里出现"按命令行批量杀"那个命令的行号 —— 禁止项检测器（有意做成小函数，便于自证）。"""
+    return [i + 1 for i, line in enumerate(text.splitlines()) if "pkill" in line]
 
 
 def _expect_td(c, label: str, fn, needle: str) -> None:
@@ -611,8 +624,78 @@ def test_ts_mode_and_loud_errors() -> int:
     return c.report()
 
 
+def test_start_stop_scripts() -> int:
+    """⑪ 起停脚本：用户态、按 pidfile + /proc 核对、**绝不按命令行批量杀**（禁止项这条能红）。"""
+    c = Checker()
+    print(BAR); print("⑪ 起停脚本 td_start.sh / td_stop.sh / td_common.sh（存在 + 关键字 + 禁止项）")
+    print(BAR)
+
+    missing = [n for n in TD_SCRIPTS if not (HERE / n).is_file()]
+    c.ok(not missing,
+         "★ 三个脚本都在仓库根（td_common.sh = start/stop 共用的认进程判据，唯一出处）",
+         f"缺：{missing}")
+    if missing:
+        return c.report()
+    src = {n: (HERE / n).read_text(encoding="utf-8", errors="replace") for n in TD_SCRIPTS}
+
+    c.ok("setsid" in src["td_start.sh"],
+         "★ td_start.sh 用 setsid 起进程（新会话，ssh 断开不带走）", "没有 setsid")
+    c.ok("pidfile" in src["td_start.sh"] and "pidfile" in src["td_stop.sh"],
+         "★★ 起、停两个脚本都按 pidfile 管进程（$TD/log/<名字>.pid）",
+         str({n: "pidfile" in src[n] for n in TD_SCRIPTS}))
+    c.ok("/proc/" in src["td_common.sh"] and "cmdline" in src["td_common.sh"]
+         and "exe" in src["td_common.sh"],
+         "★★ 认进程读 /proc/<pid>/cmdline 与 /proc/<pid>/exe 双重核对（不是只看 pidfile 里的数字）",
+         "td_common.sh 里没有 /proc 核对")
+    c.ok('. "$HERE/td_common.sh"' in src["td_start.sh"]
+         and '. "$HERE/td_common.sh"' in src["td_stop.sh"],
+         "★★ 两个入口脚本都 source td_common.sh —— 起与停用**同一套**判据"
+         "（否则会出现'起说已在跑、停说没在跑'）", "有一个没 source")
+    c.ok('kill "$LIVE_PID"' in src["td_stop.sh"] and "kill -9" not in src["td_stop.sh"],
+         "★ td_stop.sh 只发 SIGTERM（kill <pid>），没有 kill -9 兜底（硬杀会打断落盘/元数据）",
+         "找不到 kill $LIVE_PID 或出现了 kill -9")
+    c.ok(re.search(r'^STOP_WAIT="\$\{STOP_WAIT:-15\}"', src["td_stop.sh"], re.M) is not None,
+         "★ 等 15 s 后才判失败（STOP_WAIT 默认 15，可按需覆盖）",
+         str(re.findall(r"STOP_WAIT=.*", src["td_stop.sh"])[:2]))
+    c.ok("6030" in src["td_start.sh"] and "6041" in src["td_start.sh"],
+         "★ td_start.sh 等的是两个真端口（6030 taosd → 6041 taosAdapter）", "端口不在脚本里")
+
+    # ★★ 禁止项（这条要能红：给任一脚本塞一行 `pkill -f taosd` 就会命中）。
+    hits = {n: _banned_hits(s) for n, s in src.items()}
+    c.ok(not any(hits.values()),
+         "★★ 三个脚本里都没有 pkill（按命令行批量杀会把自己的 ssh 会话一起杀掉，项目踩过两次）",
+         str({n: h for n, h in hits.items() if h}))
+    # 自证：同一个检测器喂一行违规内容必须报红 —— 否则上面那条可能是"恒绿"
+    c.ok(_banned_hits("x\npkill -f taosd\ny") == [2],
+         "★ 反证：检测器对 'pkill -f taosd' 那一行确实命中（说明上面那条不是恒真）",
+         str(_banned_hits("x\npkill -f taosd\ny")))
+
+    # ★ 部署清单的断言只在**本地**能查：`部署.sh` 是本地工具、按约定**不上盒子**
+    #   （盒子上 ~/batterylab/ 没有它）⇒ 缺文件时显式 SKIP，与 ⑬/㉟「盒子没 node 就 SKIP」同一惯例。
+    deploy_p = HERE / "部署.sh"
+    if deploy_p.is_file():
+        deploy = deploy_p.read_text(encoding="utf-8", errors="replace")
+        c.ok(all(n in deploy for n in TD_SCRIPTS),
+             "★★ 部署.sh 的 ROOT_SH 清单里有这三个 .sh（漏了的话盒子上那份**永远不会更新**）",
+             str([n for n in TD_SCRIPTS if n not in deploy]))
+    else:
+        print("  SKIP  本地没有 部署.sh（盒子上按约定不带它），跳过 ROOT_SH 清单检查")
+
+    bash = shutil.which("bash")
+    if bash:
+        bad = []
+        for n in TD_SCRIPTS:
+            r = subprocess.run([bash, "-n", str(HERE / n)], capture_output=True, text=True)
+            if r.returncode != 0:
+                bad.append((n, (r.stderr or "").strip()[:120]))
+        c.ok(not bad, "★ `bash -n` 三个脚本语法都过（语法错会安静地半路崩）", str(bad))
+    else:
+        print("  SKIP  bash 不在 PATH，跳过 bash -n 语法检查")
+    return c.report()
+
+
 TESTS = (test_ts_rule, test_bucket_rows_rejects_seqid_break, test_rest_sql_against_fake_adapter,
-         test_ingest_flow_on_fake_adapter, test_ts_mode_and_loud_errors)
+         test_ingest_flow_on_fake_adapter, test_ts_mode_and_loud_errors, test_start_stop_scripts)
 
 
 def main() -> int:
