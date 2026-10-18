@@ -1,0 +1,199 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""第 13 套自检：td_ingest（TDengine 边端入库的主键规则 + REST 客户端）—— 全程离线可跑。
+
+为什么单独一套、而且值得用**真样品**：
+  · 主键规则（`atime` 秒 ×1000 + 该秒内行序）是整条入库链的生死线 —— 规则错了会**丢点**，
+    而查询出来的结果**看起来照样正常**（这正是本项目最怕的一类错）。所以拿
+    `dev_data/channel=27-188-10-4/testid=266`（13,436 行真数据）钉住"零重复、严格单调"。
+  · REST 那一层用**假 taosAdapter**（stdlib http.server）端到端跑：认证头、BODY、
+    `code!=0`、HTTP 错、连不上，都真发一次请求 —— 不碰盒子、不碰真库。
+
+    python selftest_tdengine.py
+"""
+
+import base64
+import datetime
+import json
+import socket
+import tempfile
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+from selftest_console import Checker
+import td_ingest as T
+
+BAR = "=" * 66
+HERE = Path(__file__).resolve().parent
+# 真夹具（仓库里的裁剪版样品）：盒子上没有 dev_data ⇒ 这一段会显式 SKIP（按 ⑬/㉟ 的惯例）
+FIXTURE = HERE / "dev_data" / "channel=27-188-10-4" / "testid=266"
+FIXTURE_ROWS = 13436          # 裁剪版样品的确切行数；对不上说明夹具被换过，别当成通过
+
+
+def test_ts_rule() -> int:
+    """①② 主键规则：同秒多行必须靠"秒内行序"错开；真样品上零重复、严格单调。"""
+    c = Checker()
+    print(BAR); print("① 主键规则 ts_ms：atime 秒 ×1000 + 秒内行序"); print(BAR)
+
+    got = [T.ts_ms("2026-10-04 20:45:24", k) for k in (0, 1, 2)]
+    c.ok(got[1] - got[0] == 1 and got[2] - got[1] == 1 and got[0] % 1000 == 0,
+         "★ 同秒内 3 行 → ts 相差恰好 1 ms、且第 0 行落在整秒上", str(got))
+    # 与"独立算出来的 epoch 秒"对齐（不是把 ts_ms 的结果再比一遍）
+    ep = int(datetime.datetime.strptime("2026-10-04 20:45:24", "%Y-%m-%d %H:%M:%S").timestamp())
+    c.ok(got[0] == ep * 1000,
+         "★ 整秒位 = atime 的 epoch 秒 ×1000（亚秒位只来自行序）", f"got={got[0]} 期望={ep * 1000}")
+
+    try:
+        T.ts_ms("2026-10-04 20:45:24", 1000)
+        c.ok(False, "★ 同一秒第 1000 行 → 抛 TdError（不许悄悄回绕/撞键）", "没抛")
+    except T.TdError as exc:
+        c.ok("1000" in str(exc), "★ 同一秒第 1000 行 → 抛 TdError，且消息说清是第几行", str(exc)[:90])
+
+    doc = T.ts_ms.__doc__ or ""
+    c.ok("行序" in doc and "采样" in doc,
+         "★ 口径写进 docstring：亚秒位是**行序**、不是采样时刻（要跟着数据走）", doc[:80])
+
+    if not FIXTURE.is_dir():
+        print(f"  SKIP  真夹具不在（{FIXTURE}）—— 盒子上没有 dev_data，按 ⑬/㉟ 的惯例跳过")
+        return c.report()
+
+    print(BAR); print(f"② 真夹具 {FIXTURE.name}（{FIXTURE_ROWS} 行）→ 零重复、严格单调"); print(BAR)
+    rows = T.bucket_rows(FIXTURE)
+    c.ok(len(rows) == FIXTURE_ROWS and isinstance(rows[0], dict),
+         f"★ 真夹具读进来 {FIXTURE_ROWS} 行（裁剪版的确切行数）", str(len(rows)))
+    ts = T.build_ts_list(rows)
+    c.ok(len(set(ts)) == len(ts),
+         f"★★ 真夹具 {FIXTURE_ROWS} 行 → ts **零重复**（重放不丢点）",
+         f"{len(ts) - len(set(ts))} 个重复")
+    c.ok(all(ts[i] < ts[i + 1] for i in range(len(ts) - 1)),
+         "★★ ts **严格单调**（重放顺序 = 原文件顺序）",
+         f"首个不增的位置：{[i for i in range(len(ts) - 1) if ts[i] >= ts[i + 1]][:3]}")
+    # 让上面那条"零重复"自证有牙：同一份夹具上，naive 规则（只取 atime）确实会丢点
+    naive = [T.ts_ms(r["atime"], 0) for r in rows]
+    c.ok(len(set(naive)) < len(naive),
+         "★ 同一份夹具上 naive 规则（只用 atime）确有重复点 —— 说明上面那条不是恒真",
+         f"naive 唯一值 {len(set(naive))} < {len(naive)}")
+    return c.report()
+
+
+def test_bucket_rows_rejects_seqid_break() -> int:
+    """③ seqid 不连续必须在**读入时**就报错 —— 行序是主键的一部分，不能拿一份断号的文件去重放。"""
+    c = Checker()
+    print(BAR); print("③ bucket_rows：seqid 断裂必须抛 TdError（临时小夹具，不动仓库那份）"); print(BAR)
+
+    with tempfile.TemporaryDirectory() as td:
+        p = Path(td) / "detail.csv"
+
+        def write(body: str) -> None:
+            p.write_text(body, encoding="utf-8-sig")   # 带 BOM，顺带验 utf-8-sig 读法
+
+        head = "seqid,atime,volt\n"
+        for name, body in (
+            ("跳号 1,3", "1,2026-10-04 20:45:24,0.9\n3,2026-10-04 20:45:24,0.8\n"),
+            ("乱序 2,1,3", "2,2026-10-04 20:45:24,0.9\n1,2026-10-04 20:45:24,0.8\n"
+                           "3,2026-10-04 20:45:24,0.7\n"),
+            ("重复 1,2,2", "1,2026-10-04 20:45:24,0.9\n2,2026-10-04 20:45:24,0.8\n"
+                           "2,2026-10-04 20:45:24,0.7\n"),
+        ):
+            write(head + body)
+            try:
+                T.bucket_rows(Path(td))
+                c.ok(False, f"★ seqid {name} → 抛 TdError", "没抛")
+            except T.TdError as exc:
+                c.ok("seqid" in str(exc),
+                     f"★ seqid {name} → 抛 TdError，且消息点名 seqid", str(exc)[:90])
+
+        # 反面对照：**从 7 开始的连续段**必须通过（真夹具就是从 28386 开始的裁剪段）
+        write(head + "7,2026-10-04 20:45:24,0.9\n8,2026-10-04 20:45:24,0.8\n")
+        ok_rows = T.bucket_rows(Path(td))
+        c.ok(len(ok_rows) == 2 and ok_rows[0]["seqid"] == "7",
+             "★ 连续但不从 1 开始（7,8）→ 正常读出来（裁剪版样品就是这么切出来的）",
+             str([r["seqid"] for r in ok_rows]))
+    return c.report()
+
+
+def test_rest_sql_against_fake_adapter() -> int:
+    """④ REST 客户端：认证头 / BODY / code!=0 / HTTP 错 / 连不上 —— 五条都真发请求。"""
+    c = Checker()
+    print(BAR); print("④ REST 客户端（假 taosAdapter：只实现 POST /rest/sql，记下 SQL 与认证头）"); print(BAR)
+
+    state = {"auth": None, "body": None, "path": None,
+             "resp": {"code": 0, "column_meta": [], "rows": 1, "data": [["3.3.8.8"]]}}
+
+    class FakeAdapter(BaseHTTPRequestHandler):
+        def log_message(self, *a): pass
+
+        def _send(self, obj, code=200):
+            b = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(b)))
+            self.end_headers()
+            self.wfile.write(b)
+
+        def do_POST(self):
+            n = int(self.headers.get("Content-Length") or 0)
+            state["auth"] = self.headers.get("Authorization")
+            state["body"] = self.rfile.read(n).decode("utf-8")
+            state["path"] = self.path
+            if state["body"] == "BOOM-TRIGGER-HTTP-500":
+                self._send({"desc": "server exploded"}, 500)
+            else:
+                self._send(state["resp"])
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), FakeAdapter)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{srv.server_address[1]}"
+    try:
+        sql = "SELECT SERVER_VERSION()"
+        got = T.rest_sql(base, sql, "root", "s3cret-pw")
+        c.ok(got == [["3.3.8.8"]], "★ 正常返回 → data 原样解出来", str(got))
+        want_auth = "Basic " + base64.b64encode(b"root:s3cret-pw").decode()
+        c.ok(state["auth"] == want_auth,
+             "★★ 认证头 = Basic base64(root:口令)（不是明文、不是别的编码）", str(state["auth"]))
+        c.ok(state["path"] == "/rest/sql" and state["body"] == sql,
+             "★★ BODY 就是那条 SQL（原样、没多拼东西）",
+             f"path={state['path']!r} body={state['body']!r}")
+
+        state["resp"] = {"code": 9730, "desc": "Invalid user or password"}
+        try:
+            T.rest_sql(base, "SELECT 1", "root", "wrong-pw")
+            c.ok(False, "★ code!=0 → 抛 TdError（不许把失败当空结果）", "没抛")
+        except T.TdError as exc:
+            c.ok("9730" in str(exc) and "Invalid user or password" in str(exc),
+                 "★★ code!=0 的 TdError 消息里带 code 与 desc", str(exc)[:110])
+
+        try:
+            T.rest_sql(base, "BOOM-TRIGGER-HTTP-500", "root", "s3cret-pw")
+            c.ok(False, "★ HTTP 500 → 抛 TdError（不许漏成 urllib 的原生异常）", "没抛")
+        except T.TdError as exc:
+            c.ok("500" in str(exc), "★ HTTP 500 → 抛 TdError 且说清状态码", str(exc)[:110])
+
+        with socket.socket() as s:            # 占一个端口再放掉 ⇒ 基本没人监听
+            s.bind(("127.0.0.1", 0))
+            dead_port = s.getsockname()[1]
+        try:
+            T.rest_sql(f"http://127.0.0.1:{dead_port}", "SELECT 1", "root", "x", timeout=2)
+            c.ok(False, "★ 连不上 → 抛 TdError", "没抛")
+        except T.TdError as exc:
+            c.ok("连不上" in str(exc), "★ 连不上 → 抛 TdError，消息指出是连不上", str(exc)[:110])
+    finally:
+        srv.shutdown()
+    return c.report()
+
+
+TESTS = (test_ts_rule, test_bucket_rows_rejects_seqid_break, test_rest_sql_against_fake_adapter)
+
+
+def main() -> int:
+    rcs = [t() for t in TESTS]
+    print()
+    print(BAR)
+    print("第 13 套自检（td_ingest）汇总：" + ("全部通过 ✅" if not any(rcs) else "有失败项 ❌"))
+    print(BAR)
+    return 1 if any(rcs) else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
