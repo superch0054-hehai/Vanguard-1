@@ -39,10 +39,14 @@ def test_ts_rule() -> int:
     got = [T.ts_ms("2026-10-04 20:45:24", k) for k in (0, 1, 2)]
     c.ok(got[1] - got[0] == 1 and got[2] - got[1] == 1 and got[0] % 1000 == 0,
          "★ 同秒内 3 行 → ts 相差恰好 1 ms、且第 0 行落在整秒上", str(got))
-    # 与"独立算出来的 epoch 秒"对齐（不是把 ts_ms 的结果再比一遍）
-    ep = int(datetime.datetime.strptime("2026-10-04 20:45:24", "%Y-%m-%d %H:%M:%S").timestamp())
-    c.ok(got[0] == ep * 1000,
-         "★ 整秒位 = atime 的 epoch 秒 ×1000（亚秒位只来自行序）", f"got={got[0]} 期望={ep * 1000}")
+    # ★ 绝对期望值**硬编码**（不许现算）：2026-10-04 20:45:24 的 UTC+8 epoch 秒 = 1791117924。
+    #   本机正好是 +8，"现算的期望"会跟着运行机器的时区跑 —— 那等于没测（跨边端可合并就靠这条）。
+    c.ok(got[0] == 1791117924000,
+         "★★ 绝对期望值（硬编码 UTC+8）：2026-10-04 20:45:24 → 1791117924000"
+         "（换机器 / 换 TZ 必须是同一个键）", f"got={got[0]}")
+    c.ok(getattr(T, "TZ_OFFSET", None) == datetime.timedelta(hours=8),
+         "★★ 时区写死在常量 TZ_OFFSET = +8（把它改成 0，上面那条绝对期望值必须跟着变红）",
+         str(getattr(T, "TZ_OFFSET", None)))
 
     try:
         T.ts_ms("2026-10-04 20:45:24", 1000)
@@ -89,20 +93,32 @@ def test_bucket_rows_rejects_seqid_break() -> int:
             p.write_text(body, encoding="utf-8-sig")   # 带 BOM，顺带验 utf-8-sig 读法
 
         head = "seqid,atime,volt\n"
-        for name, body in (
-            ("跳号 1,3", "1,2026-10-04 20:45:24,0.9\n3,2026-10-04 20:45:24,0.8\n"),
-            ("乱序 2,1,3", "2,2026-10-04 20:45:24,0.9\n1,2026-10-04 20:45:24,0.8\n"
-                           "3,2026-10-04 20:45:24,0.7\n"),
-            ("重复 1,2,2", "1,2026-10-04 20:45:24,0.9\n2,2026-10-04 20:45:24,0.8\n"
-                           "2,2026-10-04 20:45:24,0.7\n"),
-        ):
-            write(head + body)
+
+        def expect_td_error(label: str, body: str) -> None:
+            """必须抛 TdError；裸 KeyError/ValueError 也算不过关（docstring 承诺的是 TdError）。"""
+            write(body)
             try:
-                T.bucket_rows(Path(td))
-                c.ok(False, f"★ seqid {name} → 抛 TdError", "没抛")
+                got_rows = T.bucket_rows(Path(td))
             except T.TdError as exc:
                 c.ok("seqid" in str(exc),
-                     f"★ seqid {name} → 抛 TdError，且消息点名 seqid", str(exc)[:90])
+                     f"★ {label} → 抛 TdError，且消息点名 seqid", str(exc)[:90])
+            except Exception as exc:          # 兜底不齐（裸 KeyError/ValueError）也当场算红
+                c.ok(False, f"★ {label} → 抛 TdError",
+                     f"抛了裸 {type(exc).__name__}: {exc}")
+            else:
+                c.ok(False, f"★ {label} → 抛 TdError", f"没抛（读出来 {len(got_rows)} 行）")
+
+        expect_td_error("seqid 跳号 1,3",
+                        head + "1,2026-10-04 20:45:24,0.9\n3,2026-10-04 20:45:24,0.8\n")
+        expect_td_error("seqid 乱序 2,1,3",
+                        head + "2,2026-10-04 20:45:24,0.9\n1,2026-10-04 20:45:24,0.8\n"
+                               "3,2026-10-04 20:45:24,0.7\n")
+        expect_td_error("seqid 重复 1,2,2",
+                        head + "1,2026-10-04 20:45:24,0.9\n2,2026-10-04 20:45:24,0.8\n"
+                               "2,2026-10-04 20:45:24,0.7\n")
+        expect_td_error("seqid 不是整数（abc）",
+                        head + "abc,2026-10-04 20:45:24,0.9\n")
+        expect_td_error("缺 seqid 列", "atime,volt\n2026-10-04 20:45:24,0.9\n")
 
         # 反面对照：**从 7 开始的连续段**必须通过（真夹具就是从 28386 开始的裁剪段）
         write(head + "7,2026-10-04 20:45:24,0.9\n8,2026-10-04 20:45:24,0.8\n")

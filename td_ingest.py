@@ -14,7 +14,8 @@
   2,797 点（6.69%，同秒最多 10 行）；加上"秒内行序"后**零重复、严格单调**（可重放）。
 ★ **原始 CSV 桶永远是家底，库只是查询层** —— 这里的规则错一点，查询结果看起来照样正常，
   所以每条规则都有 `selftest_tdengine.py` 里的断言钉着（真样品 13,436 行 + 假 taosAdapter）。
-★ 亚秒位是**行序**、不是采样时刻：这条口径要跟着数据走（见《数据契约-边端输出》）。
+★ 亚秒位是**行序**、不是采样时刻；`atime` 按**写死的 UTC+8**（`TZ_OFFSET`）换算成 epoch、
+  不跟着运行机器的时区变 —— 这两条口径都要跟着数据走（见 `AGENTS.md` §五之二）。
 """
 
 import base64
@@ -24,6 +25,13 @@ import json
 import urllib.error
 import urllib.request
 from pathlib import Path
+
+# ★ 时区**写死**，不许跟着运行机器的时区变：主键就是库里的时间轴，而我们的 `atime` 是
+#   **盒子本地时间（UTC+8）**（设备/采集器给的就是这个）。跟着本机 TZ 走的后果实测过：
+#   同一条 atime 在 UTC 与 +8 下算出的键相差 28,800,000 ms ⇒ 两台不同时区的边端数据
+#   会整体错开**而且从结果上看不出来**；同一台机器换 TZ 重建还会双份入库。
+#   项目宗旨第 4 条："时间戳统一、可被合并"。
+TZ_OFFSET = datetime.timedelta(hours=8)
 
 
 class TdError(RuntimeError):
@@ -37,10 +45,13 @@ def ts_ms(atime: str, seq_in_second: int) -> int:
       相对毫秒、77% 重复，不能当键），所以同秒多行必须靠行序错开、否则重放会丢点。
       实测：naive 规则（atime×1000）在全量 41,821 行上丢 2,797 点（6.69%）。
     ★ 行序 ≥1000 时规则失效（秒内放不下）—— 抛 TdError，不许悄悄回绕或撞键。
+    ★ `atime` 是**盒子本地时间（UTC+8）**，按常量 `TZ_OFFSET` 写死换算 —— 不跟着运行机器的
+      时区变（否则两台不同时区的边端时间轴整体错开、同机换 TZ 重建还会双份入库）。
     """
     if seq_in_second >= 1000:
         raise TdError(f"同一秒内超过 1000 行（第 {seq_in_second} 行）：亚秒位放不下，本主键规则失效")
-    ep = int(datetime.datetime.strptime(atime.strip(), "%Y-%m-%d %H:%M:%S").timestamp())
+    t = datetime.datetime.strptime(atime.strip(), "%Y-%m-%d %H:%M:%S")
+    ep = int(t.replace(tzinfo=datetime.timezone(TZ_OFFSET)).timestamp())
     return ep * 1000 + seq_in_second
 
 
@@ -53,7 +64,11 @@ def bucket_rows(ddir: Path) -> list[dict]:
     """
     with open(Path(ddir) / "detail.csv", encoding="utf-8-sig", newline="") as f:
         rows = list(csv.DictReader(f))
-    seq = [int(r["seqid"]) for r in rows]
+    try:
+        seq = [int(r["seqid"]) for r in rows]
+    except (KeyError, TypeError, ValueError) as exc:
+        raise TdError(f"detail.csv 的 seqid 读不出来（{type(exc).__name__}: {exc}）："
+                      f"这份桶不合法，行序做不了主键") from exc
     if seq and seq != list(range(seq[0], seq[0] + len(seq))):
         raise TdError(f"seqid 不是连续递增（首行 {seq[0]}，共 {len(seq)} 行）："
                       f"这份桶不能按行序做可重放主键")
@@ -61,7 +76,11 @@ def bucket_rows(ddir: Path) -> list[dict]:
 
 
 def build_ts_list(rows: list[dict]) -> list[int]:
-    """把整桶的行按顺序转成主键列表：每个 atime 值（同一秒）内部各自计数行序。"""
+    """把整桶的行按顺序转成主键列表：每个 atime 值（同一秒）内部各自计数行序。
+
+    ★ 若输入是**被裁过的桶**（不是从原文件第一行开始），且切点落在某一秒中间，这一秒
+      剩余行的亚秒位会与先前的同秒行撞键 —— 所以**落库只吃完整桶**；裁剪版只用于离线自检。
+    """
     seen: dict[str, int] = {}
     out: list[int] = []
     for r in rows:
