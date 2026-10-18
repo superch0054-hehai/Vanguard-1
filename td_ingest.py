@@ -18,12 +18,28 @@
   不跟着运行机器的时区变 —— 这两条口径都要跟着数据走（见 `AGENTS.md` §五之二）。
 ★ `atime` 的**写法**复用 `probe._parse_atime`（空格/点两种时间分隔都认；项目里的唯一出处），
   但解析失败一律抛 `TdError`；同秒计数按**解析出的秒**，等价写法不会各算各的行序而撞键。
+
+★ 落库那一层（`ensure_schema` / `subtable_name` / `ingest`）**只做三件事**：建库建表、按
+  `BATCH_ROWS` 分批 INSERT、把"这个桶的这份字节已经灌过"记进哈希台账。口径与边界：
+  · 子表名带盒标识（`<box>_ch_27_188_10_4_t266`），TAG 六项 = 盒 + 通道四段 + testid
+    （★ testid 会重复，所以 subdev/slot 一个都不能省）；
+  · 幂等判据 = 台账里同 key 的 `file_hash`（sha256(detail.csv 字节)）与这次相同 → **一条 SQL
+    都不发**；`force` / 哈希变了 → 先 `DROP TABLE IF EXISTS` 再重灌（否则库里会变成两份）；
+  · 灌完自己发一条 `COUNT(*)` 复核，与发出去的行数不等就抛 `TdError` —— 不许把"少灌了"当成功。
+  · `ts_mode="naive"`（只用 atime×1000）**故意留着一个会撞键的口径**，专供后续实验量 TDengine
+    同 ts 的默认行为；日常入库只许用 `"rule"`。
 """
 
+import argparse
 import base64
 import csv
 import datetime
+import hashlib
 import json
+import math
+import os
+import sys
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -156,3 +172,276 @@ def rest_sql(base: str, sql: str, user: str, password: str, timeout: float = 30)
     # ★ `data` 为 null **是正常的**（INSERT / DDL 的响应本来就没有结果集）—— 这里的 `or []`
     #   是刻意为之：别改成"没有 data 就报失败"。
     return body.get("data") or []
+
+
+# ── 建库建表 + 子表命名 + 哈希台账 + 分批灌桶 ────────────────────────────────────────────
+
+DB = "batterylab"
+BATCH_ROWS = 5000          # 一条 INSERT 的 VALUES 行数（真机实测：41,821 行 → 9 批）
+PARSER_VERSION = "td_ingest-1"   # 桶→库的什么口径灌进去的；改规则就要改它（跟着数据走）
+DEFAULT_BOX_ID = os.environ.get("BOX_ID") or "box-ty1200"
+
+DDL_DB = ("CREATE DATABASE IF NOT EXISTS {db} "
+          "VGROUPS 2 REPLICA 1 BUFFER 64 PAGES 256 PAGESIZE 4 CACHEMODEL 'none' CACHESIZE 1")
+DDL_STABLE = ("CREATE STABLE IF NOT EXISTS {db}.points ("
+              "ts TIMESTAMP, seqid INT, stepid INT, cycleid INT, steptype NCHAR(16), "
+              "testtime BIGINT, volt FLOAT, curr FLOAT, cap FLOAT, eng FLOAT, cpu FLOAT) "
+              "TAGS (box_id NCHAR(32), devtype INT, tester INT, subdev INT, slot INT, "
+              "test_run NCHAR(32))")
+
+
+def _check_db(db: str) -> str:
+    """库名只许普通标识符（它会被拼进 SQL；这里不是 SQL 注入的战场，但也不许乱来）。"""
+    if not db or not all(ch.isalnum() or ch == "_" for ch in db) or db[0].isdigit():
+        raise TdError(f"库名不合法：{db!r}（只许字母数字下划线、不以数字开头）")
+    return db
+
+
+def ensure_schema(base: str, user: str, password: str, db: str = DB) -> None:
+    """建库 + 建超表（两条 DDL，幂等）。**必须先有库表再灌**，所以放在第一批 INSERT 之前。
+
+    ★ 参数与表结构是**照抄**项目定的那份（VGROUPS 2 / BUFFER 64 / 11 列 / 6 个 TAG）：
+      列里没有 `dbc`（库内不留扩展位）、`CPU` 进来叫 `cpu`、`atime` 不进来（信息在 ts 里）。
+    """
+    db = _check_db(db)
+    rest_sql(base, DDL_DB.format(db=db), user, password)
+    rest_sql(base, DDL_STABLE.format(db=db), user, password)
+
+
+def subtable_name(box_id: str, devtype: int, tester: int, subdev: int, slot: int,
+                  test_run: str) -> str:
+    """子表名 = `<box>_ch_<devtype>_<tester>_<subdev>_<slot>_t<test_run>`。
+
+    ★ **必须带盒标识**：`testid` 会重复（同批启动的通道可能共用），跨边端合并时
+      `(box_id, channel, testid)` 才唯一 —— 库内子表名也就得把盒标识写进去。
+    """
+    box = str(box_id).strip()
+    if not box or "`" in box or any(ch.isspace() for ch in box):
+        raise TdError(f"box_id 不合法：{box_id!r}（不许空、空白或反引号）")
+    try:
+        nums = [int(devtype), int(tester), int(subdev), int(slot)]
+    except (TypeError, ValueError) as exc:
+        raise TdError(f"通道四段不是整数：{devtype!r},{tester!r},{subdev!r},{slot!r}") from exc
+    run = str(test_run).strip()
+    if not run or "`" in run or any(ch.isspace() for ch in run):
+        raise TdError(f"testid 不合法：{test_run!r}（不许空、空白或反引号）")
+    return f"{box}_ch_" + "_".join(str(n) for n in nums) + f"_t{run}"
+
+
+def ledger_load(path) -> dict:
+    """读哈希台账（JSON 对象，键 `"<channel>|<testid>"`）；文件不存在 → `{}`。
+
+    ★ 不存在返回空台账（第一次跑就是这情形）；**存在但读不出来/不是 JSON 对象 → TdError**
+      —— 台账坏了当空台账处理，就会把已经灌过的桶再灌一遍（库里两份、COUNT 还看着挺合理）。
+    """
+    p = Path(path)
+    try:
+        raw = p.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return {}
+    except OSError as exc:
+        raise TdError(f"台账读不出来（{p}）：{type(exc).__name__}: {exc}") from exc
+    if not raw.strip():
+        return {}
+    try:
+        led = json.loads(raw)
+    except ValueError as exc:
+        raise TdError(f"台账不是合法 JSON（{p}）：{exc}") from exc
+    if not isinstance(led, dict):
+        raise TdError(f"台账的顶层不是 JSON 对象（{p}）：{type(led).__name__}")
+    return led
+
+
+def ledger_save(path, ledger: dict) -> None:
+    """把台账写回（先写临时文件再 `os.replace`，避免写一半留下坏 JSON）。"""
+    if not isinstance(ledger, dict):
+        raise TdError(f"台账必须是 dict，收到 {type(ledger).__name__}")
+    p = Path(path)
+    tmp = p.with_name(p.name + ".tmp")
+    try:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        tmp.write_text(json.dumps(ledger, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+                       encoding="utf-8")
+        os.replace(tmp, p)
+    except OSError as exc:
+        raise TdError(f"台账写不进去（{p}）：{type(exc).__name__}: {exc}") from exc
+
+
+def _bucket_key(bucket) -> tuple:
+    """从桶路径 `…/channel=<全名>/testid=<测试号>/` 拆出 key 与通道四段。
+
+    ★ 形状不对就抛 TdError（消息里点明 `testid=`）—— 拆不出来就不知道该灌给谁，
+      猜一个默认值会让数据挂到别人名下，而且从查询结果上看不出来。
+    """
+    p = Path(bucket)
+    if not p.name.startswith("testid=") or not p.parent.name.startswith("channel="):
+        raise TdError(f"桶的目录名必须形如 channel=<全名>/testid=<测试号>（{p}）："
+                      f"拿不到 channel= 与 testid= 就不知道这桶是谁的")
+    channel = p.parent.name.split("=", 1)[1]
+    testid = p.name.split("=", 1)[1]
+    parts = channel.split("-")
+    if len(parts) != 4:
+        raise TdError(f"通道全名不是 <devtype>-<tester>-<subdev>-<slot> 形状：{channel!r}")
+    try:
+        nums = tuple(int(x) for x in parts)
+    except ValueError as exc:
+        raise TdError(f"通道全名的四段不是整数：{channel!r}") from exc
+    if not testid:
+        raise TdError(f"testid= 后面是空的（{p}）")
+    return channel, testid, nums
+
+
+def _sql_str(s) -> str:
+    """字符串字面量：转义反斜杠与单引号（steptype 是 NCHAR，必须走这条）。"""
+    return "'" + str(s).replace("\\", "\\\\").replace("'", "\\'") + "'"
+
+
+def _cell_int(row: dict, col: str, lineno: int) -> str:
+    try:
+        return str(int(str(row[col]).strip()))
+    except (KeyError, TypeError, ValueError) as exc:
+        raise TdError(f"第 {lineno} 行的 {col} 读不出来（{row.get(col)!r}）："
+                      f"桶的列不对，灌进去会变成错数") from exc
+
+
+def _cell_float(row: dict, col: str, lineno: int) -> str:
+    try:
+        v = float(str(row[col]).strip())
+    except (KeyError, TypeError, ValueError) as exc:
+        raise TdError(f"第 {lineno} 行的 {col} 读不出来（{row.get(col)!r}）："
+                      f"桶的列不对，灌进去会变成错数") from exc
+    if not math.isfinite(v):
+        raise TdError(f"第 {lineno} 行的 {col} 不是有限数（{v!r}）：不许把 nan/inf 塞进库")
+    return repr(v)
+
+
+def _insert_sql(db: str, sub: str, tags: tuple, rows: list, ts: list,
+                start: int, end: int) -> str:
+    """拼一条 `INSERT INTO <子表> USING <超表> TAGS (...) VALUES (...), ...`。"""
+    tag_sql = ", ".join(_sql_str(t) if isinstance(t, str) else str(int(t)) for t in tags)
+    vals = []
+    for i in range(start, end):
+        r = rows[i]
+        n = i + 1                       # 只用于报错时说"第几行"
+        vals.append("(%d,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)" % (
+            ts[i],
+            _cell_int(r, "seqid", n), _cell_int(r, "stepid", n),
+            _cell_int(r, "cycleid", n), _sql_str(r.get("steptype", "")),
+            _cell_int(r, "testtime", n),
+            _cell_float(r, "volt", n), _cell_float(r, "curr", n),
+            _cell_float(r, "cap", n), _cell_float(r, "eng", n),
+            _cell_float(r, "CPU", n)))
+    return (f"INSERT INTO `{_check_db(db)}`.`{sub}` USING {db}.points "
+            f"TAGS ({tag_sql}) VALUES " + ",".join(vals))
+
+
+def _ts_list(rows: list, ts_mode: str) -> list:
+    """按 `ts_mode` 生成主键列表：`rule` = 秒×1000+秒内行序；`naive` = atime×1000（会撞键）。"""
+    if ts_mode == "rule":
+        return build_ts_list(rows)
+    if ts_mode == "naive":
+        # ★ 故意留的**会撞键**口径（同秒多行共用一个 ts）—— 后续实验拿它量 TDengine
+        #   对重复 ts 的默认行为。日常入库别用。
+        return [_key(_epoch_sec(r["atime"]), 0) for r in rows]
+    raise TdError(f"ts_mode 只认 'rule' 与 'naive'，收到 {ts_mode!r}"
+                  f"（naive 会撞键，只用于实验）")
+
+
+def ingest(bucket, base: str, user: str, password: str, box_id: str, ledger,
+           force: bool = False, ts_mode: str = "rule") -> dict:
+    """把一个桶灌进 TDengine；返回 `{"key","rows","batches","skipped","elapsed_s",...}`。
+
+    顺序：拆桶名 → 算哈希 → 读台账 → **哈希相同就整段跳过（一个请求都不发）** →
+    读明细并校验 seqid → 建库建表 → （force / 哈希变了）先 DROP 子表 → 分批 INSERT →
+    自己 `COUNT(*)` 复核 → 写台账。
+    """
+    t0 = time.time()
+    if ts_mode not in ("rule", "naive"):
+        raise TdError(f"ts_mode 只认 'rule' 与 'naive'，收到 {ts_mode!r}"
+                      f"（naive 会撞键，只用于实验）")
+    channel, testid, (devtype, tester, subdev, slot) = _bucket_key(bucket)
+    detail = Path(bucket) / "detail.csv"
+    if not detail.is_file():
+        raise TdError(f"桶里没有 detail.csv：{detail}")
+    try:
+        file_hash = hashlib.sha256(detail.read_bytes()).hexdigest()
+    except OSError as exc:
+        raise TdError(f"detail.csv 读不出来（{detail}）：{type(exc).__name__}: {exc}") from exc
+
+    key = f"{channel}|{testid}"
+    sub = subtable_name(box_id, devtype, tester, subdev, slot, testid)
+    led = ledger_load(ledger)
+    entry = led.get(key) or {}
+
+    # ★ 幂等的唯一判据：同一份字节已经灌过 → 什么都不发（连 DDL 都不发，纯本地判断）。
+    if not force and entry.get("file_hash") == file_hash:
+        return {"key": key, "rows": entry.get("rows", 0), "batches": 0, "skipped": True,
+                "elapsed_s": round(time.time() - t0, 3), "subtable": sub}
+
+    rows = bucket_rows(bucket)
+    if not rows:
+        raise TdError(f"桶里 detail.csv 一行数据都没有：{detail}")
+    ts = _ts_list(rows, ts_mode)
+
+    ensure_schema(base, user, password, db=DB)
+    if force or key in led:
+        # 哈希变了 / 明确要求重灌 ⇒ 先清掉这张子表，否则库里会变成两份、COUNT 还看着挺合理。
+        rest_sql(base, f"DROP TABLE IF EXISTS `{DB}`.`{sub}`", user, password)
+
+    tags = (box_id, devtype, tester, subdev, slot, testid)
+    batches = 0
+    for start in range(0, len(rows), BATCH_ROWS):
+        rest_sql(base, _insert_sql(DB, sub, tags, rows, ts, start,
+                                   min(start + BATCH_ROWS, len(rows))), user, password)
+        batches += 1
+
+    data = rest_sql(base, f"SELECT COUNT(*) FROM `{DB}`.`{sub}`", user, password)
+    try:
+        db_count = int(data[0][0])
+    except (IndexError, TypeError, ValueError) as exc:
+        raise TdError(f"COUNT(*) 的结果读不出来：{data!r}") from exc
+    if db_count != len(rows):
+        raise TdError(f"入库行数对不上：发出去 {len(rows)} 行，库里 COUNT(*)={db_count}"
+                      f"（差 {len(rows) - db_count}）—— 停下查 MIN(ts)/MAX(ts)/重复键，别当成功")
+
+    led[key] = {
+        "file_hash": file_hash, "rows": len(rows), "batches": batches,
+        "ingested_at": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "parser_version": PARSER_VERSION, "ts_mode": ts_mode, "subtable": sub,
+        "channel": channel, "testid": testid, "box_id": box_id, "db_count": db_count,
+    }
+    ledger_save(ledger, led)
+    return {"key": key, "rows": len(rows), "batches": batches, "skipped": False,
+            "elapsed_s": round(time.time() - t0, 3), "db_count": db_count, "subtable": sub}
+
+
+def main(argv=None) -> int:
+    """命令行入口：灌一个桶，最后打印**一行 JSON**（成功/跳过都是这一行）。
+
+    ★ 口令只从参数/环境来，**不写进台账、不打印**。
+    """
+    ap = argparse.ArgumentParser(description="把一个桶（channel=/testid=/detail.csv）灌进 TDengine")
+    ap.add_argument("--bucket", required=True, help="桶目录（…/channel=<全名>/testid=<号>）")
+    ap.add_argument("--base", default="http://127.0.0.1:6041", help="taosAdapter 地址")
+    ap.add_argument("--user", default="root")
+    ap.add_argument("--password", required=True)
+    ap.add_argument("--box-id", default=DEFAULT_BOX_ID,
+                    help=f"盒标识（默认取环境变量 BOX_ID，否则 {DEFAULT_BOX_ID}）")
+    ap.add_argument("--ledger", default="td_ledger.json", help="哈希台账路径（JSON）")
+    ap.add_argument("--force", action="store_true", help="先 DROP 子表再重灌")
+    ap.add_argument("--ts-mode", default="rule", choices=("rule", "naive"),
+                    help="rule=秒×1000+秒内行序；naive=atime×1000（会撞键，仅供实验）")
+    a = ap.parse_args(argv)
+    try:
+        stat = ingest(a.bucket, a.base, a.user, a.password, a.box_id, a.ledger,
+                      force=a.force, ts_mode=a.ts_mode)
+    except TdError as exc:
+        print(f"入库失败：{exc}", file=sys.stderr)
+        return 1
+    print(json.dumps(stat, ensure_ascii=False))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
+
