@@ -14,14 +14,19 @@
     `SELECT COUNT(*)`，所以"我们发出去几行"与"库里几行"是两笔独立的账。
 
   · ⑪ 起停脚本（`td_start.sh` / `td_stop.sh` / `td_common.sh`）：存在、按 pidfile+/proc
-    核对、**不含 pkill**（禁止项，检测器自带反证）。
+    核对、**不含 pkill**（禁止项，检测器自带反证）；ROOT_SH 清单**解析那一行**再比。
+  · ⑫ 三条"静默重复"的守卫 + 半灌自愈（pending）+ **COUNT 自核本身**会抛。
+  · ⑬ CLI/口令文件（`--password-file`、`--ledger` 绝对化、BOX_ID 默认）。
+  · ⑭ `td_common.sh` 的纯 shell 逻辑（打桩跑真代码）：wait_live 提前 break、端口必须真监听、端口单一出处。
 
     python selftest_tdengine.py
 """
 
 import base64
+import contextlib
 import datetime
 import hashlib
+import io
 import json
 import re
 import shutil
@@ -271,6 +276,9 @@ def _target_re(cmd: str):
 RE_INSERT = _target_re(r"INSERT\s+INTO")
 RE_DROP = _target_re(r"DROP\s+TABLE\s+IF\s+EXISTS")
 RE_COUNT = _target_re(r"SELECT\s+COUNT\(\*\)\s+FROM")
+# ★ ins_tables 的查询也会被 RE_COUNT 命中（`FROM information_schema.ins_tables`），必须先接住它
+RE_INTABLES = re.compile(r"information_schema\s*\.\s*`?ins_tables`?", re.I)
+RE_TABLE_LIT = re.compile(r"table_name\s*=\s*'([^']*)'", re.I)
 
 
 def _tbl(m) -> tuple:
@@ -325,8 +333,12 @@ def _start_fake_adapter() -> tuple:
 
     state["tables"] 就是那台"迷你库"：DROP 把那表清零、INSERT 按 VALUES 元组数累加、
     被问 COUNT(*) 时如实回答 —— 于是"我们发出去几行"与"库里几行"是两笔独立的账。
+    可注入的旋钮（都是给"能失败"的用例用的）：
+      · state["fail_insert_at"] = N  → 第 N 条 INSERT 返回 `code!=0`（模拟灌到一半断了）
+      · state["count_delta"]   = d  → COUNT(*) 少报/多报 d（模拟静默丢点，验自核会拦）
     """
-    state = {"sql": [], "batches": [], "tables": {}, "auth": None}
+    state = {"sql": [], "batches": [], "tables": {}, "auth": None,
+             "fail_insert_at": None, "count_delta": 0, "insert_calls": 0}
 
     class FakeAdapter(BaseHTTPRequestHandler):
         def log_message(self, *a): pass
@@ -346,6 +358,10 @@ def _start_fake_adapter() -> tuple:
             state["auth"] = self.headers.get("Authorization")
             m = RE_INSERT.search(body)
             if m:
+                state["insert_calls"] += 1
+                if state["fail_insert_at"] == state["insert_calls"]:
+                    self._send({"code": 9768, "desc": "Query timed out (fake 注入)"})
+                    return
                 cnt = _count_tuples(body)
                 tbl = _tbl(m)[1]
                 state["batches"].append(cnt)
@@ -359,9 +375,15 @@ def _start_fake_adapter() -> tuple:
                 self._send({"code": 0, "column_meta": [["affected_rows", "INT", 4]],
                             "data": [[0]], "rows": 1})
                 return
+            if RE_INTABLES.search(body):        # ★ 表在不在（必须先于 RE_COUNT 判定）
+                mt = RE_TABLE_LIT.search(body)
+                tbl = mt.group(1) if mt else ""
+                self._send({"code": 0, "column_meta": [["count(*)", "BIGINT", 8]],
+                            "data": [[1 if tbl in state["tables"] else 0]], "rows": 1})
+                return
             m = RE_COUNT.search(body)
             if m:
-                cnt = state["tables"].get(_tbl(m)[1], 0)
+                cnt = max(0, state["tables"].get(_tbl(m)[1], 0) + state["count_delta"])
                 self._send({"code": 0, "column_meta": [["count(*)", "BIGINT", 8]],
                             "data": [[cnt]], "rows": 1})
                 return
@@ -418,23 +440,26 @@ def test_ingest_flow_on_fake_adapter() -> int:
 
             stat = T.ingest(bucket, base, "root", "pw", "box-ty1200", ledger)
 
-            # ① 先建库建表
-            ddl_db, ddl_st = state["sql"][0], state["sql"][1]
+            # ① 先建库建表（★ 不再按"第 0/1 条"取：台账守卫会先发一条 ins_tables 查询）
+            ddl_db = next((s for s in state["sql"] if s.startswith("CREATE DATABASE")), "")
+            ddl_st = next((s for s in state["sql"] if s.startswith("CREATE STABLE")), "")
             c.ok(ddl_db.startswith("CREATE DATABASE IF NOT EXISTS batterylab")
                  and "VGROUPS 2" in ddl_db and "BUFFER 64" in ddl_db and "REPLICA 1" in ddl_db,
-                 "①a 第一条 SQL = CREATE DATABASE ... VGROUPS 2 ... BUFFER 64", ddl_db[:100])
+                 "①a 有一条 CREATE DATABASE ... VGROUPS 2 ... BUFFER 64", ddl_db[:100])
             cols = ("ts TIMESTAMP", "seqid INT", "stepid INT", "cycleid INT", "steptype NCHAR(16)",
                     "testtime BIGINT", "volt FLOAT", "curr FLOAT", "cap FLOAT", "eng FLOAT",
                     "cpu FLOAT")
             c.ok(ddl_st.startswith("CREATE STABLE IF NOT EXISTS batterylab.points")
                  and all(k in ddl_st for k in cols),
-                 "①b 第二条 = CREATE STABLE：11 列（`dbc` 不入库、`CPU` 入成 cpu）逐项齐全",
+                 "①b CREATE STABLE：11 列（`dbc` 不入库、`CPU` 入成 cpu）逐项齐全",
                  ddl_st[:130])
             c.ok("TAGS (box_id NCHAR(32)" in ddl_st and "test_run NCHAR(32)" in ddl_st
                  and "subdev INT" in ddl_st and "slot INT" in ddl_st,
                  "①c TAGS 六项齐全（box_id/devtype/tester/subdev/slot/test_run）", ddl_st[-110:])
             first_insert = min(i for i, s in enumerate(state["sql"]) if RE_INSERT.search(s))
-            c.ok(first_insert >= 2, "①d DDL 都发在 INSERT 之前（先有库表才灌）",
+            c.ok(state["sql"].index(ddl_db) < first_insert
+                 and state["sql"].index(ddl_st) < first_insert,
+                 "①d DDL 都发在 INSERT 之前（先有库表才灌）",
                  str([s[:20] for s in state["sql"][:3]]))
 
             # ② 分批
@@ -478,8 +503,10 @@ def test_ingest_flow_on_fake_adapter() -> int:
 
             # ③ 台账
             led = json.loads(ledger.read_text(encoding="utf-8"))
-            c.ok(list(led) == ["27-188-10-4|266"], "③a 台账键 = '<channel>|<testid>'", str(list(led)))
-            e = led["27-188-10-4|266"]
+            c.ok(list(led) == ["box-ty1200|27-188-10-4|266"],
+                 "③a 台账键 = '<box_id>|<channel>|<testid>'（★ 终审：必须带盒标识）",
+                 str(list(led)))
+            e = led["box-ty1200|27-188-10-4|266"]
             c.ok(e["file_hash"] == hashlib.sha256((bucket / "detail.csv").read_bytes()).hexdigest(),
                  "③b file_hash = sha256(detail.csv 的字节)（测试里独立算一遍比对）", str(e["file_hash"])[:20])
             c.ok(e["rows"] == N_ROWS and e["batches"] == 9,
@@ -492,6 +519,10 @@ def test_ingest_flow_on_fake_adapter() -> int:
             c.ok(e["ts_mode"] == "rule" and e["subtable"] == SUB_NAME,
                  "③f 台账还记下 ts_mode 与子表名（下次重灌知道上次是怎么灌的）",
                  str([e.get("ts_mode"), e.get("subtable")]))
+            c.ok(e.get("state") == "done" and Path(e.get("bucket", "")).is_absolute()
+                 and Path(e["bucket"]).resolve() == bucket.resolve(),
+                 "★ ③g 台账记 state=done 与**绝对路径的桶**（换桶/断点续灌都靠它判断）",
+                 str([e.get("state"), e.get("bucket")]))
 
             # ④ 幂等：同一个桶再灌一次
             state["sql"].clear(); state["batches"].clear()
@@ -522,9 +553,10 @@ def test_ingest_flow_on_fake_adapter() -> int:
             c.ok(stat3["skipped"] is False and sum(state["batches"]) == N_ROWS,
                  "⑤c force 重灌还是 41821 行（不是接着往上加）",
                  f"sum={sum(state['batches'])} skipped={stat3.get('skipped')}")
-            c.ok(len([s for s in state["sql"] if RE_COUNT.search(s)]) == 1,
-                 "⑤d 灌完发**一条** COUNT(*) 自核（行数不对要能当场看见）",
-                 str([s[:60] for s in state["sql"] if RE_COUNT.search(s)]))
+            sub_counts = [s for s in state["sql"] if RE_COUNT.search(s) and not RE_INTABLES.search(s)]
+            c.ok(sub_counts and sub_counts[-1] == state["sql"][-1],
+                 "⑤d 灌完**最后一条**是子表 COUNT(*) 自核（行数不对要能当场看见）",
+                 str([s[:60] for s in sub_counts]))
 
             # ⑥ 桶变了（哈希不同）→ 不许静默当 skip
             with open(bucket / "detail.csv", "a", encoding="utf-8", newline="") as f:
@@ -617,10 +649,334 @@ def test_ts_mode_and_loud_errors() -> int:
             p = Path(td) / "rt.json"
             c.ok(T.ledger_load(p) == {}, "⑩b 台账文件不存在 → 空台账（不是抛错）", "不是 {}")
             T.ledger_save(p, {"27-188-10-4|266": {"rows": 1}})
-            c.ok(T.ledger_load(p) == {"27-188-10-4|266": {"rows": 1}},
-                 "⑩c ledger_save/load 往返一致（utf-8 JSON）", "往返不一致")
+            c.ok(T.ledger_load(p) == {"27-188-10-4|266": {"rows": 1, "state": "done"}},
+                 "⑩c ledger_save/load 往返：原字段一个不少；读的时候会补 state=done"
+                 "（认不出 box_id 的旧键原样留着，不猜盒标识）", str(T.ledger_load(p)))
     finally:
         srv.shutdown()
+    return c.report()
+
+
+def test_duplicate_guards_and_pending_resume() -> int:
+    """⑫ 三条"静默重复"的口子 + 半灌自愈（pending）+ COUNT 自核本身 —— 全打假 taosAdapter。"""
+    c = Checker()
+    print(BAR); print("⑫ 守卫：库里已有行 / 同一 key 换桶 / 同字节另一 key；pending 续灌；COUNT 自核拦截")
+    print(BAR)
+
+    if not hasattr(T, "STATE_PENDING"):
+        c.ok(False, "★ td_ingest 有 pending/done 状态（TDD 的第一条红）", "还没有")
+        return c.report()
+
+    srv, base, state = _start_fake_adapter()
+    KEY = "box-ty1200|27-188-10-4|266"
+    try:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+
+            # ── (a) 灌到一半断了（第 2 批超时）→ 台账 pending → 重跑（不带 force）先 DROP 再灌 ──
+            bucket = _make_bucket(root / "half", 12000)      # 12000 行 = 3 批（5000/5000/2000）
+            ledger = root / "led.json"
+            state["fail_insert_at"] = 2
+            try:
+                T.ingest(bucket, base, "root", "pw", "box-ty1200", ledger)
+                c.ok(False, "★★ 第 2 批失败 → 抛 TdError", "没抛")
+            except T.TdError as exc:
+                c.ok("重跑" in str(exc) and "pending" in str(exc),
+                     "★ ②a 失败消息给出出路（「台账已记 pending ⇒ 直接重跑」；要强灌用 --force）",
+                     str(exc)[-110:])
+            led = json.loads(ledger.read_text(encoding="utf-8"))
+            c.ok(led.get(KEY, {}).get("state") == "pending",
+                 "★★ ②b 台账里是 pending（第 1 批 INSERT **之前**就写下了）",
+                 str(led.get(KEY, {}).get("state")))
+            c.ok(state["tables"].get(SUB_NAME) == 5000,
+                 "★ ②c 假库里留下半份行（5000）—— 正是要靠 pending 自愈的场景",
+                 str(state["tables"].get(SUB_NAME)))
+            c.ok(not [s for s in state["sql"] if RE_DROP.search(s)],
+                 "★ ②d 第一遍没有 DROP（首次入库本来就该直接灌）", "第一次就 DROP 了")
+
+            state["fail_insert_at"] = None
+            state["sql"].clear(); state["batches"].clear()
+            stat = T.ingest(bucket, base, "root", "pw", "box-ty1200", ledger)
+            drops = [i for i, s in enumerate(state["sql"]) if RE_DROP.search(s)]
+            ins = [i for i, s in enumerate(state["sql"]) if RE_INSERT.search(s)]
+            c.ok(stat["skipped"] is False and stat["db_count"] == 12000,
+                 "★★ ②e 重跑（**不带 --force**）成功，db_count=12000", str(stat))
+            c.ok(len(drops) == 1 and ins and drops[0] < min(ins),
+                 "★★ ②f pending 续灌真的**先 DROP 再重灌**（不用人工介入）",
+                 f"drops={drops[:2]} insert_at={ins[:2]}")
+            c.ok(sum(state["batches"]) == 12000 and state["tables"][SUB_NAME] == 12000,
+                 "★ ②g 重灌后库里就是 12000（不是 12000+5000）",
+                 f"sum={sum(state['batches'])} db={state['tables'][SUB_NAME]}")
+            led = json.loads(ledger.read_text(encoding="utf-8"))
+            c.ok(led[KEY]["state"] == "done" and led[KEY]["db_count"] == 12000,
+                 "★ ②h 成功后改写 done（并留下 db_count）", str(led[KEY].get("state")))
+
+            # ── (b) 库里已有行、台账里没有该 key → 拒绝，且不发 INSERT ──
+            b2 = _make_bucket(root / "g2", 300, channel="27-188-10-6", testid="901")
+            sub2 = T.subtable_name("box-ty1200", 27, 188, 10, 6, "901")
+            state["sql"].clear(); state["tables"][sub2] = 7
+            led2 = root / "led2.json"
+            try:
+                T.ingest(b2, base, "root", "pw", "box-ty1200", led2)
+                c.ok(False, "★★ 库里已有行、台账没有该 key → 抛 TdError", "没抛")
+            except T.TdError as exc:
+                c.ok("已经有 7 行" in str(exc) and "--force" in str(exc),
+                     "★★ ①守卫：拒绝重灌并且明说出路（--force）", str(exc)[:130])
+            c.ok(not [s for s in state["sql"] if RE_INSERT.search(s)],
+                 "★★ ①守卫：**一条 INSERT 都没发**（拒绝就是拒绝）",
+                 str([s[:40] for s in state["sql"] if RE_INSERT.search(s)]))
+            c.ok(not led2.exists(), "★ ①守卫：拒绝发生在写 pending 之前（台账文件都没建）", "台账被写了")
+
+            # ── (c) 同一个 key 换**另一份桶** → 拒绝（否则会把原桶 DROP 掉、装进小桶还报成功）──
+            state["tables"][sub2] = 0
+            T.ingest(b2, base, "root", "pw", "box-ty1200", led2)     # 先把 300 行那桶灌进去
+            other = _make_bucket(root / "g2_other", 301, channel="27-188-10-6", testid="901")
+            state["sql"].clear()
+            try:
+                T.ingest(other, base, "root", "pw", "box-ty1200", led2)
+                c.ok(False, "★★ 同一个 key 换成另一份桶 → 抛 TdError", "没抛")
+            except T.TdError as exc:
+                c.ok("另一个桶" in str(exc) and "--force" in str(exc),
+                     "★★ ②守卫：点名台账记的桶路径，并给出出路（--force）", str(exc)[:130])
+            c.ok(not [s for s in state["sql"] if RE_INSERT.search(s)],
+                 "★★ ②守卫：也没发 INSERT", "发了")
+
+            # ── (d) 同一份字节已经在**别的 key** 下灌过 → 拒绝 ──
+            b3 = _make_bucket(root / "g3", 50, channel="27-188-10-7", testid="902")
+            h3 = hashlib.sha256((b3 / "detail.csv").read_bytes()).hexdigest()
+            led3 = root / "led3.json"
+            led3.write_text(json.dumps({"other-box|27-188-10-7|902": {
+                "state": "done", "file_hash": h3, "rows": 50, "bucket": str(b3.resolve()),
+                "box_id": "other-box", "channel": "27-188-10-7", "testid": "902"}}),
+                encoding="utf-8")
+            state["sql"].clear()
+            try:
+                T.ingest(b3, base, "root", "pw", "box-ty1200", led3)
+                c.ok(False, "★★ 同一份字节已在别的 key 下灌过 → 抛 TdError", "没抛")
+            except T.TdError as exc:
+                c.ok("已经以" in str(exc) and "--force" in str(exc),
+                     "★★ ③守卫：点名是哪个 key 灌过（同内容两张子表没有意义）", str(exc)[:130])
+
+            # ── (e) COUNT 自核本身：库里少一行必须当场抛（这条主防线以前从没验过它会抛）──
+            b4 = _make_bucket(root / "g4", 40, channel="27-188-10-8", testid="903")
+            led4 = root / "led4.json"
+            state["count_delta"] = -1           # 假库少报一行（模拟静默丢点）
+            try:
+                T.ingest(b4, base, "root", "pw", "box-ty1200", led4)
+                c.ok(False, "★★ COUNT(*) 与发出去的行数不等 → 抛 TdError", "没抛")
+            except T.TdError as exc:
+                c.ok("对不上" in str(exc) and "pending" in str(exc),
+                     "★★ COUNT 自核：消息带差值 + pending 出路（这条是防「静默丢点」的主防线）",
+                     str(exc)[:130])
+            led4d = json.loads(led4.read_text(encoding="utf-8"))
+            c.ok(led4d["box-ty1200|27-188-10-8|903"]["state"] == "pending",
+                 "★ COUNT 不过时台账停在 pending（不是 done）", str(led4d))
+            state["count_delta"] = 0            # "修好了"再来一遍：不带 force 也要能自愈
+            state["sql"].clear()
+            stat4 = T.ingest(b4, base, "root", "pw", "box-ty1200", led4)
+            c.ok(stat4["skipped"] is False and stat4["db_count"] == 40
+                 and [s for s in state["sql"] if RE_DROP.search(s)],
+                 "★ COUNT 恢复后重跑自愈（DROP → 灌 → done=40）", str(stat4))
+
+            # ── (f) 老形状台账（`channel|testid`）照样读得出来（数据契约：加而不改）──
+            b5 = _make_bucket(root / "g5", 25, channel="27-188-10-9", testid="904")
+            sub5 = T.subtable_name("box-ty1200", 27, 188, 10, 9, "904")
+            h5 = hashlib.sha256((b5 / "detail.csv").read_bytes()).hexdigest()
+            led5 = root / "led5.json"
+            led5.write_text(json.dumps({"27-188-10-9|904": {
+                "file_hash": h5, "rows": 25, "batches": 1, "state": "done", "subtable": sub5,
+                "box_id": "box-ty1200", "channel": "27-188-10-9", "testid": "904",
+                "parser_version": T.PARSER_VERSION, "ts_mode": "rule",
+                "ingested_at": "2026-10-19 00:00:00"}}), encoding="utf-8")
+            state["sql"].clear()
+            stat5 = T.ingest(b5, base, "root", "pw", "box-ty1200", led5)
+            c.ok(stat5["skipped"] is True and state["sql"] == [],
+                 "★★ 老形状台账照样命中 → 跳过、**一条请求都不发**（老数据的台账要能读）",
+                 f"skipped={stat5.get('skipped')} sql={len(state['sql'])}")
+            c.ok(list(T.ledger_load(led5)) == ["box-ty1200|27-188-10-9|904"],
+                 "★ ledger_load 把旧键就地升级成带盒标识的新键",
+                 str(list(T.ledger_load(led5))))
+            up = T.ledger_load(led5)["box-ty1200|27-188-10-9|904"]
+            c.ok(up.get("state") == "done" and up.get("upgraded_from") == "27-188-10-9|904",
+                 "★ 升级后的条目补齐 state=done 并留下 upgraded_from（读台账的人看得出来）",
+                 str({k: up.get(k) for k in ("state", "upgraded_from")}))
+            # ★ 已经升级过、但缺 state 的老条目（真机上那份台账就是这个形状）也要补齐
+            led6 = root / "led6.json"
+            led6.write_text(json.dumps({"box-ty1200|27-188-10-9|904": {
+                "file_hash": h5, "rows": 25, "subtable": sub5}}), encoding="utf-8")
+            e6 = T.ledger_load(led6)["box-ty1200|27-188-10-9|904"]
+            c.ok(e6.get("state") == "done",
+                 "★ 缺 state 的老条目读出来补 done（不然台账里两种形状混着）", str(e6.get("state")))
+            # ★ 老条目（没记桶路径）+ 内容不同 ⇒ 也没法确认是不是同一个桶 ⇒ 拒绝
+            b7 = _make_bucket(root / "g7", 26, channel="27-188-10-9", testid="904")
+            state["sql"].clear()
+            try:
+                T.ingest(b7, base, "root", "pw", "box-ty1200", led6)
+                c.ok(False, "★★ 老台账条目没记桶路径、内容又不同 → 抛 TdError", "没抛")
+            except T.TdError as exc:
+                c.ok("老条目" in str(exc) and "--force" in str(exc),
+                     "★★ ②守卫（老条目版）：无法确认是不是同一个桶就拒绝，并给出 --force 出路",
+                     str(exc)[:130])
+            c.ok(not [s for s in state["sql"] if RE_INSERT.search(s)],
+                 "★★ 老条目版守卫也没发 INSERT", "发了")
+    finally:
+        srv.shutdown()
+    return c.report()
+
+
+def test_cli_and_password_file() -> int:
+    """⑬ CLI/口令文件：`--password-file`、口令二选一、`--ledger` 绝对化并打进输出、BOX_ID 默认。"""
+    c = Checker()
+    print(BAR); print("⑬ CLI：--password-file / 二选一 / --ledger 绝对路径 / BOX_ID 默认（ingest 打成桩）")
+    print(BAR)
+
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+
+        envf = root / "td.env"
+        envf.write_text("TD_PW=s3cret-pw\r\n", encoding="utf-8")     # 真机那份是 CRLF，也得认
+        c.ok(T.read_password_file(envf) == "s3cret-pw",
+             "★ --password-file 认 `TD_PW=…`（含 CRLF），不许把 \\r 吃进口令",
+             repr(T.read_password_file(envf)))
+        bare = root / "bare.txt"
+        bare.write_text("only-pw\n", encoding="utf-8")
+        c.ok(T.read_password_file(bare) == "only-pw", "★ 也认「整个文件就一行口令」",
+             repr(T.read_password_file(bare)))
+        cmt = root / "c.env"
+        cmt.write_text("# 注释\n\nTD_PW='q p'\n", encoding="utf-8")
+        c.ok(T.read_password_file(cmt) == "q p", "★ 跳过注释/空行，成对引号去掉",
+             repr(T.read_password_file(cmt)))
+        _expect_td(c, "口令文件不存在", lambda: T.read_password_file(root / "nope.env"), "不存在")
+        nopw = root / "nopw.env"
+        nopw.write_text("OTHER=1\n", encoding="utf-8")
+        _expect_td(c, "口令文件里没有 TD_PW", lambda: T.read_password_file(nopw), "TD_PW")
+
+        c.ok(Path(T.DEFAULT_LEDGER).is_absolute(),
+             "★★ --ledger 默认是**绝对路径**（相对路径 = 「换个目录跑就静默多灌一份」的入口）",
+             T.DEFAULT_LEDGER)
+        c.ok(T.DEFAULT_BOX_ID == "box-ty1200", "★ BOX_ID 未设时默认 box-ty1200", T.DEFAULT_BOX_ID)
+
+        seen: dict = {}
+        orig = T.ingest
+
+        def fake_ingest(bucket, base, user, pw, box_id, ledger, force=False, ts_mode="rule"):
+            seen.update(bucket=bucket, base=base, user=user, pw=pw, box_id=box_id,
+                        ledger=ledger, force=force, ts_mode=ts_mode)
+            return {"key": "k", "rows": 1, "batches": 1, "skipped": False, "elapsed_s": 0.0}
+
+        T.ingest = fake_ingest
+        try:
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = T.main(["--bucket", str(root / "b"), "--password-file", str(envf),
+                             "--ledger", "rel_ledger.json"])
+            out = json.loads(buf.getvalue().strip().splitlines()[-1])
+            c.ok(rc == 0 and seen["pw"] == "s3cret-pw",
+                 "★ main()：--password-file 读出来的口令真的传下去了（命令行里不出现）",
+                 str({k: seen.get(k) for k in ("pw", "rc")}))
+            c.ok(Path(seen["ledger"]).is_absolute()
+                 and Path(seen["ledger"]) == Path("rel_ledger.json").resolve(),
+                 "★★ main()：相对 --ledger 被 resolve 成绝对（不跟着 cwd 漂）", str(seen["ledger"]))
+            c.ok(out.get("ledger") == str(seen["ledger"]) and "bucket" in out,
+                 "★ main()：输出 JSON 里带上台账与桶的绝对路径（别再猜写到哪了）", str(out))
+
+            with contextlib.redirect_stdout(io.StringIO()):
+                rc = T.main(["--bucket", str(root / "b"), "--password", "pw2"])
+            c.ok(rc == 0 and seen["pw"] == "pw2" and str(seen["ledger"]) == T.DEFAULT_LEDGER,
+                 "★ --password 仍可用；不给 --ledger 就用绝对默认值", str(seen["ledger"]))
+
+            with contextlib.redirect_stdout(io.StringIO()):
+                T.main(["--bucket", str(root / "b"), "--password", "pw2", "--box-id", "box-x"])
+            c.ok(seen["box_id"] == "box-x", "★ --box-id 能覆盖默认值", seen["box_id"])
+
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                rc = T.main(["--bucket", str(root / "b"), "--password-file", str(root / "nope.env")])
+            c.ok(rc == 1 and "不存在" in err.getvalue(),
+                 "★ 口令文件读不到 → rc=1 且说清原因", err.getvalue().strip()[:90])
+
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                try:
+                    T.main(["--bucket", str(root / "b")])
+                    c.ok(False, "★★ 口令两条路都不给 → argparse 报错退出（rc=2）", "没退")
+                except SystemExit as exc:
+                    c.ok(exc.code == 2,
+                         "★★ 口令两条路都不给 → argparse 报错退出（rc=2），不许悄悄用空口令",
+                         str(exc.code))
+        finally:
+            T.ingest = orig
+    return c.report()
+
+
+def _run_bash(body: str, timeout: int = 60):
+    """在仓库目录里跑一段 bash（用于给纯 shell 逻辑配桩）——没 bash 就返回 None（调用方 SKIP）。"""
+    bash = shutil.which("bash")
+    if not bash:
+        return None
+    return subprocess.run([bash, "-c", body], capture_output=True, text=True,
+                          cwd=str(HERE), timeout=timeout)
+
+
+def test_common_shell_logic() -> int:
+    """⑭ 起停脚本的纯 shell 逻辑（打桩跑真代码）：等待循环提前 break / 端口必须真监听 / 端口单一出处。"""
+    c = Checker()
+    print(BAR); print("⑭ td_common.sh 行为（bash 桩）：wait_live 提前 break、require_listening、端口单一出处")
+    print(BAR)
+
+    body = r"""
+set -u
+TD=/nonexistent-td LOG=/nonexistent-td
+. ./td_common.sh
+calls=0; slept=0
+find_live() { calls=$((calls+1)); LIVE_PID=4242; [ "$calls" -ge 2 ]; }
+sleep() { slept=$((slept+1)); }
+wait_live taosd /cfg 10; rc=$?
+echo "A rc=$rc calls=$calls slept=$slept pid=$LIVE_PID"
+find_live() { return 1; }
+slept=0; LIVE_PID=""
+wait_live taosd /cfg 4; rc=$?
+echo "B rc=$rc slept=$slept"
+find_live() { return 2; }
+slept=0
+wait_live taosd /cfg 4; rc=$?
+echo "C rc=$rc slept=$slept"
+listening() { return 1; }
+( require_listening 6030 taosd ) 2>/tmp/_req_err.$$; echo "D rc=$? err=[$(cat /tmp/_req_err.$$)]"; rm -f /tmp/_req_err.$$
+listening() { return 0; }
+require_listening 6030 taosd && echo "E 在监听就通过"
+echo "F ports=$TD_TAOSD_PORT/$TD_ADAPTER_PORT"
+"""
+    r = _run_bash(body)
+    if r is None:
+        print("  SKIP  没有 bash（Windows 上没装 Git Bash 时会这样），跳过 ⑭")
+        return c.report()
+
+    out = {}
+    for line in r.stdout.splitlines():
+        parts = line.split()
+        if parts and parts[0] in ("A", "B", "C", "D", "F"):
+            out.setdefault(parts[0], []).append(" ".join(parts[1:]))
+    a = out.get("A", [""])[0]
+    c.ok("rc=0" in a and "calls=2" in a and "slept=1" in a and "pid=4242" in a,
+         "★★ wait_live：第 2 次就认到 ⇒ **提前 break**（不是每次白等满 WAIT_LIVENESS）"
+         "—— 终审抓的「find_live … || rc=$? 成功时不刷新 rc」的 bug 就在这",
+         a or "（什么都没输出）")
+    b = out.get("B", [""])[0]
+    c.ok("rc=1" in b and "slept=4" in b,
+         "★ wait_live：一直认不到 → 等满上限后返回 1（不死循环）", b or "（无输出）")
+    cc = out.get("C", [""])[0]
+    c.ok("rc=2" in cc and "slept=0" in cc,
+         "★ wait_live：发现多个（有歧义）→ 立刻返回 2、一秒都不睡", cc or "（无输出）")
+    d = out.get("D", [""])[0]
+    c.ok("rc=1" in d and "没监听" in d,
+         "★★ require_listening：端口没监听就**当场失败**（不许把「进程在」当成「起好了」）",
+         d or "（无输出）")
+    c.ok("E 在监听就通过" in r.stdout, "★ require_listening：端口在监听就放行（不是恒失败）",
+         r.stdout[-80:].replace("\n", " | "))
+    c.ok(out.get("F", [""])[0] == "ports=6030/6041",
+         "★ 两个端口号只在 td_common.sh 一处定义（source 出来就是 6030/6041）",
+         out.get("F", [""])[0] or "（无输出）")
     return c.report()
 
 
@@ -657,8 +1013,21 @@ def test_start_stop_scripts() -> int:
     c.ok(re.search(r'^STOP_WAIT="\$\{STOP_WAIT:-15\}"', src["td_stop.sh"], re.M) is not None,
          "★ 等 15 s 后才判失败（STOP_WAIT 默认 15，可按需覆盖）",
          str(re.findall(r"STOP_WAIT=.*", src["td_stop.sh"])[:2]))
-    c.ok("6030" in src["td_start.sh"] and "6041" in src["td_start.sh"],
-         "★ td_start.sh 等的是两个真端口（6030 taosd → 6041 taosAdapter）", "端口不在脚本里")
+    common = src["td_common.sh"]
+    c.ok(re.search(r'^TD_TAOSD_PORT="\$\{TD_TAOSD_PORT:-6030\}"', common, re.M) is not None
+         and re.search(r'^TD_ADAPTER_PORT="\$\{TD_ADAPTER_PORT:-6041\}"', common, re.M) is not None,
+         "★★ 两个端口号**只在 td_common.sh 定义一次**（起、停共用同一个出处）",
+         str(re.findall(r"^TD_\w*PORT=.*", common, re.M)))
+    c.ok(not re.search(r'^\s*TD_TAOSD_PORT=', src["td_start.sh"], re.M)
+         and not re.search(r'^\s*TD_TAOSD_PORT=', src["td_stop.sh"], re.M)
+         and not re.search(r'^\s*TD_ADAPTER_PORT=', src["td_start.sh"], re.M)
+         and not re.search(r'^\s*TD_ADAPTER_PORT=', src["td_stop.sh"], re.M),
+         "★★ 两个入口脚本不再各写一份端口号（终审建议：改端口只改一处）",
+         str([n for n in ("td_start.sh", "td_stop.sh")
+              if re.search(r'^\s*TD_\w*PORT=', src[n], re.M)]))
+    c.ok('require_listening "$port"' in src["td_start.sh"],
+         "★★ 「已在跑」分支也要验端口在监听（终审抓的：进程在、端口没监听会被报成就绪）",
+         "td_start.sh 里没有 require_listening")
 
     # ★★ 禁止项（这条要能红：给任一脚本塞一行 `pkill -f taosd` 就会命中）。
     hits = {n: _banned_hits(s) for n, s in src.items()}
@@ -671,13 +1040,25 @@ def test_start_stop_scripts() -> int:
          str(_banned_hits("x\npkill -f taosd\ny")))
 
     # ★ 部署清单的断言只在**本地**能查：`部署.sh` 是本地工具、按约定**不上盒子**
-    #   （盒子上 ~/batterylab/ 没有它）⇒ 缺文件时显式 SKIP，与 ⑬/㉟「盒子没 node 就 SKIP」同一惯例。
+    #   （盒子上 ~/batterylab/ 没有它）⇒ 缺文件时显式 SKIP，与「盒子没 node 就 SKIP」同一惯例。
     deploy_p = HERE / "部署.sh"
     if deploy_p.is_file():
         deploy = deploy_p.read_text(encoding="utf-8", errors="replace")
-        c.ok(all(n in deploy for n in TD_SCRIPTS),
-             "★★ 部署.sh 的 ROOT_SH 清单里有这三个 .sh（漏了的话盒子上那份**永远不会更新**）",
-             str([n for n in TD_SCRIPTS if n not in deploy]))
+        # ★★ 解析 `ROOT_SH="…"` 那一行的**实际取值**再比（终审：子串匹配连注释里出现都算过）
+        m = re.search(r'^ROOT_SH="([^"]*)"', deploy, re.M)
+        names = m.group(1).split() if m else []
+        c.ok(set(TD_SCRIPTS) <= set(names),
+             "★★ 部署.sh 的 `ROOT_SH=\"…\"` 取值里确实有这三个 .sh（解析那一行，不是全文子串碰运气）",
+             str(names))
+        c.ok("service.sh" in names,
+             "★ ROOT_SH 里 service.sh 没被挤掉（它是原来的唯一成员）", str(names))
+        # ★ 备份环节的断言要**只看那一段**：`for f in $ROOT_SH` 在 --check/核对等别处也出现，
+        #   只按全文匹配会"被别处的同名字样蒙过"（反证时抓到的假绿）。
+        bk = re.search(r'step "3\. 备份.*?\n\} \| ssh', deploy, re.S)
+        bk_txt = bk.group(0) if bk else ""
+        c.ok(bk_txt and re.search(r'for f in \$ROOT_SH\b', bk_txt) is not None,
+             "★★ 部署.sh 的**备份那一段**真的把 $ROOT_SH 备了一份（覆盖前留旧版；终审指出原来漏了）",
+             str(re.findall(r".*ROOT_SH.*", bk_txt)[:3]) or bk_txt[:60])
     else:
         print("  SKIP  本地没有 部署.sh（盒子上按约定不带它），跳过 ROOT_SH 清单检查")
 
@@ -695,7 +1076,9 @@ def test_start_stop_scripts() -> int:
 
 
 TESTS = (test_ts_rule, test_bucket_rows_rejects_seqid_break, test_rest_sql_against_fake_adapter,
-         test_ingest_flow_on_fake_adapter, test_ts_mode_and_loud_errors, test_start_stop_scripts)
+         test_ingest_flow_on_fake_adapter, test_ts_mode_and_loud_errors,
+         test_duplicate_guards_and_pending_resume, test_cli_and_password_file,
+         test_start_stop_scripts, test_common_shell_logic)
 
 
 def main() -> int:

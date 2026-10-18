@@ -373,8 +373,9 @@ DDL_STABLE = ("CREATE STABLE IF NOT EXISTS batterylab.points (ts TIMESTAMP, volt
 
 ```bash
 ssh ty1200 'cd ~/batterylab && time python3 td_ingest.py --bucket data/channel=27-188-10-4/testid=266 \
-  --base http://127.0.0.1:6041 --user root --password "$(cat td.env | cut -d= -f2)"'
+  --base http://127.0.0.1:6041 --user root --password-file td.env'
 ```
+（★ 2026-10-19 终审整理：手工命令统一用 `--password-file td.env` —— `--password` 会进 `ps`/shell 历史。）
 Expected: 输出 `rows=41821 batches=9 elapsed=…s`；`time` 的 real 值记进 `logs/tdengine_poc.md`。
 
 - [x] **Step 4: 记账核对**
@@ -563,8 +564,8 @@ cd neware_comms && for f in selftest_*.py; do python $f >/dev/null 2>&1; echo "$
 Expected: 13 套全 0。
 
 **实测（2026-10-19）**：本地 **13 套 rc=0**；盒子上跑一遍也 **13 套 rc=0**
-（盒子没 node，⑬/㉟ 两组 JS 用例按惯例 SKIP、不算失败）。第 13 套 `selftest_tdengine.py`
-**81 项**（13 + 6 + 8 + 31 + 11 + 12 六段）。
+（盒子没 node，⑬/㉟ 两组 JS 用例按惯例 SKIP、不算失败）。
+第 13 套 `selftest_tdengine.py` 经终审补强后 **129 项**（九段：13/6/8/32/11/23/14/16/6）。
 
 - [x] **Step 4: 提交**
 
@@ -575,6 +576,31 @@ git add -A && git commit -m "docs: TDengine POC 实测结论 + 数据契约补�
 **实测（2026-10-19）**：实际提交信息 `td: 起停脚本 + 自检 + AGENTS.md/清单/计划回填实测`
 （含三个起停 `.sh`、`selftest_tdengine.py` ⑪ 段、`部署.sh` 的 `ROOT_SH` 清单、
 `AGENTS.md` §五之二/§五之四/六套自检计数、桌面清单 §8/§9.5、本计划回填）。
+
+---
+
+## 终审修正（2026-10-19，五条必须修 + 三条建议）
+
+| # | 终审判定 | 改法 | 覆盖它的断言 / 反证（临时改坏 → 必须红） |
+|---|---|---|---|
+| 1 | 台账 key 太弱 + `--ledger` 相对路径 ⇒ **两条静默路径**（换目录/换 `--box-id` 静默多一张子表；同一个 key 换另一份桶 ⇒ DROP 掉真桶装小桶还报成功） | ① key 改 `box_id\|channel\|testid`（旧键 `ledger_load` 就地升级）；② 台账记**桶的绝对路径**，同 key 换桶**拒绝**（老条目没记桶路径的也拒绝 —— 没法确认就不猜）；③ 台账没这条 key 而库里已有行 **拒绝**；④ 同一份字节已在别的 key 下灌过 **拒绝**；⑤ `--ledger` 默认绝对路径 + `Path(...).resolve()` 并打进输出 JSON | ⑫(a~f)：库里 7 行/桶路径不同/老条目/同字节另一 key 各断言"抛 TdError 且**一条 INSERT 都没发**"；⑬：`--ledger` 默认绝对、相对路径被 resolve；**反证 7 条全红** |
+| 2 | 灌到一半失败后重跑永远不成功，错误文案也没出路 | ① 错误文案补"台账已记 pending ⇒ 直接重跑（要强灌用 --force）"；② **第一批 INSERT 之前先写 `state="pending"`**，下轮见到 pending 就**先 DROP 再重灌**，成功后改写成 `done` | ⑫(a)：第 2 批失败 → 台账 pending + 库里半份 5000；**不带 force 重跑** → DROP 在 INSERT 之前、最终 12000、state=done。反证（删掉 pending 写入）红了 |
+| 3 | `td_start.sh` 等待循环 `find_live … \|\| rc=$?` 成功时不刷新 rc ⇒ 冷启动每次白等满 | 循环收进 `td_common.sh` 的 `wait_live`：`find_live; rc=$?` 紧挨着取状态码 | ⑭：打桩让 `find_live` 第 2 次成功 → 断言 `calls=2 / slept=1`（**提前 break**）；另有等满返回 1、有歧义立刻返回 2。反证（写回 `\|\| rc=$?`）红了 |
+| 4 | "已在跑"分支不验端口，末尾却无条件打"就绪"；`td.env` 不在时冒烟静默跳过 | ① 已在一跑的进程也走 `require_listening`（端口不在监听就 die）；② 没有 `td.env` 时**明说"没做 REST 冒烟"**（不许静默） | ⑪：断言 `td_start.sh` 里 `require_listening "$port"` 存在；⑭：打桩 `listening` 返回 1 → `require_listening` rc=1 且消息带"没监听"（端口在监听则放行，不是恒失败）。反证 2 条都红了 |
+| 5 | 活文档缺"时间基准"（REST 读回 `…Z`，SQL 字面量按 +08 解析，差 8 小时） | `AGENTS.md` §五之四 补两句（读侧带 `?tz=Asia/Shanghai` 或明确接受 Z；字面量按 +08）；`td_ingest.py` 模块头记同一句 | 真机实测四条 SQL 并列（`21:50:01` 命中 / `13:50:01` 不命中 / `…Z` 命中 / `+08:00` 命中），数字写进文档 |
+| 建议 | 端口号两处各写一份 | 收进 `td_common.sh`（`TD_TAOSD_PORT` / `TD_ADAPTER_PORT`） | ⑪：解析 td_common 的定义 + 断言两个入口脚本**不再赋值**；⑭：source 出来就是 `6030/6041`。反证红了 |
+| 建议 | `--password` 只能走命令行（进 ps/历史） | 新增 `--password-file`（认 `TD_PW=…`，也认整个文件一行口令）；文档手工命令改用它 | ⑬：CRLF/注释/引号/缺文件/没有 TD_PW 五种；`main()` 打桩断言口令真的传下去了。反证 2 条红了 |
+| 建议 | ROOT_SH 断言是子串匹配（注释里出现也算过） | 改成**解析 `ROOT_SH="…"` 那一行的取值**再比；备份环节的断言改成**只看备份那一段** | ⑪：两条都解析/限定范围。反证：把 `ROOT_SH` 改回只剩 `service.sh`（另一处注释里仍提到 td_start.sh）→ 红 ✅ |
+| 建议 | 缺两条测试：CLI argparse 行为、COUNT 自核本身会抛 | ⑬ 覆盖 argparse（口令二选一、rc=2、BOX_ID 默认、ledger 绝对化）；⑫(e) 造"库里少一行" → 必须抛且台账停在 pending，修好后重跑自愈 | 反证：把 COUNT 比较改成 `if False` → 红 ✅；把 `ap.error` 删掉 → 红 ✅ |
+| 建议 | `部署.sh` 备份清单漏了 `ROOT_SH` | 备份命令里加 `for f in $ROOT_SH; do cp -a …` | ⑪：断言备份那一段含 `$ROOT_SH`。反证：删掉那一行 → 红 ✅（且这条反证第一次**没红**，因为断言按全文匹配被别处的同名字样蒙过 —— 顺手把断言收紧到备份段） |
+
+反证合计 **18 条**（脚本逐条改坏→跑对应测试函数→还原），全部当场红 —— 其中一条**第一次没红**：
+"部署.sh 备份含 ROOT_SH" 原来按全文子串匹配，被别处的同名字样蒙过；把断言收紧到**只看备份那一段**之后才红
+（这正好说明"能失败的断言"要自己先反证一遍）。真机复跑：`--force` 重灌 10-4/266
+（41,821 行 / 0.539 s / `db_count=41821`）+ 不带 force 再跑一次（`skipped=true`、零请求），
+`COUNT(*)` 仍 159,261；另在**真机上复现了两处拒绝**：① 换工作目录 + 换 `--box-id` ⇒ 同字节不同 key，拒绝；
+② 换一份台账路径 ⇒ 库里已有 41821 行而台账没记录，拒绝且**一份台账都没写**（`ls` 证实文件不存在）。
+`--force` 那一次顺手把盒子上的老台账**升级成了新键**（10-2/244 那条带 `upgraded_from`）。
 
 ---
 

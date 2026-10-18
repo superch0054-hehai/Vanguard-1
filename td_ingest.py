@@ -28,6 +28,13 @@
   · 灌完自己发一条 `COUNT(*)` 复核，与发出去的行数不等就抛 `TdError` —— 不许把"少灌了"当成功。
   · `ts_mode="naive"`（只用 atime×1000）**故意留着一个会撞键的口径**，专供后续实验量 TDengine
     同 ts 的默认行为；日常入库只许用 `"rule"`。
+
+★ **时间基准（2026-10-19 真机实测，读侧最容易错的一处）**：REST 读回的 `ts` 默认是 **UTC（`…Z`）**；
+  而 SQL 里写 `'YYYY-MM-DD HH:MM:SS'` 字面量会按**盒子本地（+08）**解析 —— 同一个库里两种写法
+  差 8 小时，**两边都能正常返回**（实测：读回 `2026-09-28T13:50:01.000Z`，而
+  `WHERE ts='2026-09-28 21:50:01'` 命中、`'2026-09-28 13:50:01'` 不命中）。
+  读侧要么带 `?tz=Asia/Shanghai`（返回 `…+08:00`），要么明确接受 Z 自己换算；
+  我们**写**进去的永远是毫秒整数，不受这条影响（见 §主键 `ts_ms`）。
 """
 
 import argparse
@@ -228,11 +235,50 @@ def subtable_name(box_id: str, devtype: int, tester: int, subdev: int, slot: int
     return f"{box}_ch_" + "_".join(str(n) for n in nums) + f"_t{run}"
 
 
+def ledger_key(box_id: str, channel: str, testid: str) -> str:
+    """台账的键：`<box_id>|<channel>|<testid>`。
+
+    ★ 为什么必须带 box_id：子表名里就有它 —— 同一份桶用不同 `--box-id` 跑会写到**不同的子表**，
+      只用 `<channel>|<testid>` 做键时，换盒标识就是一次"悄无声息的重灌"（两侧都报成功）。
+    ★ 老的 `<channel>|<testid>` 形状**照样读得出来**（`ledger_load` 里就地升级，认得出 box_id 才升）。
+    """
+    return f"{box_id}|{channel}|{testid}"
+
+
+def _normalize_ledger(led: dict) -> dict:
+    """读台账时的**归一**（加而不改）：旧键就地升级成 `box_id|channel|testid`；缺 `state` 的老条目补 `done`。
+
+    ★ 为什么补 state：它是 2026-10-19 才有的（`pending`/`done`）。老条目没写 state，语义就是
+      "当时灌完了"（不然不会写这条台账）；不补也能跳过（判据只是 `state != pending`），
+      但读台账的人会看到两种形状 —— "自描述"这条口径要求它读起来一致。
+    ★ 认不出 box_id 的旧键**原样留着**：它不会命中新键 ⇒ 由"库里已有行就拒绝"那道守卫挡住（要 `--force`）。
+    """
+    out: dict = {}
+    for k, v in led.items():
+        if not isinstance(v, dict):
+            out[k] = v
+            continue
+        e = dict(v)
+        e.setdefault("state", STATE_DONE)
+        parts = k.split("|")
+        if len(parts) != 2:
+            out[k] = e
+            continue
+        box, ch, tid = e.get("box_id"), e.get("channel"), e.get("testid")
+        if not (box and ch and tid) or ledger_key(box, ch, tid) in led:
+            out[k] = e
+            continue
+        e.setdefault("upgraded_from", k)
+        out[ledger_key(box, ch, tid)] = e
+    return out
+
+
 def ledger_load(path) -> dict:
-    """读哈希台账（JSON 对象，键 `"<channel>|<testid>"`）；文件不存在 → `{}`。
+    """读哈希台账（JSON 对象，键 `<box_id>|<channel>|<testid>`）；文件不存在 → `{}`。
 
     ★ 不存在返回空台账（第一次跑就是这情形）；**存在但读不出来/不是 JSON 对象 → TdError**
       —— 台账坏了当空台账处理，就会把已经灌过的桶再灌一遍（库里两份、COUNT 还看着挺合理）。
+    ★ 旧键形状（`<channel>|<testid>`）与缺 `state` 的老条目在这里**就地归一**（见 `_normalize_ledger`）。
     """
     p = Path(path)
     try:
@@ -249,7 +295,7 @@ def ledger_load(path) -> dict:
         raise TdError(f"台账不是合法 JSON（{p}）：{exc}") from exc
     if not isinstance(led, dict):
         raise TdError(f"台账的顶层不是 JSON 对象（{p}）：{type(led).__name__}")
-    return led
+    return _normalize_ledger(led)
 
 
 def ledger_save(path, ledger: dict) -> None:
@@ -347,20 +393,81 @@ def _ts_list(rows: list, ts_mode: str) -> list:
                   f"（naive 会撞键，只用于实验）")
 
 
+STATE_PENDING = "pending"   # 已经开始灌这份桶、但没跑到收尾（断了/COUNT 自核没过）
+STATE_DONE = "done"         # 灌完且 COUNT 自核通过
+
+
+def table_exists(base: str, user: str, password: str, sub: str, db: str = DB) -> bool:
+    """库里有没有这张子表（查 `information_schema.ins_tables`，不靠报错文案猜）。
+
+    ★ 为什么不用"直接 COUNT(*)，报错就当 0"：那要靠解析错误文案（版本/语言一变就失灵），
+      而"把存在误判成不存在"的后果是**接着往上灌** —— 正是要防的那类静默重复。
+    """
+    data = rest_sql(base, "SELECT COUNT(*) FROM information_schema.ins_tables "
+                          f"WHERE db_name={_sql_str(_check_db(db))} AND table_name={_sql_str(sub)}",
+                    user, password)
+    try:
+        return int(data[0][0]) > 0
+    except (IndexError, TypeError, ValueError) as exc:
+        raise TdError(f"ins_tables 的查询结果读不出来：{data!r}") from exc
+
+
+def table_rows(base: str, user: str, password: str, sub: str, db: str = DB) -> int:
+    """目标子表里已有多少行（表不存在 → 0）。
+
+    ★ 这是"台账之外"的唯一事实来源：台账丢了 / 换了工作目录 / 换了 `--box-id` 时，
+      先问一句库里有没有行，才能挡住"同一份数据再灌一遍还报成功"。
+    """
+    if not table_exists(base, user, password, sub, db=db):
+        return 0
+    data = rest_sql(base, f"SELECT COUNT(*) FROM `{_check_db(db)}`.`{sub}`", user, password)
+    try:
+        return int(data[0][0])
+    except (IndexError, TypeError, ValueError) as exc:
+        raise TdError(f"COUNT(*) 的结果读不出来：{data!r}") from exc
+
+
+def _ledger_entry(box_id: str, channel: str, testid: str, bucket: Path, file_hash: str,
+                  rows: int, sub: str, ts_mode: str, state: str,
+                  batches: int = 0, db_count=None) -> dict:
+    """一条台账记录。`bucket` 记的是**绝对路径** —— 它就是"这份 key 用的是哪个桶"的凭据。"""
+    e = {
+        "state": state, "file_hash": file_hash, "rows": rows, "batches": batches,
+        "ingested_at": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "parser_version": PARSER_VERSION, "ts_mode": ts_mode, "subtable": sub,
+        "channel": channel, "testid": testid, "box_id": box_id,
+        "bucket": str(bucket),
+    }
+    if db_count is not None:
+        e["db_count"] = db_count
+    return e
+
+
 def ingest(bucket, base: str, user: str, password: str, box_id: str, ledger,
            force: bool = False, ts_mode: str = "rule") -> dict:
     """把一个桶灌进 TDengine；返回 `{"key","rows","batches","skipped","elapsed_s",...}`。
 
-    顺序：拆桶名 → 算哈希 → 读台账 → **哈希相同就整段跳过（一个请求都不发）** →
-    读明细并校验 seqid → 建库建表 → （force / 哈希变了）先 DROP 子表 → 分批 INSERT →
-    自己 `COUNT(*)` 复核 → 写台账。
+    顺序：拆桶名 → 算哈希 → 读台账 → **同一份字节已灌过 → 整段跳过（一个请求都不发）** →
+    读明细并校验 seqid → 台账没有依据时**先确认库里是空的** → 建库建表 →
+    （force / 续灌 / 内容变了）先 DROP → **先落一条 `pending` 台账** → 分批 INSERT →
+    自己 `COUNT(*)` 复核 → 改写成 `done`。
+
+    ★ 三条"静默重复/静默丢数据"的口子都堵上（2026-10-19 终审）：
+      ① 台账里没有这个 key，但库里那张表已经有行 ⇒ **拒绝**（要 `--force`）——
+         否则换个目录/换个 `--box-id` 跑就会静默多出一张子表；
+      ② 同一个 key 换**另一个桶**（台账记了 `bucket` 路径）⇒ **拒绝**（要 `--force`）——
+         否则会把真桶的数据 DROP 掉、装进一份小桶，还报成功；
+      ③ 同一份字节已经以**别的 key** 灌过 ⇒ 拒绝 —— 同内容两张子表没有意义，只会让人对不上账。
+    ★ 灌到一半断了（超时/断电）：第一批 INSERT 之前就把 `pending` 写进台账，下一轮看到 `pending`
+      就走"先 DROP 再重灌"，**不用人工 `--force`**；错误消息里也明说了这一条。
     """
     t0 = time.time()
     if ts_mode not in ("rule", "naive"):
         raise TdError(f"ts_mode 只认 'rule' 与 'naive'，收到 {ts_mode!r}"
                       f"（naive 会撞键，只用于实验）")
+    bucket = Path(bucket).resolve()          # ★ 台账里记绝对路径：别跟着 cwd 漂
     channel, testid, (devtype, tester, subdev, slot) = _bucket_key(bucket)
-    detail = Path(bucket) / "detail.csv"
+    detail = bucket / "detail.csv"
     if not detail.is_file():
         raise TdError(f"桶里没有 detail.csv：{detail}")
     try:
@@ -368,76 +475,165 @@ def ingest(bucket, base: str, user: str, password: str, box_id: str, ledger,
     except OSError as exc:
         raise TdError(f"detail.csv 读不出来（{detail}）：{type(exc).__name__}: {exc}") from exc
 
-    key = f"{channel}|{testid}"
+    key = ledger_key(box_id, channel, testid)
     sub = subtable_name(box_id, devtype, tester, subdev, slot, testid)
     led = ledger_load(ledger)
-    entry = led.get(key) or {}
+    entry = led.get(key) if isinstance(led.get(key), dict) else None
 
-    # ★ 幂等的唯一判据：同一份字节已经灌过 → 什么都不发（连 DDL 都不发，纯本地判断）。
-    if not force and entry.get("file_hash") == file_hash:
-        return {"key": key, "rows": entry.get("rows", 0), "batches": 0, "skipped": True,
-                "elapsed_s": round(time.time() - t0, 3), "subtable": sub}
+    reingest = False
+    if force:
+        pass
+    elif entry and entry.get("file_hash") == file_hash:
+        if entry.get("state") == STATE_PENDING:
+            reingest = True                   # 上一轮没跑到收尾 ⇒ 续灌（库里可能留了半份行）
+        else:
+            # ★ 幂等的唯一判据：同一份字节已经灌过 → 什么都不发（连 DDL 都不发，纯本地判断）。
+            return {"key": key, "rows": entry.get("rows", 0), "batches": 0, "skipped": True,
+                    "elapsed_s": round(time.time() - t0, 3), "subtable": sub}
+    elif entry:
+        old_bucket = entry.get("bucket")
+        if not old_bucket:
+            # 老条目（升级过来的那种）没记桶路径 ⇒ 没法确认"这份桶"是不是当初那份 —— 宁可拒绝
+            raise TdError(f"台账里 {key} 是**老条目**（没记桶路径），而现在这份桶的内容与它不同："
+                          f"无法确认是不是同一个桶 —— 拒绝（确认要重灌请加 --force）。")
+        if Path(old_bucket).resolve() != bucket:
+            raise TdError(f"台账里 {key} 记的是**另一个桶**：{old_bucket}；现在要灌的是 {bucket}。"
+                          f"同一个 key 换桶会把原桶的数据 DROP 掉 —— 拒绝。"
+                          f"（确认要换成这份桶，请加 --force）")
+        reingest = True                       # 同一个桶、内容变了（哈希不同）⇒ 正常重灌
+
+    # ★ 口子③：同一份字节已经在别的 key 下灌过
+    if not force:
+        others = [k for k, e in led.items()
+                  if k != key and isinstance(e, dict) and e.get("file_hash") == file_hash
+                  and e.get("state", STATE_DONE) != STATE_PENDING]
+        if others:
+            raise TdError(f"这份桶的字节（sha256 {file_hash[:12]}…）在台账里已经以 {others} 灌过："
+                          f"再灌一份就是同内容两张子表。确认要灌请加 --force。")
 
     rows = bucket_rows(bucket)
     if not rows:
         raise TdError(f"桶里 detail.csv 一行数据都没有：{detail}")
-    ts = _ts_list(rows, ts_mode)
 
+    # ★ 口子①：台账里没有依据（没记录 / 记的是别的桶）时，库里必须是空的
+    if not reingest:
+        existing = table_rows(base, user, password, sub)
+        if existing and not force:
+            raise TdError(f"库里 `{DB}`.`{sub}` 已经有 {existing} 行，"
+                          f"而台账里没有 {key} 这份记录（台账被换过/换了工作目录/换了 --box-id？）——"
+                          f"拒绝重灌，免得库里两份。确认要重灌请加 --force。")
+
+    ts = _ts_list(rows, ts_mode)
     ensure_schema(base, user, password, db=DB)
-    if force or key in led:
+    if force or reingest:
         # 哈希变了 / 明确要求重灌 ⇒ 先清掉这张子表，否则库里会变成两份、COUNT 还看着挺合理。
         rest_sql(base, f"DROP TABLE IF EXISTS `{DB}`.`{sub}`", user, password)
 
+    # ★ 先落 pending 再灌：这份桶从这一刻起"在灌"，断了也有据可查（下一轮自动 DROP 重来）
+    led[key] = _ledger_entry(box_id, channel, testid, bucket, file_hash, len(rows), sub,
+                             ts_mode, state=STATE_PENDING)
+    ledger_save(ledger, led)
+
     tags = (box_id, devtype, tester, subdev, slot, testid)
     batches = 0
-    for start in range(0, len(rows), BATCH_ROWS):
-        rest_sql(base, _insert_sql(DB, sub, tags, rows, ts, start,
-                                   min(start + BATCH_ROWS, len(rows))), user, password)
-        batches += 1
-
-    data = rest_sql(base, f"SELECT COUNT(*) FROM `{DB}`.`{sub}`", user, password)
+    hint = ("—— 这份桶在台账里已记 pending：**直接重跑**就会先 DROP 再重灌"
+            "（要在没有台账的情况下强灌用 --force）")
     try:
-        db_count = int(data[0][0])
-    except (IndexError, TypeError, ValueError) as exc:
-        raise TdError(f"COUNT(*) 的结果读不出来：{data!r}") from exc
+        for start in range(0, len(rows), BATCH_ROWS):
+            rest_sql(base, _insert_sql(DB, sub, tags, rows, ts, start,
+                                       min(start + BATCH_ROWS, len(rows))), user, password)
+            batches += 1
+        db_count = table_rows(base, user, password, sub)
+    except TdError as exc:
+        raise TdError(f"{exc} {hint}") from exc
     if db_count != len(rows):
         raise TdError(f"入库行数对不上：发出去 {len(rows)} 行，库里 COUNT(*)={db_count}"
-                      f"（差 {len(rows) - db_count}）—— 停下查 MIN(ts)/MAX(ts)/重复键，别当成功")
+                      f"（差 {len(rows) - db_count}）—— 停下查 MIN(ts)/MAX(ts)/重复键，别当成功。"
+                      f"{hint}")
 
-    led[key] = {
-        "file_hash": file_hash, "rows": len(rows), "batches": batches,
-        "ingested_at": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-        "parser_version": PARSER_VERSION, "ts_mode": ts_mode, "subtable": sub,
-        "channel": channel, "testid": testid, "box_id": box_id, "db_count": db_count,
-    }
+    led[key] = _ledger_entry(box_id, channel, testid, bucket, file_hash, len(rows), sub,
+                             ts_mode, state=STATE_DONE, batches=batches, db_count=db_count)
     ledger_save(ledger, led)
     return {"key": key, "rows": len(rows), "batches": batches, "skipped": False,
             "elapsed_s": round(time.time() - t0, 3), "db_count": db_count, "subtable": sub}
 
 
+# ★ 台账默认**绝对路径**（不跟着工作目录走）：相对路径是"换个目录跑就静默多灌一份"的入口之一。
+DEFAULT_LEDGER = str(Path.home() / "batterylab" / "td_ledger.json")
+
+
+def read_password_file(path) -> str:
+    """从文件读口令：认 `TD_PW=…` 那种 td.env，也认"整个文件就一行口令"。读不到 → TdError。
+
+    ★ 为什么要有它：`--password` 会进 `ps` 与 shell 历史；密钥文件（`chmod 600`）更干净。
+    """
+    p = Path(path)
+    try:
+        raw = p.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        raise TdError(f"口令文件不存在：{p}")
+    except OSError as exc:
+        raise TdError(f"口令文件读不出来（{p}）：{type(exc).__name__}: {exc}") from exc
+    pw = ""
+    for line in raw.splitlines():
+        s = line.strip().lstrip("\ufeff")
+        if not s or s.startswith("#"):
+            continue
+        if "=" in s:
+            k, v = s.split("=", 1)
+            if k.strip() == "TD_PW":
+                pw = v.strip().strip("'\"")
+                break
+            continue
+        if not pw:
+            pw = s                       # 文件里只有一行口令的情形
+    if not pw:
+        raise TdError(f"口令文件里没有 TD_PW=…（也没有可当口令的一行）：{p}")
+    return pw
+
+
 def main(argv=None) -> int:
     """命令行入口：灌一个桶，最后打印**一行 JSON**（成功/跳过都是这一行）。
 
-    ★ 口令只从参数/环境来，**不写进台账、不打印**。
+    ★ 口令从 `--password` **或** `--password-file`（推荐后者：命令行会进 `ps`/历史）；
+      口令不写进台账、不打印。输出 JSON 里带上**绝对路径的台账位置**，免得再猜写到哪了。
     """
     ap = argparse.ArgumentParser(description="把一个桶（channel=/testid=/detail.csv）灌进 TDengine")
     ap.add_argument("--bucket", required=True, help="桶目录（…/channel=<全名>/testid=<号>）")
     ap.add_argument("--base", default="http://127.0.0.1:6041", help="taosAdapter 地址")
     ap.add_argument("--user", default="root")
-    ap.add_argument("--password", required=True)
+    ap.add_argument("--password", default=None,
+                    help="口令（会进 ps/历史 —— 优先用 --password-file）")
+    ap.add_argument("--password-file", default=None,
+                    help="从文件读口令（td.env，形如 TD_PW=…）；与 --password 二选一")
     ap.add_argument("--box-id", default=DEFAULT_BOX_ID,
                     help=f"盒标识（默认取环境变量 BOX_ID，否则 {DEFAULT_BOX_ID}）")
-    ap.add_argument("--ledger", default="td_ledger.json", help="哈希台账路径（JSON）")
+    ap.add_argument("--ledger", default=DEFAULT_LEDGER,
+                    help=f"哈希台账路径（JSON；默认 {DEFAULT_LEDGER}，相对路径会 resolve 成绝对）")
     ap.add_argument("--force", action="store_true", help="先 DROP 子表再重灌")
     ap.add_argument("--ts-mode", default="rule", choices=("rule", "naive"),
                     help="rule=秒×1000+秒内行序；naive=atime×1000（会撞键，仅供实验）")
     a = ap.parse_args(argv)
+
+    pw = a.password
+    if not pw and a.password_file:
+        try:
+            pw = read_password_file(a.password_file)
+        except TdError as exc:
+            print(f"入库失败：{exc}", file=sys.stderr)
+            return 1
+    if not pw:
+        ap.error("--password 或 --password-file 必须给一个（命令行里的口令会进 ps/历史）")
+
+    ledger = Path(a.ledger).resolve()        # ★ 相对路径先落地成绝对，别跟着 cwd 漂
     try:
-        stat = ingest(a.bucket, a.base, a.user, a.password, a.box_id, a.ledger,
+        stat = ingest(a.bucket, a.base, a.user, pw, a.box_id, ledger,
                       force=a.force, ts_mode=a.ts_mode)
     except TdError as exc:
         print(f"入库失败：{exc}", file=sys.stderr)
         return 1
+    stat["ledger"] = str(ledger)
+    stat["bucket"] = str(Path(a.bucket).resolve())
     print(json.dumps(stat, ensure_ascii=False))
     return 0
 

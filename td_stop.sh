@@ -15,14 +15,12 @@ set -u
 TD="${TD:-$HOME/tdengine}"
 CFG="$TD/cfg"
 LOG="$TD/log"
-TD_TAOSD_PORT=6030
-TD_ADAPTER_PORT=6041
 STOP_WAIT="${STOP_WAIT:-15}"   # SIGTERM 后最多等这么久（秒）
 
 HERE=$(cd "$(dirname "$0")" && pwd)
 [ -f "$HERE/td_common.sh" ] || { echo "❌ 找不到 $HERE/td_common.sh（起停脚本必须一起部署）" >&2; exit 1; }
 # shellcheck source=td_common.sh
-. "$HERE/td_common.sh"
+. "$HERE/td_common.sh"     # ← 端口号（TD_TAOSD_PORT / TD_ADAPTER_PORT）只在那里定义
 
 [ -d "$TD/bin" ] || die "找不到 $TD/bin（TD=$TD）"
 

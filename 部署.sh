@@ -153,6 +153,9 @@ step "3. 备份盒子上将被覆盖的文件 → $BK"
 {
   echo "mkdir -p '$BK'"
   for f in $RUNTIME_PY $TESTS; do echo "[ -f '$LAB/$f' ] && cp -a '$LAB/$f' '$BK/'"; done
+  # ★ 2026-10-19 终审补：ROOT_SH（service.sh / td_*.sh）原来**不在备份清单里** ——
+  #   它同样会被就地覆盖，覆盖前必须留旧版（这条一直是漏的）。
+  for f in $ROOT_SH; do echo "[ -f '$LAB/$f' ] && cp -a '$LAB/$f' '$BK/'"; done
   echo "mkdir -p '$BK/报告工具'"
   for f in $SHARE_TOOLS_PY; do echo "[ -f '$TOOLS/$f' ] && cp -a '$TOOLS/$f' '$BK/报告工具/'"; done
   echo "mkdir -p '$BK/脚手架'"

@@ -20,6 +20,10 @@
 [ -n "${TD:-}" ] || { echo "❌ td_common.sh：调用方没定义 TD" >&2; exit 9; }
 [ -n "${LOG:-}" ] || { echo "❌ td_common.sh：调用方没定义 LOG" >&2; exit 9; }
 
+# 端口**只有这一处**（起与停、以及文档里的排查命令都认这里；可用环境变量覆盖）
+TD_TAOSD_PORT="${TD_TAOSD_PORT:-6030}"       # taosd 原生协议
+TD_ADAPTER_PORT="${TD_ADAPTER_PORT:-6041}"   # taosAdapter REST
+
 die() { echo "❌ $*" >&2; exit 1; }
 say() { echo "  $*"; }
 
@@ -94,4 +98,26 @@ wait_port_free() {
     i=$((i + 1))
   done
   ! listening "$port"
+}
+
+# 起进程后按**同一套判据**把真 pid 认回来（setsid 会 fork，`$!` 不可信）。
+#   0 → LIVE_PID 已认到；1 → 超时没认到；2 → 有歧义（多个，调用方必须停下）
+wait_live() {   # $1=二进制名  $2=配置路径  $3=最多等秒
+  local n="$1" cfg="$2" limit="$3" i=0 rc=0
+  while [ "$i" -lt "$limit" ]; do
+    # ★ 必须"紧接着就取 $?"：写成 `find_live … || rc=$?` 的话成功时**不赋值**，
+    #   rc 会一直是上一次的失败码（终审抓到的 bug：冷启动每次白等满 WAIT_LIVENESS）。
+    find_live "$n" "$cfg"
+    rc=$?
+    [ "$rc" = "0" ] && return 0
+    [ "$rc" = "2" ] && return 2
+    sleep 1
+    i=$((i + 1))
+  done
+  return 1
+}
+
+# 端口必须真在监听：否则"进程在、端口没监听"会被当成起好了（起停最怕的静默降级）
+require_listening() {   # $1=端口  $2=说明（谁）
+  listening "$1" || die "$2：进程在，但端口 $1 没监听 —— 不当成功（看 $LOG 下对应 stdout）"
 }
