@@ -449,8 +449,10 @@ def ingest(bucket, base: str, user: str, password: str, box_id: str, ledger,
 
     顺序：拆桶名 → 算哈希 → 读台账 → **同一份字节已灌过 → 整段跳过（一个请求都不发）** →
     读明细并校验 seqid → 台账没有依据时**先确认库里是空的** → 建库建表 →
-    （force / 续灌 / 内容变了）先 DROP → **先落一条 `pending` 台账** → 分批 INSERT →
+    **先落一条 `pending` 台账** → （force / 续灌 / 内容变了）DROP → 分批 INSERT →
     自己 `COUNT(*)` 复核 → 改写成 `done`。
+    ★ `pending` 必须落在 DROP **之前**：否则"DROP 完、台账还没写"的窗口里死掉，重跑会以为已经灌过
+      （skipped、库里却是空的）。
 
     ★ 三条"静默重复/静默丢数据"的口子都堵上（2026-10-19 终审）：
       ① 台账里没有这个 key，但库里那张表已经有行 ⇒ **拒绝**（要 `--force`）——
@@ -502,14 +504,15 @@ def ingest(bucket, base: str, user: str, password: str, box_id: str, ledger,
                           f"（确认要换成这份桶，请加 --force）")
         reingest = True                       # 同一个桶、内容变了（哈希不同）⇒ 正常重灌
 
-    # ★ 口子③：同一份字节已经在别的 key 下灌过
+    # ★ 口子③：同一份字节已经在别的 key 下灌过（**pending 也算** —— 见 2026-10-19 复审残留第 2 条）
     if not force:
         others = [k for k, e in led.items()
-                  if k != key and isinstance(e, dict) and e.get("file_hash") == file_hash
-                  and e.get("state", STATE_DONE) != STATE_PENDING]
+                  if k != key and isinstance(e, dict) and e.get("file_hash") == file_hash]
         if others:
-            raise TdError(f"这份桶的字节（sha256 {file_hash[:12]}…）在台账里已经以 {others} 灌过："
-                          f"再灌一份就是同内容两张子表。确认要灌请加 --force。")
+            detail = "、".join(f"{k}（{led[k].get('state') or STATE_DONE}）" for k in others)
+            raise TdError(f"这份桶的字节（sha256 {file_hash[:12]}…）在台账里已经以 {detail} 记着："
+                          f"再灌一份就是同内容两张子表"
+                          f"（那份是 pending 也一样 —— 半份 + 全份同样是两张表）。确认要灌请加 --force。")
 
     rows = bucket_rows(bucket)
     if not rows:
@@ -525,14 +528,18 @@ def ingest(bucket, base: str, user: str, password: str, box_id: str, ledger,
 
     ts = _ts_list(rows, ts_mode)
     ensure_schema(base, user, password, db=DB)
-    if force or reingest:
-        # 哈希变了 / 明确要求重灌 ⇒ 先清掉这张子表，否则库里会变成两份、COUNT 还看着挺合理。
-        rest_sql(base, f"DROP TABLE IF EXISTS `{DB}`.`{sub}`", user, password)
 
-    # ★ 先落 pending 再灌：这份桶从这一刻起"在灌"，断了也有据可查（下一轮自动 DROP 重来）
+    # ★ 先落 pending **再** DROP（2026-10-19 复审残留第 1 条）：顺序反过来的话，"DROP 已返回、
+    #   pending 还没写盘"之间死掉，台账仍是 done + 同哈希 ⇒ 原样重跑会回 `skipped=True, rows=N`，
+    #   而库里其实已经被 DROP 空了 —— 这正是最忌讳的"静默丢数"。先写 pending 之后，
+    #   这个窗口里死掉也会被 pending 状态救回来（下一轮先 DROP 再重灌）。
     led[key] = _ledger_entry(box_id, channel, testid, bucket, file_hash, len(rows), sub,
                              ts_mode, state=STATE_PENDING)
     ledger_save(ledger, led)
+
+    if force or reingest:
+        # 哈希变了 / 明确要求重灌 ⇒ 先清掉这张子表，否则库里会变成两份、COUNT 还看着挺合理。
+        rest_sql(base, f"DROP TABLE IF EXISTS `{DB}`.`{sub}`", user, password)
 
     tags = (box_id, devtype, tester, subdev, slot, testid)
     batches = 0

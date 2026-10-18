@@ -39,6 +39,9 @@ launch_one() {
   find_live "$n" "$cfg"
   rc=$?
   [ "$rc" = "2" ] && exit 1
+  # ★★ 断言锚点 TD-ALREADY-RUNNING：下面这一小段就是"已在跑"分支 ——
+  #    selftest_tdengine ⑪ 从这行锚点往下**只认可执行行**去找 require_listening 的调用
+  #    （注释掉调用不算数）。改这段代码别删这行锚点。
   if [ "$rc" = "0" ]; then
     echo "$LIVE_PID" > "$pidfile"      # pidfile 缺失/过期时补记：stop 只信 pidfile + 核对
     echo "✅ $n 已在跑（pid $LIVE_PID）"

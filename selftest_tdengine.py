@@ -335,10 +335,13 @@ def _start_fake_adapter() -> tuple:
     被问 COUNT(*) 时如实回答 —— 于是"我们发出去几行"与"库里几行"是两笔独立的账。
     可注入的旋钮（都是给"能失败"的用例用的）：
       · state["fail_insert_at"] = N  → 第 N 条 INSERT 返回 `code!=0`（模拟灌到一半断了）
+      · state["fail_after_drop"] = True → DROP **照做**（表被清空）之后才返回 `code!=0`
+        （模拟"DROP 已经生效、客户端却看到失败"这个最险的窗口）
       · state["count_delta"]   = d  → COUNT(*) 少报/多报 d（模拟静默丢点，验自核会拦）
     """
     state = {"sql": [], "batches": [], "tables": {}, "auth": None,
-             "fail_insert_at": None, "count_delta": 0, "insert_calls": 0}
+             "fail_insert_at": None, "fail_after_drop": False, "count_delta": 0,
+             "insert_calls": 0}
 
     class FakeAdapter(BaseHTTPRequestHandler):
         def log_message(self, *a): pass
@@ -371,7 +374,10 @@ def _start_fake_adapter() -> tuple:
                 return
             m = RE_DROP.search(body)
             if m:
-                state["tables"][_tbl(m)[1]] = 0
+                state["tables"][_tbl(m)[1]] = 0        # ★ 表**真的被清了**
+                if state["fail_after_drop"]:
+                    self._send({"code": 9768, "desc": "Query timed out (fake: DROP 之后才炸)"})
+                    return
                 self._send({"code": 0, "column_meta": [["affected_rows", "INT", 4]],
                             "data": [[0]], "rows": 1})
                 return
@@ -778,6 +784,57 @@ def test_duplicate_guards_and_pending_resume() -> int:
                  and [s for s in state["sql"] if RE_DROP.search(s)],
                  "★ COUNT 恢复后重跑自愈（DROP → 灌 → done=40）", str(stat4))
 
+            # ── (g) --force 的窗口：DROP 已生效、客户端才看到失败 → 台账必须已经是 pending ──
+            #   （复审残留第 1 条：原顺序是 DROP → 写 pending，窗口里死掉会留下 done + 同哈希 ⇒
+            #    原样重跑返回 skipped=True 而库里是 0 行 = 静默丢数）
+            b8 = _make_bucket(root / "g8", 200, channel="27-188-10-2", testid="906")
+            sub8 = T.subtable_name("box-ty1200", 27, 188, 10, 2, "906")
+            led8 = root / "led8.json"
+            state["sql"].clear()
+            T.ingest(b8, base, "root", "pw", "box-ty1200", led8)      # 先正常灌一份（done）
+            state["sql"].clear()
+            state["fail_after_drop"] = True                            # DROP 会生效，然后才报错
+            try:
+                T.ingest(b8, base, "root", "pw", "box-ty1200", led8, force=True)
+                c.ok(False, "★★ (g) DROP 之后才炸 → 抛 TdError", "没抛")
+            except T.TdError:
+                pass
+            e8 = json.loads(led8.read_text(encoding="utf-8"))["box-ty1200|27-188-10-2|906"]
+            c.ok(e8.get("state") == "pending",
+                 "★★ (g) 台账已经是 **pending**（不是 done）—— pending 必须落在 DROP **之前**，"
+                 "否则重跑会 skipped=True 而库里已空", str(e8.get("state")))
+            c.ok(state["tables"].get(sub8) == 0,
+                 "★ (g) 假库那份真的被 DROP 清了（正是最险的那个窗口）", str(state["tables"].get(sub8)))
+            state["fail_after_drop"] = False
+            state["sql"].clear(); state["batches"].clear()
+            stat8 = T.ingest(b8, base, "root", "pw", "box-ty1200", led8)
+            drops8 = [i for i, s in enumerate(state["sql"]) if RE_DROP.search(s)]
+            ins8 = [i for i, s in enumerate(state["sql"]) if RE_INSERT.search(s)]
+            c.ok(stat8["skipped"] is False and stat8["db_count"] == 200,
+                 "★★ (g) 不带 force 重跑自愈（**不是** skipped）", str(stat8))
+            c.ok(bool(drops8) and bool(ins8) and drops8[0] < min(ins8),
+                 "★ (g) 自愈那一路先 DROP 再重灌", f"drops={drops8} ins={ins8[:1]}")
+
+            # ── (h) 别的 key 上只是 pending 也要守（换 --box-id 重跑不许放行）──
+            b9 = _make_bucket(root / "g9", 60, channel="27-188-10-3", testid="907")
+            h9 = hashlib.sha256((b9 / "detail.csv").read_bytes()).hexdigest()
+            led9 = root / "led9.json"
+            led9.write_text(json.dumps({"box-other|27-188-10-3|907": {
+                "state": "pending", "file_hash": h9, "rows": 60, "bucket": str(b9.resolve()),
+                "box_id": "box-other", "channel": "27-188-10-3", "testid": "907"}}),
+                encoding="utf-8")
+            state["sql"].clear()
+            try:
+                T.ingest(b9, base, "root", "pw", "box-ty1200", led9)
+                c.ok(False, "★★ (h) 别的 key 上是 pending 也要守（换 --box-id 重跑不许放行）", "没抛")
+            except T.TdError as exc:
+                c.ok("pending" in str(exc) and "--force" in str(exc),
+                     "★★ (h) 守卫对 pending 同样生效，且消息说清那份是 pending（半份+全份=两张表）",
+                     str(exc)[:130])
+            c.ok(not [s for s in state["sql"] if RE_INSERT.search(s)],
+                 "★★ (h) 也没发 INSERT", "发了")
+            # 反面对照：**同一个 key** 的 pending 仍然自愈（不是一刀切拒绝）—— 见 (a) 那条
+
             # ── (f) 老形状台账（`channel|testid`）照样读得出来（数据契约：加而不改）──
             b5 = _make_bucket(root / "g5", 25, channel="27-188-10-9", testid="904")
             sub5 = T.subtable_name("box-ty1200", 27, 188, 10, 9, "904")
@@ -1025,9 +1082,21 @@ def test_start_stop_scripts() -> int:
          "★★ 两个入口脚本不再各写一份端口号（终审建议：改端口只改一处）",
          str([n for n in ("td_start.sh", "td_stop.sh")
               if re.search(r'^\s*TD_\w*PORT=', src[n], re.M)]))
-    c.ok('require_listening "$port"' in src["td_start.sh"],
-         "★★ 「已在跑」分支也要验端口在监听（终审抓的：进程在、端口没监听会被报成就绪）",
-         "td_start.sh 里没有 require_listening")
+    # ★★ 「已在跑」分支必须**真的调用** require_listening（复审残留第 3 条）：
+    #   原来写成全文子串匹配 —— 把那行**注释掉**字面量还在，断言照样绿（假绿）。
+    #   现在从锚点注释往下截出这个分支，**去掉注释行**后只认可执行行。
+    start = src["td_start.sh"].find("TD-ALREADY-RUNNING")
+    seg = src["td_start.sh"][start:] if start >= 0 else ""
+    m_fi = re.search(r"^\s*fi\s*$", seg, re.M)
+    if m_fi:
+        seg = seg[:m_fi.end()]
+    code_lines = [ln.strip() for ln in seg.splitlines()
+                  if ln.strip() and not ln.strip().startswith("#")]
+    calls = [ln for ln in code_lines if re.match(r'require_listening\s+"\$port"', ln)]
+    c.ok(start >= 0 and len(calls) == 1,
+         "★★ 「已在跑」分支里 require_listening 是**真实调用**（锚点定位 + 去注释只认可执行行；"
+         "把那行注释掉必须红）",
+         f"anchor@{start} calls={calls}")
 
     # ★★ 禁止项（这条要能红：给任一脚本塞一行 `pkill -f taosd` 就会命中）。
     hits = {n: _banned_hits(s) for n, s in src.items()}
