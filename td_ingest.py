@@ -16,6 +16,8 @@
   所以每条规则都有 `selftest_tdengine.py` 里的断言钉着（真样品 13,436 行 + 假 taosAdapter）。
 ★ 亚秒位是**行序**、不是采样时刻；`atime` 按**写死的 UTC+8**（`TZ_OFFSET`）换算成 epoch、
   不跟着运行机器的时区变 —— 这两条口径都要跟着数据走（见 `AGENTS.md` §五之二）。
+★ `atime` 的**写法**复用 `probe._parse_atime`（空格/点两种时间分隔都认；项目里的唯一出处），
+  但解析失败一律抛 `TdError`；同秒计数按**解析出的秒**，等价写法不会各算各的行序而撞键。
 """
 
 import base64
@@ -25,6 +27,8 @@ import json
 import urllib.error
 import urllib.request
 from pathlib import Path
+
+import probe          # ★ 只为复用 probe._parse_atime（atime 写法的唯一出处，见 _epoch_sec）
 
 # ★ 时区**写死**，不许跟着运行机器的时区变：主键就是库里的时间轴，而我们的 `atime` 是
 #   **盒子本地时间（UTC+8）**（设备/采集器给的就是这个）。跟着本机 TZ 走的后果实测过：
@@ -38,6 +42,28 @@ class TdError(RuntimeError):
     """td_ingest 的"说得清原因"的错：桶不合法 / 连不上 / taosAdapter 报错 / SQL 失败。"""
 
 
+def _epoch_sec(atime: str) -> int:
+    """`atime`（秒级字符串）→ epoch 秒（按写死的 UTC+8，见 `TZ_OFFSET`）。
+
+    ★ 写法**复用 `probe._parse_atime`** —— 它是项目里 atime 写法的唯一出处（协议文档里
+      出现过空格与点两种时间分隔：`… 20:45:24` / `… 20.45.24`，它都认），别在这里再养
+      一份解析。与它唯一的区别：解析不了就抛 `TdError`（它那边返回 None）——
+      "桶不合法 → TdError"这条承诺不能在时间解析上破例。
+    """
+    t = probe._parse_atime(atime)
+    if t is None:
+        raise TdError(f"atime 解析不了：{atime!r}"
+                      f"（认空格/点两种写法，如 'YYYY-MM-DD HH:MM:SS' / 'YYYY-MM-DD HH.MM.SS'）")
+    return int(t.replace(tzinfo=datetime.timezone(TZ_OFFSET)).timestamp())
+
+
+def _key(sec: int, seq_in_second: int) -> int:
+    """(epoch 秒, 秒内行序) → 主键毫秒。**规则只在这一处**（ts_ms 与 build_ts_list 共用）。"""
+    if seq_in_second >= 1000:
+        raise TdError(f"同一秒内超过 1000 行（第 {seq_in_second} 行）：亚秒位放不下，本主键规则失效")
+    return sec * 1000 + seq_in_second
+
+
 def ts_ms(atime: str, seq_in_second: int) -> int:
     """主键毫秒时间戳 = `atime` 的秒 ×1000 + **该秒内的行序**（同一秒按 seqid 升序数第几行）。
 
@@ -48,11 +74,7 @@ def ts_ms(atime: str, seq_in_second: int) -> int:
     ★ `atime` 是**盒子本地时间（UTC+8）**，按常量 `TZ_OFFSET` 写死换算 —— 不跟着运行机器的
       时区变（否则两台不同时区的边端时间轴整体错开、同机换 TZ 重建还会双份入库）。
     """
-    if seq_in_second >= 1000:
-        raise TdError(f"同一秒内超过 1000 行（第 {seq_in_second} 行）：亚秒位放不下，本主键规则失效")
-    t = datetime.datetime.strptime(atime.strip(), "%Y-%m-%d %H:%M:%S")
-    ep = int(t.replace(tzinfo=datetime.timezone(TZ_OFFSET)).timestamp())
-    return ep * 1000 + seq_in_second
+    return _key(_epoch_sec(atime), seq_in_second)
 
 
 def bucket_rows(ddir: Path) -> list[dict]:
@@ -76,17 +98,27 @@ def bucket_rows(ddir: Path) -> list[dict]:
 
 
 def build_ts_list(rows: list[dict]) -> list[int]:
-    """把整桶的行按顺序转成主键列表：每个 atime 值（同一秒）内部各自计数行序。
+    """把整桶的行按顺序转成主键列表：每个**解析出来的秒**内部各自计数行序。
 
+    ★ 计数键必须用**归一后的值**（这里直接用解析出来的秒，别用原始字符串）：
+      `'… 20:45:24'` 与 `'… 20:45:24 '`（尾随空格）、以及空格/点两种写法，都是同一个采样秒 ——
+      按原始字符串各数各的（都从 0 起）就会算出**完全相同的两个主键**，
+      TDengine 同 ts 覆盖 ⇒ 丢点，而且从查询结果上看不出来。
     ★ 若输入是**被裁过的桶**（不是从原文件第一行开始），且切点落在某一秒中间，这一秒
       剩余行的亚秒位会与先前的同秒行撞键 —— 所以**落库只吃完整桶**；裁剪版只用于离线自检。
     """
-    seen: dict[str, int] = {}
+    seen: dict[int, int] = {}
     out: list[int] = []
     for r in rows:
-        k = seen.get(r["atime"], 0)
-        out.append(ts_ms(r["atime"], k))
-        seen[r["atime"]] = k + 1
+        try:
+            at = r["atime"]
+        except (KeyError, TypeError) as exc:
+            raise TdError(f"这一行没有 atime 列（{type(exc).__name__}: {exc}）："
+                          f"桶的列不对，做不了主键") from exc
+        sec = _epoch_sec(at)
+        k = seen.get(sec, 0)
+        out.append(_key(sec, k))
+        seen[sec] = k + 1
     return out
 
 
@@ -117,6 +149,10 @@ def rest_sql(base: str, sql: str, user: str, password: str, timeout: float = 30)
         body = json.loads(raw)
     except ValueError as exc:
         raise TdError(f"taosAdapter 返回的不是 JSON（{url}）：{raw[:200]!r}") from exc
+    if not isinstance(body, dict):               # 合法 JSON 但不是对象（如 [1,2,3] / "ok"）
+        raise TdError(f"taosAdapter 返回的 JSON 不是对象（{url}）：{raw[:200]!r}")
     if body.get("code") != 0:
         raise TdError(f"SQL 失败 code={body.get('code')}：{body.get('desc')}")
+    # ★ `data` 为 null **是正常的**（INSERT / DDL 的响应本来就没有结果集）—— 这里的 `or []`
+    #   是刻意为之：别改成"没有 data 就报失败"。
     return body.get("data") or []

@@ -31,6 +31,18 @@ FIXTURE = HERE / "dev_data" / "channel=27-188-10-4" / "testid=266"
 FIXTURE_ROWS = 13436          # 裁剪版样品的确切行数；对不上说明夹具被换过，别当成通过
 
 
+def _expect_td(c, label: str, fn, needle: str) -> None:
+    """跑 fn()，必须抛 TdError 且消息里带 needle；不抛 / 抛裸异常都算红。"""
+    try:
+        fn()
+    except T.TdError as exc:
+        c.ok(needle in str(exc), f"★ {label} → 抛 TdError 且消息点名 {needle}", str(exc)[:100])
+    except Exception as exc:             # 裸 KeyError/ValueError/AttributeError 都不过关
+        c.ok(False, f"★ {label} → 抛 TdError", f"抛了裸 {type(exc).__name__}: {exc}")
+    else:
+        c.ok(False, f"★ {label} → 抛 TdError", "没抛")
+
+
 def test_ts_rule() -> int:
     """①② 主键规则：同秒多行必须靠"秒内行序"错开；真样品上零重复、严格单调。"""
     c = Checker()
@@ -57,6 +69,28 @@ def test_ts_rule() -> int:
     doc = T.ts_ms.__doc__ or ""
     c.ok("行序" in doc and "采样" in doc,
          "★ 口径写进 docstring：亚秒位是**行序**、不是采样时刻（要跟着数据走）", doc[:80])
+
+    # ★★ 同秒计数键必须**归一**（审查实测：按原始字符串数 → 尾随空格那行会撞出同一个主键）
+    pair = T.build_ts_list([{"atime": "2026-10-04 20:45:24"},
+                            {"atime": "2026-10-04 20:45:24 "}])
+    c.ok(pair[1] - pair[0] == 1,
+         "★★ 尾随空格的同秒两行 → 主键必须差 1（按原始字符串各数各的就会撞成同一个键）",
+         str(pair))
+
+    # ★ atime 写法复用 probe._parse_atime ⇒ 点分隔也要认（协议文档两种都出现过）
+    try:
+        dot = T.ts_ms("2026-10-04 20.45.24", 0)
+        c.ok(dot == got[0],
+             "★ 点分隔写法 '2026-10-04 20.45.24' 与冒号写法算同一个键（复用 probe._parse_atime）",
+             f"点={dot} 冒号={got[0]}")
+    except T.TdError as exc:
+        c.ok(False, "★ 点分隔写法 '2026-10-04 20.45.24' 也要认（协议文档两种都出现过）",
+             str(exc)[:90])
+
+    # ★ 解析错误也必须包成 TdError（不许裸 KeyError/ValueError —— "桶不合法 → TdError"不破例）
+    _expect_td(c, "缺 atime 列", lambda: T.build_ts_list([{"volt": "0.9"}]), "atime")
+    _expect_td(c, "atime 格式不对（2026/10/04 20:45:24）",
+               lambda: T.build_ts_list([{"atime": "2026/10/04 20:45:24"}]), "atime")
 
     if not FIXTURE.is_dir():
         print(f"  SKIP  真夹具不在（{FIXTURE}）—— 盒子上没有 dev_data，按 ⑬/㉟ 的惯例跳过")
@@ -94,31 +128,22 @@ def test_bucket_rows_rejects_seqid_break() -> int:
 
         head = "seqid,atime,volt\n"
 
-        def expect_td_error(label: str, body: str) -> None:
-            """必须抛 TdError；裸 KeyError/ValueError 也算不过关（docstring 承诺的是 TdError）。"""
+        def expect_bad(label: str, body: str) -> None:
+            """临时写一份坏桶，必须抛 TdError（裸 KeyError/ValueError 也不过关）。"""
             write(body)
-            try:
-                got_rows = T.bucket_rows(Path(td))
-            except T.TdError as exc:
-                c.ok("seqid" in str(exc),
-                     f"★ {label} → 抛 TdError，且消息点名 seqid", str(exc)[:90])
-            except Exception as exc:          # 兜底不齐（裸 KeyError/ValueError）也当场算红
-                c.ok(False, f"★ {label} → 抛 TdError",
-                     f"抛了裸 {type(exc).__name__}: {exc}")
-            else:
-                c.ok(False, f"★ {label} → 抛 TdError", f"没抛（读出来 {len(got_rows)} 行）")
+            _expect_td(c, label, lambda: T.bucket_rows(Path(td)), "seqid")
 
-        expect_td_error("seqid 跳号 1,3",
-                        head + "1,2026-10-04 20:45:24,0.9\n3,2026-10-04 20:45:24,0.8\n")
-        expect_td_error("seqid 乱序 2,1,3",
-                        head + "2,2026-10-04 20:45:24,0.9\n1,2026-10-04 20:45:24,0.8\n"
-                               "3,2026-10-04 20:45:24,0.7\n")
-        expect_td_error("seqid 重复 1,2,2",
-                        head + "1,2026-10-04 20:45:24,0.9\n2,2026-10-04 20:45:24,0.8\n"
-                               "2,2026-10-04 20:45:24,0.7\n")
-        expect_td_error("seqid 不是整数（abc）",
-                        head + "abc,2026-10-04 20:45:24,0.9\n")
-        expect_td_error("缺 seqid 列", "atime,volt\n2026-10-04 20:45:24,0.9\n")
+        expect_bad("seqid 跳号 1,3",
+                   head + "1,2026-10-04 20:45:24,0.9\n3,2026-10-04 20:45:24,0.8\n")
+        expect_bad("seqid 乱序 2,1,3",
+                   head + "2,2026-10-04 20:45:24,0.9\n1,2026-10-04 20:45:24,0.8\n"
+                          "3,2026-10-04 20:45:24,0.7\n")
+        expect_bad("seqid 重复 1,2,2",
+                   head + "1,2026-10-04 20:45:24,0.9\n2,2026-10-04 20:45:24,0.8\n"
+                          "2,2026-10-04 20:45:24,0.7\n")
+        expect_bad("seqid 不是整数（abc）",
+                   head + "abc,2026-10-04 20:45:24,0.9\n")
+        expect_bad("缺 seqid 列", "atime,volt\n2026-10-04 20:45:24,0.9\n")
 
         # 反面对照：**从 7 开始的连续段**必须通过（真夹具就是从 28386 开始的裁剪段）
         write(head + "7,2026-10-04 20:45:24,0.9\n8,2026-10-04 20:45:24,0.8\n")
@@ -141,9 +166,12 @@ def test_rest_sql_against_fake_adapter() -> int:
         def log_message(self, *a): pass
 
         def _send(self, obj, code=200):
-            b = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+            self._send_raw(json.dumps(obj, ensure_ascii=False).encode("utf-8"),
+                           code, "application/json")
+
+        def _send_raw(self, b, code=200, ctype="text/plain"):
             self.send_response(code)
-            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(b)))
             self.end_headers()
             self.wfile.write(b)
@@ -155,6 +183,10 @@ def test_rest_sql_against_fake_adapter() -> int:
             state["path"] = self.path
             if state["body"] == "BOOM-TRIGGER-HTTP-500":
                 self._send({"desc": "server exploded"}, 500)
+            elif state["body"] == "TRIGGER-NOT-JSON":
+                self._send_raw(b"<html>not json at all</html>")
+            elif state["body"] == "TRIGGER-JSON-ARRAY":
+                self._send_raw(b"[1, 2, 3]", ctype="application/json")
             else:
                 self._send(state["resp"])
 
@@ -185,6 +217,15 @@ def test_rest_sql_against_fake_adapter() -> int:
             c.ok(False, "★ HTTP 500 → 抛 TdError（不许漏成 urllib 的原生异常）", "没抛")
         except T.TdError as exc:
             c.ok("500" in str(exc), "★ HTTP 500 → 抛 TdError 且说清状态码", str(exc)[:110])
+
+        for label, sql_body, needle in (
+                ("返回体不是 JSON（HTML）", "TRIGGER-NOT-JSON", "不是 JSON"),
+                ("返回体是 JSON 但不是对象（[1,2,3]）", "TRIGGER-JSON-ARRAY", "不是对象")):
+            try:
+                T.rest_sql(base, sql_body, "root", "s3cret-pw")
+                c.ok(False, f"★ {label} → 抛 TdError", "没抛")
+            except T.TdError as exc:
+                c.ok(needle in str(exc), f"★ {label} → 抛 TdError 且消息说清原因", str(exc)[:110])
 
         with socket.socket() as s:            # 占一个端口再放掉 ⇒ 基本没人监听
             s.bind(("127.0.0.1", 0))
