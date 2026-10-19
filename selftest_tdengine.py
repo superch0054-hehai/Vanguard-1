@@ -20,7 +20,8 @@
   · ⑭ `td_common.sh` 的纯 shell 逻辑（打桩跑真代码）：wait_live 提前 break、端口必须真监听、端口单一出处。
   · ⑮ `td_export`（交得出去的那份）：产物命名 / 元数据键齐全 / ts 唯一单调 / 圈号按工步方向序列
     重算（真夹具 64..78）/ 两次导出字节相同（gzip mtime 固定）/ catalog 幂等 / 空桶拒绝。
-  · ⑯ `td_export` 的 `--all` / `--check`（坏桶不中断 / 三方对账 / 未入库三态）。
+  · ⑯ `td_export` 的 `--all` / `--check`（坏桶不中断 / 三方对账 / 未入库三态）
+    + catalog 写账锁（活 pid 直接拒、已死/读不出 pid 的陈旧锁清理后照常导出）。
   · ⑰ `td_health` 只读巡检（库参数 / 超表 TAG / 每个 key 的水位与桶对账 / 磁盘 / rc 语义）：
     假 adapter 补 `SELECT SERVER_VERSION()` / `SHOW CREATE DATABASE` / `DESCRIBE` / 水位四条分支，
     返回形状照抄真机（KEEP 三段写法、note=TAG）。
@@ -36,10 +37,12 @@ import gzip
 import hashlib
 import io
 import json
+import os
 import re
 import shutil
 import socket
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -1619,6 +1622,53 @@ def test_export_all_and_check() -> int:
         finally:
             srv.shutdown()
             srv.server_close()
+
+        # ── ⑦ catalog 写账锁：同一时刻只许一个进程做「读全量 → 改一行 → 重写」 ─────────
+        #   背景：每晚 --all（cron）与手动 --bucket 同时跑会互相覆盖，**丢的是别人的账**，
+        #   而且从结果上看不出来。判活口径与 collector._bucket_lock 同一思路（按 pid，不看时间）。
+        live_dir = root / "out_lock_live"
+        live_dir.mkdir(parents=True, exist_ok=True)
+        (live_dir / "catalog.lock").write_text(str(os.getpid()), encoding="utf-8")
+        try:
+            E.export_bucket(FIXTURE, live_dir, "box-ty1200")
+            c.ok(False, "★★ ⑦a catalog.lock 的持有者还活着 → export_bucket 抛 TdError", "没抛")
+        except T.TdError as exc:
+            c.ok("另一个进程" in str(exc) and str(os.getpid()) in str(exc),
+                 "★★ ⑦a catalog.lock 里是**活着的 pid**（本进程）→ 抛 TdError，"
+                 "消息点名「另一个进程」与那个 pid（人要能顺着 pid 查是谁）", str(exc)[:130])
+        lock_p = live_dir / "catalog.lock"
+        c.ok(not (live_dir / "catalog.jsonl").exists() and lock_p.exists()
+             and lock_p.read_text(encoding="utf-8").strip() == str(os.getpid()),
+             "★★ ⑦b 被拒时**一条账都没写**、别人的锁原样留着（没抢也没删）",
+             str(sorted(p.name for p in live_dir.iterdir())))
+
+        ok_dir = root / "out_lock_ok"
+        E.export_bucket(FIXTURE, ok_dir, "box-ty1200")
+        c.ok((ok_dir / "catalog.jsonl").is_file() and not (ok_dir / "catalog.lock").exists(),
+             "★★ ⑦c 正常导出后 catalog.lock **不存在**（finally 必须 unlink，否则下一趟永远被挡）",
+             str(sorted(p.name for p in ok_dir.iterdir())))
+
+        dead = subprocess.Popen([sys.executable, "-c", "pass"])
+        dead.wait()
+        dead_dir = root / "out_lock_dead"
+        dead_dir.mkdir(parents=True, exist_ok=True)
+        (dead_dir / "catalog.lock").write_text(str(dead.pid), encoding="utf-8")
+        st_dead = E.export_bucket(FIXTURE, dead_dir, "box-ty1200")
+        cat_dead = [json.loads(ln) for ln in (dead_dir / "catalog.jsonl")
+                    .read_text(encoding="utf-8").splitlines() if ln.strip()]
+        c.ok(st_dead.get("rows") == FIXTURE_ROWS and not (dead_dir / "catalog.lock").exists()
+             and [r.get("key") for r in cat_dead] == ["box-ty1200|27-188-10-4|266"],
+             "★★ ⑦d 锁里是**已退出**子进程的 pid → 当陈旧锁清理掉：导出照样成功、账写进去、锁也清掉",
+             f"pid={dead.pid} keys={[r.get('key') for r in cat_dead]} "
+             f"锁还在={(dead_dir / 'catalog.lock').exists()}")
+
+        blank_dir = root / "out_lock_blank"
+        blank_dir.mkdir(parents=True, exist_ok=True)
+        (blank_dir / "catalog.lock").write_text("", encoding="utf-8")
+        st_blank = E.export_bucket(FIXTURE, blank_dir, "box-ty1200")
+        c.ok(st_blank.get("rows") == FIXTURE_ROWS and not (blank_dir / "catalog.lock").exists(),
+             "★ ⑦e 锁里读不出 pid（上次崩在写 pid 之前）→ 当陈旧锁清理后重试一次，导出成功、锁清掉",
+             str(sorted(p.name for p in blank_dir.iterdir())))
     return c.report()
 
 

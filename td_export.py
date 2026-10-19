@@ -29,6 +29,11 @@ CSV + 一堆列；要交给云端 / 别的边端去合并，必须有一份**字
   `ndjson.gz` 的字节**完全相同**（sha256 一样）。压缩头里带运行时刻的话，同一份数据每次
   哈希都不同 —— 合并方就没法靠哈希对账了。
 
+★ **catalog.jsonl 的写账有进程锁**（`out_dir/catalog.lock`，见 `_catalog_lock`）：
+  它的更新是"读全量 → 改一行 → 重写"，不是原子的。每晚 `--all`（cron）与手动 `--bucket`
+  同时跑，后写完的那个会把别人刚记的账整段覆盖掉 —— 而且**从结果上看不出来**。
+  锁只覆盖**写账那一段**（读桶 / 算指标 / 写产物都在锁外，慢活不挡别人）。
+
 ★ **本文件只有一种失败方式：抛 `TdError`**（桶没有明细行 / steps.csv 缺失或与明细对不上 /
   manifest 里没有这个桶 / catalog 读不出来 …）。不做任何"算不出来就少写一列"的静默降级 ——
   本项目最贵的教训都是"从结果上看不出来"那一类。
@@ -53,6 +58,7 @@ CLI（三种用法）：
     """
 
 import argparse
+import contextlib
 import csv
 import datetime
 import gzip
@@ -338,6 +344,124 @@ def _manifest_row(bucket, channel: str, testid: str) -> dict | None:
 
 # ── catalog.jsonl：按 key 覆盖那一行 ──────────────────────────────────────────────
 
+def _try_create_lock(path: Path) -> bool:
+    """用 `O_CREAT|O_EXCL` 原子创建锁文件并写入本进程 pid。已存在 → False（不抛）。"""
+    try:
+        fd = os.open(str(path), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+    except FileExistsError:
+        return False
+    except OSError as exc:
+        raise TdError(f"锁文件建不出来（{path}）：{type(exc).__name__}: {exc}") from exc
+    try:
+        os.write(fd, str(os.getpid()).encode("ascii"))
+    finally:
+        # ★ 必须立刻关闭：Windows 上打开着的文件删不掉，finally 里的 unlink 会失败。
+        os.close(fd)
+    return True
+
+
+def _read_lock_pid(path: Path) -> int | None:
+    """读锁文件里的 pid。读不到/不是整数 → None（视为"没有可解析的 pid"）。"""
+    try:
+        return int(Path(path).read_text(encoding="utf-8").strip())
+    except (OSError, ValueError, TypeError):
+        return None
+
+
+def _pid_alive(pid) -> bool:
+    """pid 还活着吗（只探测、无副作用）。
+
+    ★ 判据与 `collector._pid_alive` 同一套（那边是更早的出处；本文件独立可跑，所以不 import）：
+      · Linux（盒子）`os.kill(pid, 0)` 语义正确：`PermissionError` 说明进程在（只是不是我的）。
+      · Windows 不能用 `os.kill(pid, 0)`：它问的是"还能不能开句柄"，父进程没回收的**已结束**
+        进程照样报活着（2026-10-16 console.py 踩过）⇒ 走 OpenProcess + GetExitCodeProcess
+        （STILL_ACTIVE=259）。
+    """
+    try:
+        pid = int(pid)
+    except (TypeError, ValueError, OverflowError):
+        return False
+    if pid <= 0:
+        return False
+    if os.name == "nt":
+        import ctypes
+        from ctypes import wintypes
+        _PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+        _SYNCHRONIZE = 0x00100000
+        _STILL_ACTIVE = 259
+        _ERROR_ACCESS_DENIED = 5
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        k32.OpenProcess.restype = wintypes.HANDLE
+        k32.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+        k32.GetExitCodeProcess.restype = wintypes.BOOL
+        k32.CloseHandle.argtypes = [wintypes.HANDLE]
+        ctypes.set_last_error(0)
+        h = k32.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION | _SYNCHRONIZE, False, pid)
+        if not h:
+            # ★ 拒绝访问 = 进程在、只是跨用户不让我开 → 视为活着（别抢活锁）；
+            #   无效参数（进程真的没了）才是 False。
+            return ctypes.get_last_error() == _ERROR_ACCESS_DENIED
+        try:
+            code = wintypes.DWORD()
+            if not k32.GetExitCodeProcess(h, ctypes.byref(code)):
+                return False
+            return code.value == _STILL_ACTIVE
+        finally:
+            k32.CloseHandle(h)
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+
+
+@contextlib.contextmanager
+def _catalog_lock(out_dir):
+    """`catalog.jsonl` 的**读-改-写**互斥：同一时刻只许一个进程写这份索引。
+
+    锁 = `<out_dir>/catalog.lock`（`O_EXCL` 创建、内容写 pid、正常结束 unlink）。
+    ★ 已存在时**按持有者 pid 判活**（不看时间，与 `collector._bucket_lock` 同一思路）：
+      活着 → `TdError`；已死 / 读不出（上次崩在写 pid 之前）→ 视为陈旧锁，清理后**重试一次**；
+      仍抢不到 → `TdError`。**不许等、不许静默跳过** —— 少写一条账就是"丢别人的账"。
+    ★ `finally` 只在锁里仍是**本进程的 pid** 时才删：万一锁被别人清掉后又拿走，
+      这里 unlink 会把别人的锁删掉，两个进程就同时写账了。
+    """
+    out_dir = Path(out_dir)
+    try:
+        out_dir.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise TdError(f"输出目录建不出来（{out_dir}）：{type(exc).__name__}: {exc}") from exc
+    lock = out_dir / "catalog.lock"
+    if not _try_create_lock(lock):
+        held = _read_lock_pid(lock)
+        if held is not None and _pid_alive(held):
+            raise TdError(f"catalog 正在被另一个进程写（pid {held}），稍后重试")
+        # ★ pid 已死 / 读不出 ⇒ 陈旧锁。清理后只重试一次：再抢不到说明确实有人在写。
+        try:
+            os.unlink(lock)
+        except FileNotFoundError:
+            pass
+        except OSError as exc:
+            raise TdError(f"陈旧锁清不掉（{lock}）：{type(exc).__name__}: {exc}") from exc
+        if not _try_create_lock(lock):
+            again = _read_lock_pid(lock)
+            raise TdError(f"catalog 正在被另一个进程写（pid {again if again is not None else '?'}），"
+                          f"稍后重试")
+    try:
+        yield
+    finally:
+        if _read_lock_pid(lock) == os.getpid():
+            try:
+                os.unlink(lock)
+            except FileNotFoundError:
+                pass
+
+
 def _catalog_upsert(path, record: dict) -> list:
     """把一条记录写进 `catalog.jsonl`：**同 key 覆盖那一行**，别的行原样保留。
 
@@ -345,6 +469,8 @@ def _catalog_upsert(path, record: dict) -> list:
       key 去重，等于把"哪个才是最新"这个坑留给别人。
     ★ 读不出来（坏行 / 不是对象 / 没有 key）→ `TdError`：当空索引处理会把别人导过的
       记录悄悄抹掉，而且从结果上看不出来。
+    ★ 本函数**自己不拿锁**：读-改-写不是原子的，调用方必须持有 `_catalog_lock`
+      （见 `export_bucket`）；只读的 `--check` 不用锁。
     """
     p = Path(path)
     rows: list = []
@@ -381,7 +507,7 @@ def export_bucket(bucket, out_dir, box_id: str) -> dict:
 
     顺序：拆桶名 → 读明细（`td_ingest.bucket_rows`，seqid 必须连续）→ **空桶当场拒** →
     读工步表 → 算圈号（绝对值）→ 算主键 ts → 找 manifest 那一行（出身）→ 写 `ndjson.gz`
-    → 写 `meta.json` → 按 key 覆盖 `catalog.jsonl`。
+    → 写 `meta.json` → **持锁**按 key 覆盖 `catalog.jsonl`（只有写账那一段上锁）。
     ★ 任何一步不成立都抛 `TdError`，**一份产物都不落盘**（宁可没有，也不要一份看着像成品的错数据）。
     """
     bucket = Path(bucket).resolve()
@@ -446,7 +572,10 @@ def export_bucket(bucket, out_dir, box_id: str) -> dict:
         "exported_at": exported_at,
         "exporter_version": EXPORTER_VERSION,
     }
-    _catalog_upsert(out_dir / "catalog.jsonl", rec)
+    # ★ catalog 的「读全量 → 改一行 → 重写」是跨进程的读-改-写：**只把这一段**放进锁里。
+    #   读桶 / 算圈号 / 写产物都在锁外 —— 慢活不该挡住别的导出（锁只护那几毫秒的写账）。
+    with _catalog_lock(out_dir):
+        _catalog_upsert(out_dir / "catalog.jsonl", rec)
 
     return {"key": rec["key"], "file": name, "meta_file": meta_name, "rows": len(points),
             "sha256": sha, "out_dir": str(out_dir), "exported_at": exported_at,
