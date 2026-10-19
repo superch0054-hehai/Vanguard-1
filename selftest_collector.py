@@ -281,15 +281,24 @@ def test_incremental(c: Checker) -> None:
 
 def test_bucket_invariant(c: Checker) -> None:
     """开工前的不变量：文件与水位必须是同一件事（10-2/264 的重复块就发生在这里）。"""
+    import contextlib
+    import io
+
     d = OUT / "channel=27-188-10-2" / "testid=inv"
     if d.exists():
         shutil.rmtree(d)
     d.mkdir(parents=True)
     col = make_collector(FakeTransport())
 
-    def put(rows=2, last=2, steps=1, wm=2, extra=None):
+    def put(rows=2, last=None, steps=1, wm=2, extra=None, seqids=None):
+        """造一个桶。rows=明细行数；seqids=逐行 seqid（默认 1..rows）；
+        last=水位里的末行 seqid（默认取 seqids[-1]，避免"行数"与"seqid"被写成同一个数）。"""
+        seqids = list(range(1, rows + 1)) if seqids is None else list(seqids)
+        if last is None:
+            last = seqids[-1] if seqids else None
         (d / "detail.csv").write_text(
-            "seqid,cap\n" + "".join(f"{i},{i}\n" for i in range(1, rows + 1)), encoding="utf-8")
+            "seqid,cap\n" + "".join(f"{s},{i}\n" for i, s in enumerate(seqids, 1)),
+            encoding="utf-8")
         (d / "steps.csv").write_text(
             "seqid,cycleid\n" + "".join(f"{i},1\n" for i in range(1, steps + 1)), encoding="utf-8")
         prog = {"rows_collected": wm, "last_seqid": last, "steps_rows": steps}
@@ -304,13 +313,41 @@ def test_bucket_invariant(c: Checker) -> None:
     c.ok(not r["ok"] and "明细" in r["reason"], "★★ 文件 2 行 ≠ 水位 1 → 拒绝（消息点名行数）", str(r))
     c.ok("修桶_去重.py" in r["reason"], "★ 拒绝时给出处置命令（不是只说'不一致'）", str(r))
 
-    put(last=1)
+    # ★ seqid 不连续：行数 2、末行 seqid 205 ——「行数」与「末行 seqid」必须真区分开
+    put(seqids=[100, 205])
+    c.ok(col.bucket_invariant(d)["ok"],
+         "★ seqid 不连续（100,205）：行数 2 ≠ 末行 205，但水位对得上 → 放行")
+
+    put(seqids=[100, 205], last=150)
     r = col.bucket_invariant(d)
-    c.ok(not r["ok"] and "seqid" in r["reason"], "★★ 末行 seqid 2 ≠ 水位 1（回跳）→ 拒绝", str(r))
+    c.ok(not r["ok"] and "seqid" in r["reason"],
+         "★★ 末行 seqid 205 ≠ 水位 150（既不等于行数 2、也不是最大 seqid）→ 拒绝", str(r))
+
+    # ★ 水位记着 last_seqid，但明细取不到 seqid → 拒绝（不许当"不知道"放行）
+    put(rows=0, wm=0, last=5)
+    (d / "detail.csv").unlink()
+    r = col.bucket_invariant(d)
+    c.ok(not r["ok"] and "seqid" in r["reason"],
+         "★★ 明细文件缺失但水位记着 last_seqid → 拒绝", str(r))
+
+    put(rows=0, wm=0, last=5)
+    r = col.bucket_invariant(d)
+    c.ok(not r["ok"] and "seqid" in r["reason"],
+         "★★ 明细只有表头（没有数据行）但水位记着 last_seqid → 拒绝", str(r))
+
+    # ★ rows_collected 缺失不是"不用检查"：文件有行 → 拒绝；空文件才放行
+    put(extra={"rows_collected": None})
+    r = col.bucket_invariant(d)
+    c.ok(not r["ok"] and "rows_collected" in r["reason"],
+         "★★ 水位缺 rows_collected 但明细有 2 行 → 拒绝", str(r))
+
+    put(rows=0, extra={"rows_collected": None, "last_seqid": None})
+    c.ok(col.bucket_invariant(d)["ok"], "★ 水位缺 rows_collected 且明细 0 行 → 放行")
 
     put(steps=1, extra={"steps_rows": 2})
     r = col.bucket_invariant(d)
     c.ok(not r["ok"] and "工步" in r["reason"], "★★ 工步层 1 行 ≠ 水位 2 → 拒绝", str(r))
+    c.ok("修桶_去重.py" in r["reason"], "★ 工步层不符也给处置命令（与明细消息一致）", str(r))
 
     # 老桶：没有新字段 → 视为"不知道"，不猜不拦
     (d / "progress.json").write_text(json.dumps({"rows_collected": 2}), encoding="utf-8")
@@ -319,13 +356,41 @@ def test_bucket_invariant(c: Checker) -> None:
     (d / "progress.json").write_text("{坏了", encoding="utf-8")
     c.ok(not col.bucket_invariant(d)["ok"], "★ 水位文件损坏 → 拒绝追加")
 
-    # _write_progress：以文件实际为准，并把两个新字段写进去
+    # _write_progress：以文件实际为准，并把两个新字段写进去；传错要在日志里喊出来
     put()
-    col._write_progress(d, "inv", 999, 999, False)
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        col._write_progress(d, "inv", 999, 999, False)
+    logged = buf.getvalue()
+    c.ok("[桶]" in logged and "按实际写" in logged,
+         "★ 传错行数（999）→ 日志里有 [桶] +「按实际写」（不是静默改正）", logged)
     prog = json.loads((d / "progress.json").read_text(encoding="utf-8"))
-    c.eq(prog["rows_collected"], 2, "★★ 传错行数（999）→ 按文件实际 2 写（日志同时报错）")
+    c.eq(prog["rows_collected"], 2, "★★ 传错行数（999）→ 按文件实际 2 写")
     c.eq(prog["last_seqid"], 2, "★ progress 记下末行 seqid")
     c.eq(prog["steps_rows"], 1, "★ progress 记下工步层行数")
+
+    # ---- 集成：不变量不合格 → incremental_pass 真的不追加（不只是打日志）----
+    fake = FakeTransport()
+    fake.testid = "invpass"
+    fake.uploaded = 10
+    fake.detail_rows = 10
+    fake.complete = False
+    col2 = make_collector(fake)
+    bkt = col2.bucket_dir(col2.channels[0], "invpass")
+    if bkt.exists():
+        shutil.rmtree(bkt)
+    bkt.mkdir(parents=True)
+    (bkt / "detail.csv").write_text("seqid,cap\n1,1\n2,2\n", encoding="utf-8")
+    (bkt / "steps.csv").write_text("seqid,cycleid\n1,1\n", encoding="utf-8")
+    (bkt / "progress.json").write_text(json.dumps(
+        {"rows_collected": 1, "last_seqid": 2, "steps_rows": 1}), encoding="utf-8")
+    n_dl = fake.calls.count("download")
+    added = col2.incremental_pass(col2.channels)
+    c.eq(added, 0, "★★ 文件 2 行、水位 1 → incremental_pass 返回 0（拒绝追加）")
+    c.eq(fake.calls.count("download") - n_dl, 0, "★★ 拒绝追加时一次 download 都没发")
+    rows_now = len((bkt / "detail.csv").read_text(
+        encoding="utf-8").strip().splitlines()) - 1
+    c.eq(rows_now, 2, "★★ 明细仍是 2 行（没有被写乱）")
 
 
 def test_watch_channels(c: Checker) -> None:

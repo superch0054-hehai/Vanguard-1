@@ -589,18 +589,36 @@ class Collector:
             return {"ok": False, "reason": "水位文件损坏，拒绝追加（修好或删除后从头拉）"}
         rows_file = self._count_rows(ddir / "detail.csv")
         rows_wm = prog.get("rows_collected")
-        if rows_wm is not None and int(rows_wm) != rows_file:
+        if rows_wm is None:
+            # ★ 水位里连行数都没有、文件里却有数据 —— 这是"不知道"而不是"没数据"，
+            #   不能猜 0（猜 0 就会从头发一遍，多出重复行）。空文件才放行。
+            if rows_file > 0:
+                return {"ok": False,
+                        "reason": f"水位缺 rows_collected（明细 {rows_file} 行），拒绝追加；"
+                                  f"先跑 python 修桶_去重.py --channel … --testid … 核对"}
+        elif int(rows_wm) != rows_file:
             return {"ok": False,
                     "reason": f"明细 {rows_file} 行 ≠ 水位 {rows_wm} 行；该桶可能被中断过，"
                               f"先跑 python 修桶_去重.py --channel … --testid … 核对"}
         last_file = self._last_seqid(ddir / "detail.csv")
         last_wm = prog.get("last_seqid")
-        if last_wm is not None and last_file is not None and int(last_wm) != last_file:
-            return {"ok": False, "reason": f"末行 seqid {last_file} ≠ 水位 {last_wm}（回跳）"}
+        # ★ 水位记着 last_seqid 时就必须比出个结果：明细缺失/为空/取不到 seqid
+        #   一律算不一致（`last_wm is None` 是写入端对"没有明细"的明确记号，才跳过）。
+        if last_wm is not None:
+            if last_file is None:
+                return {"ok": False,
+                        "reason": f"明细取不到末行 seqid（文件缺失或为空），水位记着 {last_wm} —— "
+                                  f"拒绝追加；先跑 python 修桶_去重.py --channel … --testid … 核对"}
+            if int(last_wm) != last_file:
+                return {"ok": False,
+                        "reason": f"末行 seqid {last_file} ≠ 水位 {last_wm}（回跳）；"
+                                  f"先跑 python 修桶_去重.py --channel … --testid … 核对"}
         steps_file = self._count_rows(ddir / "steps.csv")
         steps_wm = prog.get("steps_rows")
         if steps_wm is not None and int(steps_wm) != steps_file:
-            return {"ok": False, "reason": f"工步层 {steps_file} 行 ≠ 水位 {steps_wm} 行"}
+            return {"ok": False,
+                    "reason": f"工步层 {steps_file} 行 ≠ 水位 {steps_wm} 行；"
+                              f"先跑 python 修桶_去重.py --channel … --testid … 核对"}
         return {"ok": True, "reason": ""}
 
     def _refresh_steps(self, ch: Channel, testid: str,
