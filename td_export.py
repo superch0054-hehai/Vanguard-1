@@ -714,14 +714,10 @@ def _check_one(rec: dict, out_dir: Path, base: str, user: str, password: str,
     except ValueError as exc:
         raise TdError(f"通道全名的四段不全是整数（{channel!r}）：{exc}") from exc
     sub = T.subtable_name(box_id, *chan_nums, testid)
-    # ★ 三态之一：catalog 里有、库里还没这张子表 ⇒「未入库」，**不是不一致**。
-    #   入库是手动的（td_ingest 单独跑），每日 cron 的 --check 不该因此天天 rc=1；
-    #   要"库必须跟得上"的场景用 --strict 把它算失败。
-    if not T.table_exists(base, user, password, sub):
-        return {"key": key, "file": name, "status": "skipped_not_ingested", "ok": True,
-                "rows_file": rows_file, "rows_db": 0, "rows_bucket": None, "diffs": [],
-                "reason": "库里还没有这张子表（未入库）—— 不是不一致"}
-    rows_db = T.table_rows(base, user, password, sub)
+    # ★ 先问一句"库里有没有这张子表"，但**不在这里 return**：skip 的结论要等文件 / meta / sha
+    #   都验完 —— 否则「未入库 + 导出文件被改坏」会被 skip 盖住，看着像没事。
+    table_ready = T.table_exists(base, user, password, sub)
+    rows_db = T.table_rows(base, user, password, sub) if table_ready else 0
 
     # 桶：优先用 meta 里记的绝对路径；导出被搬到别的机器时用 --data-dir 兜底
     bucket = Path(str(meta.get("source_bucket") or ""))
@@ -733,7 +729,7 @@ def _check_one(rec: dict, out_dir: Path, base: str, user: str, password: str,
     rows_bucket = len(T.bucket_rows(bucket))
 
     diffs = []
-    if rows_file != rows_db:
+    if table_ready and rows_file != rows_db:
         diffs.append(f"行数：导出 {rows_file} ≠ 库 {rows_db}（差 {rows_file - rows_db}）")
     if rows_file != rows_bucket:
         diffs.append(f"行数：导出 {rows_file} ≠ 桶 {rows_bucket}（差 {rows_file - rows_bucket}）")
@@ -749,6 +745,20 @@ def _check_one(rec: dict, out_dir: Path, base: str, user: str, password: str,
     for label, want in (("meta.sha256", meta.get("sha256")), ("catalog.sha256", rec.get("sha256"))):
         if want and want != sha:
             diffs.append(f"{label} {str(want)[:12]}… ≠ 文件 {sha[:12]}…")
+
+    # ★ 三态之一：catalog 里有、库里还没这张子表 ⇒「未入库」，**不是不一致**。
+    #   入库是手动的（td_ingest 单独跑），每日 cron 的 --check 不该因此天天 rc=1；
+    #   要"库必须跟得上"的场景用 --strict 把它算失败。
+    #   ★ 判定放在这里（文件/meta/sha 都验完）：此刻已有 diffs ⇒ 这是**真失败**，
+    #     未入库只是"还没灌"，不能把产物自身对不上的问题一起盖掉。
+    if not table_ready:
+        return {"key": key, "file": name,
+                "status": "failed" if diffs else "skipped_not_ingested",
+                "ok": not diffs,
+                "rows_file": rows_file, "rows_db": rows_db, "rows_bucket": rows_bucket,
+                "diffs": diffs,
+                "reason": ("库里还没有这张子表（未入库）；但导出产物自身对不上 —— 这就是失败"
+                           if diffs else "库里还没有这张子表（未入库）—— 不是不一致")}
 
     # 四指标：只在整桶覆盖时做（切片与整桶本来就不可比），并显式写明跳过原因
     steps_rows = _steps_rows(bucket)
@@ -778,6 +788,8 @@ def check_export(out_dir, base: str, user: str, password: str, data_dir=None,
 
     ★ skipped = catalog 里有、库里还没这张子表（入库是手动的）—— 不是错误；
       `strict=True` 时才算失败（给"要求库必须跟得上"的场景用）。
+    ★ 三个数自洽：`ok + skipped_not_ingested + failed == len(results)`；
+      `strict_failed = failed + (strict 时的 skipped)` —— 退出码只看 `strict_failed`。
     """
     out_dir = Path(out_dir)
     recs = _catalog_records(out_dir / "catalog.jsonl")
@@ -798,18 +810,20 @@ def check_export(out_dir, base: str, user: str, password: str, data_dir=None,
     ok_n = sum(1 for r in results if r.get("status") == "ok")
     skip_n = sum(1 for r in results if r.get("status") == "skipped_not_ingested")
     bad_n = sum(1 for r in results if r.get("status") == "failed")
-    if strict:
-        bad_n += skip_n
+    # ★ 三个数必须自洽（ok + skipped + failed == len(results)）：`failed` **只数真失败**；
+    #   `--strict` 把未入库也算进去时另给 `strict_failed`（rc 只看它）。
+    strict_failed = bad_n + (skip_n if strict else 0)
     return {"mode": "check", "ok": ok_n, "skipped_not_ingested": skip_n,
-            "failed": bad_n, "strict": bool(strict), "results": results, "out": str(out_dir)}
+            "failed": bad_n, "strict": bool(strict), "strict_failed": strict_failed,
+            "results": results, "out": str(out_dir)}
 
 
 def main(argv=None) -> int:
     """命令行入口：单桶导出 / 批量导出 / 三方对账。最后打印**一行 JSON 汇总**。
 
     退出码：`--all` 有任一桶失败 → 1；`--check` 有任一 key 不一致/查不了 → 1
-    （默认**不含**「未入库」，它们记 `skipped_not_ingested`；`--strict` 时才算失败）；
-    参数错误由 argparse 给 2；成功 0。
+    （默认**不含**「未入库」，它们记 `skipped_not_ingested`；`--strict` 时 `strict_failed`
+    把它们也算进去，rc 只看 `strict_failed`）；参数错误由 argparse 给 2；成功 0。
     """
     ap = argparse.ArgumentParser(
         description="桶 → 自描述 ndjson.gz（+ meta.json + catalog.jsonl）；--all 批量；--check 三方对账")
@@ -862,7 +876,7 @@ def main(argv=None) -> int:
         try:
             res = check_export(a.out, a.base, a.user, pw, data_dir=a.data_dir,
                                strict=a.strict,
-                               keys=[k for k in a.keys.split(",") if k.strip()])
+                               keys=[k.strip() for k in a.keys.split(",") if k.strip()])
         except TdError as exc:
             print(f"对账失败：{exc}", file=sys.stderr)
             return 1
@@ -874,9 +888,10 @@ def main(argv=None) -> int:
                       file=sys.stderr)
         print(json.dumps({"mode": "check", "ok": res["ok"],
                           "skipped_not_ingested": res["skipped_not_ingested"],
-                          "failed": res["failed"], "strict": res["strict"],
+                          "failed": res["failed"], "strict_failed": res["strict_failed"],
+                          "strict": res["strict"],
                           "out": res["out"]}, ensure_ascii=False))
-        return 1 if res["failed"] else 0
+        return 1 if res["strict_failed"] else 0
 
     try:
         stat = export_bucket(a.bucket, a.out, a.box_id)

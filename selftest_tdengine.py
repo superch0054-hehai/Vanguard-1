@@ -1447,33 +1447,70 @@ def test_export_all_and_check() -> int:
                  "★ 汇总里 failed=1、该 key ok=false", txt_bad[-200:])
 
             # ── ⑤ 有 key 未入库 → skipped（不是失败）；--strict 才算失败；--keys 只看子集 ──
-            # ★ ④ 把 A 的库行数改小过、没有恢复；本段只验"未入库"这一态，先把 A 恢复成一致。
+            # ★ ④ 把 A 的库行数改小过、没有恢复；先恢复，本段单独验"未入库"这一态。
             state["tables"][sub_a] = FIXTURE_ROWS
             del state["tables"][sub_b]       # 库里还没灌 B
             rc_skip, txt_skip = _stdout_of(lambda: E.main([
                 "--check", "--out", str(out), "--base", base,
                 "--user", "root", "--password", "pw"]))
             flat_skip = txt_skip.replace(" ", "")
-            c.ok(rc_skip == 0 and '"skipped_not_ingested":1' in flat_skip,
-                 "★★ 有 key 未入库 → 记 skipped_not_ingested，rc 仍为 0（不再天天假红）",
-                 f"rc={rc_skip} {txt_skip[-200:]}")
+            c.ok(rc_skip == 0 and '"skipped_not_ingested":1' in flat_skip
+                 and '"failed":0' in flat_skip and '"strict_failed":0' in flat_skip,
+                 "★★ 有 key 未入库 → 记 skipped_not_ingested，failed=0、rc 仍为 0（不再天天假红）",
+                 f"rc={rc_skip} {txt_skip[-240:]}")
             c.ok('"status":"skipped_not_ingested"' in flat_skip,
                  "★ 每个 key 自己带 status（不是只给总账）", txt_skip[-300:])
 
+            # ★ skip 判定必须排在文件/meta/sha 校验之后：未入库 + 产物被改坏仍是**失败**。
+            #   用不同 mtime 重压一份：解出来内容一样（行数不变）、sha256 必然不同。
+            b_gz = out / "box-ty1200__10-2__t244.ndjson.gz"
+            orig_gz = b_gz.read_bytes()
+            b_gz.write_bytes(gzip.compress(gzip.decompress(orig_gz), mtime=123456))
+            rc_corrupt, txt_corrupt = _stdout_of(lambda: E.main([
+                "--check", "--out", str(out), "--base", base,
+                "--user", "root", "--password", "pw"]))
+            flat_corrupt = txt_corrupt.replace(" ", "")
+            c.ok(rc_corrupt != 0 and '"status":"failed"' in flat_corrupt
+                 and '"skipped_not_ingested":0' in flat_corrupt,
+                 "★★ 未入库 + 导出文件被改坏 → 报 failed（skip 不许盖住产物自身的问题）",
+                 f"rc={rc_corrupt} {txt_corrupt[-240:]}")
+            b_gz.write_bytes(orig_gz)          # 复原成对的字节
+
+            # ★ strict 混合场景：A 真失败（库少 1 行）+ B 未入库 → failed 只数真的那个，
+            #   strict_failed 才把 skip 也算进去（三个数必须自洽）。
+            state["tables"][sub_a] = FIXTURE_ROWS - 1
             rc_strict, txt_strict = _stdout_of(lambda: E.main([
                 "--check", "--out", str(out), "--base", base,
                 "--user", "root", "--password", "pw", "--strict"]))
-            c.ok(rc_strict != 0 and '"strict":true' in txt_strict.replace(" ", ""),
-                 "★ --strict：未入库也算失败 → rc 非 0", f"rc={rc_strict} {txt_strict[-200:]}")
+            flat_strict = txt_strict.replace(" ", "")
+            c.ok(rc_strict != 0 and '"strict":true' in flat_strict
+                 and '"failed":1' in flat_strict
+                 and '"skipped_not_ingested":1' in flat_strict
+                 and '"strict_failed":2' in flat_strict,
+                 "★★ --strict：1 真失败 + 1 未入库 → failed=1 / skipped=1 / strict_failed=2 / rc 非 0",
+                 f"rc={rc_strict} {txt_strict[-260:]}")
+            state["tables"][sub_a] = FIXTURE_ROWS          # 复原 A
 
             rc_keys, txt_keys = _stdout_of(lambda: E.main([
                 "--check", "--out", str(out), "--base", base,
                 "--user", "root", "--password", "pw",
-                "--keys", "box-ty1200|27-188-10-4|266"]))
+                "--keys", "  box-ty1200|27-188-10-4|266  "]))
             flat_keys = txt_keys.replace(" ", "")
-            c.ok(rc_keys == 0 and '"ok":1' in flat_keys
-                 and '"skipped_not_ingested":0' in flat_keys,
-                 "★ --keys：只看点名的那一个 key", f"rc={rc_keys} {txt_keys[-200:]}")
+            c.ok(rc_keys == 0 and '"ok":1' in flat_keys and '"failed":0' in flat_keys,
+                 "★ --keys：每段 strip 后识别（两端带空格），只看点名的那一个 key",
+                 f"rc={rc_keys} {txt_keys[-240:]}")
+
+            rc_missing, txt_missing = _stdout_of(lambda: E.main([
+                "--check", "--out", str(out), "--base", base,
+                "--user", "root", "--password", "pw",
+                "--keys", "不存在的key"]))
+            flat_missing = txt_missing.replace(" ", "")
+            c.ok(rc_missing != 0 and '"failed":1' in flat_missing
+                 and '"strict_failed":1' in flat_missing,
+                 "★ --keys 点名的 key 不在 catalog 里 → failed=1、rc 非 0",
+                 f"rc={rc_missing} {txt_missing[-240:]}")
+
+            state["tables"][sub_b] = FIXTURE_ROWS          # 复原夹具
         finally:
             srv.shutdown()
             srv.server_close()
