@@ -23,6 +23,8 @@ ENV_FILE="${TDENV:-$HERE/td.env}"
 [ -f "$ENV_FILE" ] || ENV_FILE="./td.env"
 
 TD_DUMP="${TD_DUMP:-$HOME/tdengine/bin/taosdump}"
+TD_CFG="${TD_CFG:-$HOME/tdengine/cfg}"
+TD_PORT="${TD_PORT:-6030}"
 ROOT="${TD_BACKUP_DIR:-$HOME/batterylab/backups/td}"
 KEEP="${TD_BACKUP_KEEP:-4}"
 
@@ -53,14 +55,16 @@ read_pw() {
 
 # 打印「将要执行」的命令（口令一律 ***）。★ 任何输出里都不许出现真实口令。
 print_cmd() {   # $1 = 输出目录
-  printf 'LD_LIBRARY_PATH="%s" "%s" -h 127.0.0.1 -u root -p"***" -D batterylab -o "%s"\n' \
-    "$HOME/tdengine/lib:$HOME/tdengine/driver" "$TD_DUMP" "$1"
+  printf 'LD_LIBRARY_PATH="%s" "%s" -c "%s" -h 127.0.0.1 -P %s -u root -p"***" -D batterylab -o "%s"\n' \
+    "$HOME/tdengine/lib:$HOME/tdengine/driver" "$TD_DUMP" "$TD_CFG" "$TD_PORT" "$1"
 }
 
 # 真正执行；口令只在这个函数的参数里出现，不出现在任何 echo 里。
+# ★ 必须带 `-c`：taosdump 默认找 /etc/taos（非 root 读不了，实测 "Create taoslog failed"），
+#   而我们的配置在 ~/tdengine/cfg；`-P` 显式给 6030（实测不带时 port 显示 0、连接重试后失败）。
 run_dump() {   # $1 = 输出目录
   LD_LIBRARY_PATH="$HOME/tdengine/lib:$HOME/tdengine/driver" \
-    "$TD_DUMP" -h 127.0.0.1 -u root -p"$PW" -D batterylab -o "$1"
+    "$TD_DUMP" -c "$TD_CFG" -h 127.0.0.1 -P "$TD_PORT" -u root -p"$PW" -D batterylab -o "$1"
 }
 
 # 轮转：只认 $ROOT/td_backup_* 且是目录的条目；按名字排序，保留最后 $KEEP 份。
