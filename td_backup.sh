@@ -142,6 +142,9 @@ OUT="$ROOT/td_backup_$(date +%Y%m%d_%H%M)"
 echo
 echo "── 开始备份 → $OUT ──"
 print_cmd "$OUT"
+# ★ taosdump 要求 -o 的目录**已经存在**（3.3.8.8 实测：不存在会直接报
+#   "is not exist!" 并以 rc=1 退出）—— 先建好，否则备份永远失败。
+mkdir -p "$OUT" || die "建不出备份目录：$OUT"
 if ! run_dump "$OUT"; then
   echo "❌ taosdump 失败（rc≠0）—— 不轮转旧备份；半成品可能留在 $OUT，请人工确认后再处理" >&2
   exit 1
