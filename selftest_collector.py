@@ -326,6 +326,13 @@ def test_bucket_invariant(c: Checker) -> None:
     c.ok(not r["ok"] and "seqid" in r["reason"],
          "★★ 末行 seqid 205 ≠ 水位 150（既不等于行数 2、也不是最大 seqid）→ 拒绝", str(r))
 
+    # ★ 重复行检测：只追加的桶里「末行 seqid < 行数」不可能出现
+    #   （10-2/264 修复前正是 96,281 < 99,243 的那 2,962 行重复）
+    put(wm=3, seqids=[1, 2, 2])
+    r = col.bucket_invariant(d)
+    c.ok(not r["ok"] and "疑似重复" in r["reason"],
+         "★★ 3 行但末行 seqid=2（< 行数）→ 拒绝（疑似重复行）", str(r))
+
     # ★ 水位记着 last_seqid，但明细取不到 seqid → 拒绝（不许当"不知道"放行）
     put(rows=0, wm=0, last=5)
     (d / "detail.csv").unlink()
@@ -663,6 +670,44 @@ def test_dedupe_rows(c: Checker) -> None:
          "seqid 回跳（非严格递增）→ 拒绝，dropped 三项为零值", str(info5))
 
 
+def test_finish_pass_invariant(c: Checker) -> None:
+    """`finish_pass` 的写序：先刷 steps、再写水位 —— 写完立刻跑不变量必须 ok。
+
+    写反了（先写水位、再覆盖 steps.csv）时，水位里的 `steps_rows` 记的是**旧**工步行数，
+    下一轮 `bucket_invariant` 就会"工步行数 ≠ 水位"把整桶停采 —— 从结果上看不出来。
+    """
+    fake = FakeTransport()
+    fake.testid = "fin"
+    fake.status = "finish"
+    fake.uploaded = 6
+    fake.detail_rows = 6
+    fake.complete = True
+    col = make_collector(fake)
+    col._wait_upload_complete = lambda ch, tid: True      # 不等上传，只验写序
+    ch = col.channels[0]
+    bkt = col.bucket_dir(ch, "fin")
+    if bkt.exists():
+        shutil.rmtree(bkt)
+    bkt.mkdir(parents=True)
+    # 桶已满（6 行），但工步层只有 2 行 —— 与 fake 会刷出的 5 行**不同**
+    (bkt / "detail.csv").write_text(
+        "seqid,cap\n" + "".join(f"{i},{i}\n" for i in range(1, 7)), encoding="utf-8")
+    (bkt / "steps.csv").write_text("seqid,cycleid\n1,1\n2,1\n", encoding="utf-8")
+    (bkt / "progress.json").write_text(json.dumps(
+        {"rows_collected": 6, "last_seqid": 6, "steps_rows": 2}), encoding="utf-8")
+
+    ok = col.finish_pass(ch)
+    c.ok(ok is True, "finish_pass：桶已满 → 标记为已结束")
+    inv = col.bucket_invariant(bkt)
+    c.ok(inv["ok"],
+         "★★ finish_pass 之后立刻跑不变量必须 ok（老 steps 行数不同也一样）", str(inv))
+    prog = json.loads((bkt / "progress.json").read_text(encoding="utf-8"))
+    c.eq(prog["steps_rows"], 5, "★ 水位里的 steps_rows = 新刷的 5 行（不是旧的 2）")
+    c.eq(C.Collector._count_rows(bkt / "steps.csv"), 5, "★ steps.csv 被刷成 5 行")
+    c.ok(prog.get("finished") is True, "★ 标记 finished=True")
+    c.ok(not (bkt / "collector.lock").exists(), "★ 锁已释放")
+
+
 def test_watch_channels(c: Checker) -> None:
     """不填 --channels 时**只准扫本项目这六颗**。
 
@@ -796,6 +841,12 @@ def main() -> int:
     print("⑩ 桶级互斥（服务与 --incremental-now 不许同时写同一个桶）")
     print(BAR)
     test_bucket_lock(c)
+
+    print()
+    print(BAR)
+    print("⑪ finish_pass 写序（先刷 steps 再写水位 —— 写完不变量必须 ok）")
+    print(BAR)
+    test_finish_pass_invariant(c)
 
     print()
     print(BAR)

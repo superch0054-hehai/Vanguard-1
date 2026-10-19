@@ -691,7 +691,8 @@ class Collector:
         三条检查都只读文件/水位，不猜：
           · 老桶缺 `last_seqid` / `steps_rows` → 跳过该项（兼容优先）；
           · **`rows_collected` 缺失且明细有行 → 拒绝**（那是"不知道"，不是"没数据"）；
-          · 水位值坏掉（`"abc"`、`NaN`、`2.7`）→ 拒绝，不截断、不当 0。
+          · 水位值坏掉（`"abc"`、`NaN`、`2.7`）→ 拒绝，不截断、不当 0；
+          · 末行 seqid < 行数 → 疑似重复行（只追加的桶不可能出现），拒绝。
         """
         ppath = ddir / "progress.json"
         prog = self._read_progress(ppath)
@@ -731,6 +732,13 @@ class Collector:
             return {"ok": False,
                     "reason": f"明细末行 seqid 无法解析（{exc}）—— 拒绝追加；"
                               f"{BUCKET_REPAIR_HINT}"}
+        # ★ 只追加的桶里**行数不可能超过末行 seqid**（seqid 单调递增）：
+        #   last_file < rows_file ⇒ 里面必然有重复行。
+        #   10-2/264 修复前正是 96,281 < 99,243（多出来的 2,962 行重复）。
+        if last_file is not None and rows_file > 0 and last_file < rows_file:
+            return {"ok": False,
+                    "reason": f"末行 seqid {last_file} < 行数 {rows_file}，疑似重复行；"
+                              f"拒绝追加；{BUCKET_REPAIR_HINT}"}
         # ★ 水位记着 last_seqid 时就必须比出个结果：明细缺失/为空/末行 seqid 为空
         #   一律算不一致（`last_wm is None` 是写入端对"没有可用 seqid"的明确记号，才跳过）。
         if last_wm is not None:
@@ -1050,9 +1058,13 @@ class Collector:
             try:
                 with self._bucket_lock(pdir):
                     got = self._count_rows(pdir / "detail.csv")
+                    # ★ 先刷工步层、再写水位（_write_progress 会记 steps_rows）。
+                    #   反过来的顺序（先写水位、再覆盖 steps.csv）会让下一轮的
+                    #   bucket_invariant 看到"工步行数 ≠ 水位"—— 整桶被停采，
+                    #   而且从结果上看不出来（正是 2026-10-19 那一类错的形状）。
+                    steps = self._refresh_steps(ch, testid, pdir)
                     self._write_progress(pdir, testid, got, total, finished=True)
-                    self._manifest_upsert(ch, testid,
-                                          pdir, self._refresh_steps(ch, testid, pdir),
+                    self._manifest_upsert(ch, testid, pdir, steps,
                                           self._barcode_of(ch), complete=complete)
             except BucketBusy as exc:
                 log(f"  [桶] {ch.key}（测试 {testid}）：另一个进程正在写这个桶"
