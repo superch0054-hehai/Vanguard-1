@@ -626,3 +626,12 @@ git add -A && git commit -m "docs: TDengine POC 实测结论 + 数据契约补�
 - **无占位**：每个改动步骤都有可直接粘的命令或代码；无 TBD/TODO。
 - **命名一致**：`ts_ms / bucket_rows / build_ts_list / rest_sql / TdError / td_start.sh / td_stop.sh` 全计划统一；`ingest()` 在两处出现且参数一致。
 - **风险**：下载 ~16 分钟是本计划最长的一段（可断点续传）；Task 2 是全计划最大不确定点（非 root + FQDN），最坏结果是"官方不支持用户态" —— 那时退回 docker 路线（注意：官方也提供 **docker 镜像 tar.gz**，`tdengine-tsdb-oss-docker-3.3.8.8-linux-x64.tar.gz`，252.07 MB，可 `docker load`，无需 Docker Hub）。
+
+---
+
+## 收尾（2026-10-19 用户决定）
+
+1. **自恢复：已加** —— admin crontab 加 `@reboot /bin/bash ~/batterylab/td_start.sh >> ~/batterylab/logs/td_start_cron.log 2>&1`（别人的 dh-lab 行保留）；**cron 裸环境冷启动实测 rc=0、端口回来、REST 冒烟过、159,261 行不丢**。⚠ 真重启未验（盒子自 09-17 未重启），下次维护重启时看日志。
+2. **端口暴露：暂不收紧**（用户：目前没有安全问题、也没有防火墙）—— 6030/6041 仍绑 `0.0.0.0`，口令已改。
+3. **回滚：不执行删除**（用户：效果不错，保留）—— 配方仍在 `AGENTS.md §五之四`。
+4. **分支：留在 `feat/ai-console-frontend` 继续开发**（不合 main）。
