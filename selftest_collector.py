@@ -18,7 +18,9 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import sys
+import time
 from pathlib import Path
 
 import collector as C
@@ -541,8 +543,12 @@ def test_bucket_lock(c: Checker) -> None:
     c.ok((bkt / "collector.lock").exists(), "★ 别人的锁没被删掉")
     c.eq(C.Collector._count_rows(bkt / "detail.csv"), 1, "★ 明细没被追加")
 
-    # ---- ② 锁的持有者 pid 已经不在（999999）→ 视为陈旧锁，清理后正常拉数 ----
-    (bkt / "collector.lock").write_text("999999", encoding="utf-8")
+    # ---- ② 锁的持有者 pid 已经不在 → 视为陈旧锁，清理后正常拉数 ----
+    #   ★ 用**真死**进程的 pid：起一个 python 子进程并回收掉（不写 999999 这种魔法数字
+    #     —— Debian 12 的 pid_max 是 4194304，它可能恰好是个活进程，盒子上会偶发假红）。
+    dead = subprocess.Popen([sys.executable, "-c", "pass"])
+    dead.wait()
+    (bkt / "collector.lock").write_text(str(dead.pid), encoding="utf-8")
     buf = io.StringIO()
     with contextlib.redirect_stdout(buf):
         added = col.incremental_pass(col.channels)
@@ -550,6 +556,31 @@ def test_bucket_lock(c: Checker) -> None:
     c.ok(added == 9, "★★ 死 pid 锁 → 清理后正常拉 9 行", out)
     c.eq(C.Collector._count_rows(bkt / "detail.csv"), 10, "★ 明细推进到 10 行")
     c.ok(not (bkt / "collector.lock").exists(), "★★ 本轮结束后锁已释放（锁文件被清掉）")
+
+    # ---- ③ 空锁且新鲜（对方刚创建、pid 还没写进去）→ 按忙处理 ----
+    #   设备端先涨到 12 行：锁要是被误清理，这条会拉走 2 行而变红。
+    fake.uploaded = 12
+    fake.detail_rows = 12
+    (bkt / "collector.lock").write_text("", encoding="utf-8")
+    n_dl = fake.calls.count("download")
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        added = col.incremental_pass(col.channels)
+    out = buf.getvalue()
+    c.eq(added, 0, "★★ 空锁且新鲜 → 按忙处理（返回 0）")
+    c.eq(fake.calls.count("download") - n_dl, 0, "★★ 空锁且新鲜 → 一次 download 都没发")
+    c.ok("另一个进程" in out, "★ 空锁也走「另一个进程正在写这个桶」", out)
+    c.ok((bkt / "collector.lock").exists(), "★ 空锁没被误删")
+
+    # ---- ④ 空锁且 2 分钟没动 → "创建后没写进 pid 就崩了"，清理后恢复 ----
+    old = time.time() - 120
+    os.utime(bkt / "collector.lock", (old, old))
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        added = col.incremental_pass(col.channels)
+    out = buf.getvalue()
+    c.ok(added == 2, "★★ 空锁 2 分钟没动 → 清理后正常拉 2 行", out)
+    c.ok(not (bkt / "collector.lock").exists(), "★★ 本轮结束后锁已释放")
 
     # ---- ③ 无水位 + 桶里有旧数据（对不上）→ 锁内整份重拉，不许自锁 ----
     fake = FakeTransport()
@@ -576,6 +607,25 @@ def test_bucket_lock(c: Checker) -> None:
     prog = json.loads((bkt2 / "progress.json").read_text(encoding="utf-8"))
     c.eq(prog["rows_collected"], 5, "★ 水位按重拉结果写入")
     c.ok(not (bkt2 / "collector.lock").exists(), "★ 外层锁最后被释放")
+
+    # ---- ⑤ dry-run：不取锁、不建目录（空桶目录会被 td_export.scan_buckets 记成失败桶）----
+    fake = FakeTransport()
+    fake.testid = "dryrun"
+    fake.uploaded = 3
+    fake.detail_rows = 3
+    col3 = make_collector(fake)
+    col3.cfg.dry_run = True
+    bkt3 = col3.bucket_dir(col3.channels[0], "dryrun")
+    if bkt3.exists():
+        shutil.rmtree(bkt3)
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        added = col3.incremental_pass(col3.channels)
+    out = buf.getvalue()
+    c.eq(added, 0, "★ dry-run 增量返回 0")
+    c.ok(not bkt3.exists(),
+         "★★ dry-run 没创建桶目录（不取锁、不落盘 —— 空桶会被导出记成失败桶）", out)
+    c.ok("dry-run" in out, "★ 日志说明这是 dry-run", out)
 
 
 def test_watch_channels(c: Checker) -> None:

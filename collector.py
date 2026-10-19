@@ -754,15 +754,19 @@ class Collector:
             _PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
             _SYNCHRONIZE = 0x00100000
             _STILL_ACTIVE = 259
+            _ERROR_ACCESS_DENIED = 5
             k32 = ctypes.WinDLL("kernel32", use_last_error=True)
             k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
             k32.OpenProcess.restype = wintypes.HANDLE
             k32.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
             k32.GetExitCodeProcess.restype = wintypes.BOOL
             k32.CloseHandle.argtypes = [wintypes.HANDLE]
+            ctypes.set_last_error(0)
             h = k32.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION | _SYNCHRONIZE, False, pid)
             if not h:
-                return False
+                # ★ 拒绝访问 = 进程在、只是跨用户不让我开 → 视为活着（别抢活锁）；
+                #   无效参数（进程真的没了）才是 False。
+                return ctypes.get_last_error() == _ERROR_ACCESS_DENIED
             try:
                 code = wintypes.DWORD()
                 if not k32.GetExitCodeProcess(h, ctypes.byref(code)):
@@ -786,17 +790,29 @@ class Collector:
 
         锁 = 桶内 `collector.lock`（O_EXCL 创建，内容写 pid，正常结束 unlink）。
         ★ 已存在时**按持有者 pid 判活**（不看时间）：pid 活着 → `BucketBusy`；
-          pid 已死【或文件里没有可解析的 pid】→ 视为上次进程崩了，清理后重试一次。
-        ★ 为什么不用 mtime 阈值：活进程写大文件可能超过阈值而被判成"陈旧锁"抢走，
+          pid 已死 → 视为上次进程崩了，清理后重试一次。
+        ★ 锁里**没有可解析的 pid**（空文件/坏内容）：可能只是另一个进程刚创建、
+          正在写 pid 的路上 —— 只有 mtime 超过 60 秒（"创建后没写进 pid 就崩了"）
+          才敢清理，否则按忙处理。
+        ★ 为什么不用全局 mtime 阈值：活进程写大文件可能超过阈值而被判成"陈旧锁"抢走，
           抢锁者的 finally 还会把原持有者的锁删掉 —— 两个进程就同时写同一个桶了。
         """
         ddir.mkdir(parents=True, exist_ok=True)
         lpath = ddir / "collector.lock"
         if not Collector._try_create_lock(lpath):
             held = Collector._read_lock_pid(lpath)
-            if held is None or Collector._pid_alive(held):
+            if held is None:
+                try:
+                    age = time.time() - lpath.stat().st_mtime
+                except FileNotFoundError:
+                    age = 61.0      # 对方刚释放 → 允许立刻重试一次
+                if age <= 60.0:
+                    raise BucketBusy(f"{lpath}（锁里没有可解析的 pid，且刚创建）")
+                log(f"  [桶] 空锁 {lpath.name} 已 {age:.0f} 秒没动 —— 清理后重试", "WARN")
+            elif Collector._pid_alive(held):
                 raise BucketBusy(f"{lpath}（持有者 pid {held}）")
-            log(f"  [桶] 锁的持有者 pid {held} 已不在 —— 清理陈旧锁 {lpath.name}", "WARN")
+            else:
+                log(f"  [桶] 锁的持有者 pid {held} 已不在 —— 清理陈旧锁 {lpath.name}", "WARN")
             try:
                 os.unlink(lpath)
             except FileNotFoundError:
@@ -1033,8 +1049,12 @@ class Collector:
                 # ★ 桶级互斥：服务进程与手动 `--incremental-now` 可能同时跑；
                 #   两边从**同一个旧水位**各拉一遍，就又是一个"看起来正常"的重复块。
                 #   锁覆盖"读水位 → 不变量 → 下载 → 追加 → 工步层 → 水位 → manifest"整段。
+                # ★ dry-run 不取锁，也不该建目录：`_bucket_lock` 会 mkdir，
+                #   而 data/ 下只剩一个 collector.lock 的空桶会被 td_export 记成失败桶。
+                lock_cm = (contextlib.nullcontext() if self.cfg.dry_run
+                           else self._bucket_lock(pdir))
                 try:
-                    with self._bucket_lock(pdir):
+                    with lock_cm:
                         # ★ 没有水位记录、但桶里已经有数据 —— 绝不能假定水位是 0！
                         #   那种桶是"迁移过来的老正式数据集"或"手工拷进来的"，按 0 从头追加
                         #   会把已有的行再来一遍（重复行，且从结果上看不出来）。
