@@ -462,6 +462,24 @@ def first_cycle(cur1: dict | None, cs: list[dict],
 # 数据契约构建
 # ---------------------------------------------------------------------------
 
+# ★ 2026-10-18：页面启动路径传的是**角色名**（`console.py` 的 LABEL_A/B 默认值
+#   「长循环实验样」「长循环对比样」），命令行路径传的是**规范样品名**
+#   （`STD` / `1% Q④`）。两条路径必须得到同一份报告 —— 角色名在这里一次映射到
+#   规范名，`_is_std_q_pair` 与表 1 的体系信息都只认规范名。
+#   ⚠ 只在这里映射，别在 `_is_std_q_pair` 或渲染层再按名字猜。
+ROLE_TO_LABEL = {
+    "长循环实验样": "1% Q④",
+    "长循环对比样": "STD",       # console.py 的实际默认值
+    "对比样": "STD",             # 简写（命令行/人工传参时可能这么写）
+}
+
+
+def canonical_labels(labels: dict[str, str]) -> dict[str, str]:
+    """把角色名归一成规范样品名；已经是规范名的原样返回（去掉首尾空白）。"""
+    return {k: ROLE_TO_LABEL.get(str(v).strip(), str(v).strip())
+            for k, v in labels.items()}
+
+
 def _is_std_q_pair(labels: dict[str, str]) -> bool:
     """这一对样品是不是"基础电解液 STD vs 1% Q④ 添加剂"？
 
@@ -542,6 +560,9 @@ TEST_COND = {
 
 def build_global_context(labels: dict[str, str], cells: dict[str, dict],
                          mass_mg: float, generated: str, variable_type: str | None = None, dosage: str | None = None) -> dict:
+    # ★ 唯一收口点：先把标签归一（角色名 → 规范样品名）。页面启动路径与命令行
+    #   路径因此得到同一套 system 信息 —— 不许在下游再按名字猜一次。
+    labels = canonical_labels(labels)
     chs = sorted(labels)
     std_q = _is_std_q_pair(labels)
     reach = [max((c["cycle_range"][1] for c in cells.values()

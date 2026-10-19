@@ -880,12 +880,56 @@ def test_scaffold_is_single_home(c: Checker) -> None:
              f"★ 仓库根不再有 {fn} 的副本（唯一出处 = 报告任务_脚手架/）")
 
 
+def test_role_labels_canonical(c: Checker) -> None:
+    """页面启动路径（角色名）与命令行路径（规范名）必须得到同一套体系信息。
+
+    为什么单列一组：`console.py` 起报告时传的是「长循环实验样」「长循环对比样」，
+    而报告表 1 的体系信息只对 STD vs 1% Q④ 成立。以前 `_is_std_q_pair` 只认
+    STD/Q，页面路径因此整表降级成「待实验室提供」—— 同一份数据两条启动路径两种
+    报告，而且验收闸门抓不到（不是整行【…】占位）。
+    """
+    import report_pack as RP
+
+    cells = {"A": {"cycle_range": (1, 10)}, "B": {"cycle_range": (1, 10)}}
+    gen = "2026-10-18 10:00"
+    role = RP.build_global_context(
+        {"A": "长循环实验样", "B": "对比样"}, cells, 2.0, gen)
+    canon = RP.build_global_context(
+        {"A": "STD", "B": "1% Q④"}, cells, 2.0, gen)
+    c.ok(role["system"] == canon["system"],
+         "★ 角色名与规范名得到逐字相同的 system（页面/命令行同一套体系）",
+         json.dumps({"role": role["system"], "canon": canon["system"]},
+                    ensure_ascii=False))
+    c.ok("待实验室提供" not in json.dumps(role["system"], ensure_ascii=False),
+         "★ 角色名路径不再降级成「待实验室提供」",
+         json.dumps(role["system"], ensure_ascii=False))
+
+    # 对调：实验样放在哪个位置都该得到同一套体系（按角色判，不按座次）
+    swapped = RP.build_global_context(
+        {"A": "对比样", "B": "长循环实验样"}, cells, 2.0, gen)
+    c.ok(swapped["system"] == canon["system"],
+         "★ 两个标签对调后仍是同一套体系（按角色而不是位置）",
+         json.dumps(swapped["system"], ensure_ascii=False))
+    _swapped = RP.canonical_labels({"A": "对比样", "B": "长循环实验样"})
+    c.ok(_swapped == {"A": "STD", "B": "1% Q④"},
+         "★ 归一跟着标签值走，不跟着 A/B 座次走", str(_swapped))
+
+    # console.py 的 B 默认值实际是「长循环对比样」（不是「对比样」）——
+    # 真机页面路径必须也能归一，否则这条修复只在测试夹具里成立。
+    page = RP.build_global_context(
+        {"A": "长循环实验样", "B": "长循环对比样"}, cells, 2.0, gen)
+    c.ok(page["system"] == canon["system"],
+         "★ console.py 的实际角色名（长循环对比样）也归一到同一套体系",
+         json.dumps(page["system"], ensure_ascii=False))
+
+
 def main() -> int:
     c = Checker()
     test_scaffold_is_single_home(c)
     test_bucket_layout_source(c)
     test_empty_newest_test(c)
     test_docs_match_scripts(c)
+    test_role_labels_canonical(c)
     test_validator(c)
     test_placeholder_gate(c)
 
