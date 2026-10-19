@@ -311,7 +311,7 @@ def test_bucket_invariant(c: Checker) -> None:
     put(wm=1)
     r = col.bucket_invariant(d)
     c.ok(not r["ok"] and "明细" in r["reason"], "★★ 文件 2 行 ≠ 水位 1 → 拒绝（消息点名行数）", str(r))
-    c.ok("修桶_去重.py" in r["reason"], "★ 拒绝时给出处置命令（不是只说'不一致'）", str(r))
+    c.ok("故障速查" in r["reason"], "★ 拒绝时给长期有效的指引（不是只说'不一致'）", str(r))
 
     # ★ seqid 不连续：行数 2、末行 seqid 205 ——「行数」与「末行 seqid」必须真区分开
     put(seqids=[100, 205])
@@ -335,6 +335,20 @@ def test_bucket_invariant(c: Checker) -> None:
     c.ok(not r["ok"] and "seqid" in r["reason"],
          "★★ 明细只有表头（没有数据行）但水位记着 last_seqid → 拒绝", str(r))
 
+    # ★ 水位记着 last_seqid，但末行 seqid 是**空的** → 拒绝（不许沿用上一行的 1）
+    put(rows=2, last=2)
+    (d / "detail.csv").write_text("seqid,cap\n1,1\n,2\n", encoding="utf-8")
+    r = col.bucket_invariant(d)
+    c.ok(not r["ok"] and "seqid" in r["reason"],
+         "★★ 明细末行 seqid 为空、水位有 last_seqid → 拒绝（不沿用上一行的值）", str(r))
+
+    # ★ 明细里的 seqid 坏掉 → 解析失败即拒绝（不当 0、不截断）
+    put(rows=2, last=2)
+    (d / "detail.csv").write_text("seqid,cap\n1,1\nabc,2\n", encoding="utf-8")
+    r = col.bucket_invariant(d)
+    c.ok(not r["ok"] and "seqid" in r["reason"],
+         "★★ 明细末行 seqid=abc → 拒绝（解析失败不能当 0）", str(r))
+
     # ★ rows_collected 缺失不是"不用检查"：文件有行 → 拒绝；空文件才放行
     put(extra={"rows_collected": None})
     r = col.bucket_invariant(d)
@@ -344,10 +358,26 @@ def test_bucket_invariant(c: Checker) -> None:
     put(rows=0, extra={"rows_collected": None, "last_seqid": None})
     c.ok(col.bucket_invariant(d)["ok"], "★ 水位缺 rows_collected 且明细 0 行 → 放行")
 
+    # ★ 水位值是坏值（"abc" / NaN / 2.7）→ 拒绝并点名字段；浮点不许静默截断
+    put(extra={"rows_collected": "abc"})
+    r = col.bucket_invariant(d)
+    c.ok(not r["ok"] and "rows_collected" in r["reason"],
+         "★★ rows_collected='abc' → 拒绝并点名字段", str(r))
+
+    put(extra={"last_seqid": float("nan")})
+    r = col.bucket_invariant(d)
+    c.ok(not r["ok"] and "last_seqid" in r["reason"],
+         "★★ last_seqid=NaN → 拒绝并点名字段", str(r))
+
+    put(extra={"steps_rows": 2.7})
+    r = col.bucket_invariant(d)
+    c.ok(not r["ok"] and "steps_rows" in r["reason"],
+         "★★ steps_rows=2.7 → 拒绝（不许静默截断成 2）", str(r))
+
     put(steps=1, extra={"steps_rows": 2})
     r = col.bucket_invariant(d)
     c.ok(not r["ok"] and "工步" in r["reason"], "★★ 工步层 1 行 ≠ 水位 2 → 拒绝", str(r))
-    c.ok("修桶_去重.py" in r["reason"], "★ 工步层不符也给处置命令（与明细消息一致）", str(r))
+    c.ok("故障速查" in r["reason"], "★ 工步层不符也给同样的长期指引（与明细消息一致）", str(r))
 
     # 老桶：没有新字段 → 视为"不知道"，不猜不拦
     (d / "progress.json").write_text(json.dumps({"rows_collected": 2}), encoding="utf-8")
@@ -385,12 +415,90 @@ def test_bucket_invariant(c: Checker) -> None:
     (bkt / "progress.json").write_text(json.dumps(
         {"rows_collected": 1, "last_seqid": 2, "steps_rows": 1}), encoding="utf-8")
     n_dl = fake.calls.count("download")
-    added = col2.incremental_pass(col2.channels)
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        added = col2.incremental_pass(col2.channels)
+    out = buf.getvalue()
     c.eq(added, 0, "★★ 文件 2 行、水位 1 → incremental_pass 返回 0（拒绝追加）")
     c.eq(fake.calls.count("download") - n_dl, 0, "★★ 拒绝追加时一次 download 都没发")
+    # ★ 必须是「不变量拒绝」，不能是"被任何异常打断也返回 0"（否则这条用例是自证的）
+    c.ok("拒绝追加" in out, "★★ 日志明确说「拒绝追加」", out)
+    c.ok("未预期异常" not in out, "★★ 不是被异常打断（日志里没有「未预期异常」）", out)
+    c.ok("明细" in out, "★ 拒绝日志点名明细行数", out)
     rows_now = len((bkt / "detail.csv").read_text(
         encoding="utf-8").strip().splitlines()) - 1
     c.eq(rows_now, 2, "★★ 明细仍是 2 行（没有被写乱）")
+
+    # ---- 集成：水位里 rows_collected 是 JSON null → 不能 int(None) 崩掉 ----
+    #   （`.get("rows_collected", 0)` 在键存在但值为 null 时返回 None，int(None) 是 TypeError，
+    #     那个通道会永远不采、而且只在"未预期异常"里一闪而过。）
+    fake = FakeTransport()
+    fake.testid = "nullwm"
+    fake.uploaded = 4
+    fake.detail_rows = 4
+    fake.complete = False
+    col3 = make_collector(fake)
+    bkt3 = col3.bucket_dir(col3.channels[0], "nullwm")
+    if bkt3.exists():
+        shutil.rmtree(bkt3)
+    bkt3.mkdir(parents=True)
+    (bkt3 / "detail.csv").write_text("seqid,cap\n", encoding="utf-8")   # 空明细（只有表头）
+    (bkt3 / "progress.json").write_text(json.dumps({"rows_collected": None}),
+                                        encoding="utf-8")
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        added = col3.incremental_pass(col3.channels)
+    out = buf.getvalue()
+    c.ok(added == 4, "★★ 水位 rows_collected=null + 空明细 → 不抛异常，照常从 0 拉 4 行", out)
+    c.ok("未预期异常" not in out, "★★ 没有 TypeError 被吞进「未预期异常」", out)
+    prog = json.loads((bkt3 / "progress.json").read_text(encoding="utf-8"))
+    c.eq(prog["rows_collected"], 4, "★ 水位被改写成实际行数")
+
+
+def test_collect_empty_detail(c: Checker) -> None:
+    """设备说有条数、明细却一行没拿到 → collect 必须拒绝落盘。
+
+    否则 `_write_progress` 会拿桶里**旧文件**的行数写 `finished=True`，
+    把一份不完整的桶标成"已结束"——从结果上看不出来。
+    """
+    import contextlib
+    import io
+
+    fake = FakeTransport()
+    fake.testid = "empty"
+    fake.status = "finish"
+    fake.uploaded = 30
+    fake.detail_rows = 0          # download 一条都不给
+    fake.complete = True
+    col = make_collector(fake)
+    col._wait_upload_complete = lambda ch, tid: True      # 只验落盘闸门，不白等上传
+    ch = col.channels[0]
+    bkt = col.bucket_dir(ch, "empty")
+    if bkt.exists():
+        shutil.rmtree(bkt)
+    bkt.mkdir(parents=True)
+    # 桶里已有**旧**数据：一旦被骗着写 finished=True，就会拿旧行数冒充这轮
+    (bkt / "detail.csv").write_text("seqid,cap\n1,1\n", encoding="utf-8")
+    (bkt / "steps.csv").write_text("seqid,cycleid\n1,1\n", encoding="utf-8")
+    (bkt / "progress.json").write_text(json.dumps(
+        {"rows_collected": 1, "last_seqid": 1, "steps_rows": 1, "finished": False}),
+        encoding="utf-8")
+    manifest_before = len(col.manifest.load_all())
+
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        ok = col.collect(ch)
+    out = buf.getvalue()
+
+    c.ok(ok is False, "★★ 明细 0 行、设备 30 行 → collect 返回 False（不落盘）", out)
+    c.ok("ERROR" in out, "★ 日志里有 ERROR（不是静默返回）", out)
+    prog = json.loads((bkt / "progress.json").read_text(encoding="utf-8"))
+    c.ok(prog.get("finished") is False,
+         "★★ 水位没被改成 finished=True（没拿旧文件冒充这轮完成）")
+    c.eq(prog.get("rows_collected"), 1, "★ 水位也没被改写")
+    rows_now = len((bkt / "detail.csv").read_text(encoding="utf-8").strip().splitlines()) - 1
+    c.eq(rows_now, 1, "★★ 旧明细没被覆盖/追加")
+    c.eq(len(col.manifest.load_all()), manifest_before, "★ manifest 没记这一笔")
 
 
 def test_watch_channels(c: Checker) -> None:
@@ -514,6 +622,12 @@ def main() -> int:
     print("⑧ 桶的不变量（文件与水位必须是同一件事）")
     print(BAR)
     test_bucket_invariant(c)
+
+    print()
+    print(BAR)
+    print("⑨ 空明细兜底（设备有条数、明细一行没拿到 → 拒绝落盘）")
+    print(BAR)
+    test_collect_empty_detail(c)
 
     print()
     print(BAR)
