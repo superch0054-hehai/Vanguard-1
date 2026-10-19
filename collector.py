@@ -542,9 +542,19 @@ class Collector:
         try:
             with lock_cm:
                 ddir.mkdir(parents=True, exist_ok=True)
-                write_rows(steps, str(ddir / "steps.csv"))
+                # ★ 整份重拉是**覆盖写**：先写 `<文件名>.<pid>.tmp` 再 os.replace。
+                #   原来直接 write_rows 覆盖，崩在中间会留下半份文件，而下游可能
+                #   仍把它当成本轮数据读（增量路径本来就是追加 + 原子水位，没这个洞）。
+                #   os.replace 保证读者要么看到旧文件、要么看到完整的新文件；
+                #   tmp 名带 pid，两个进程同时写同一个桶（外层锁失效时）不会互踩临时文件。
+                if steps:
+                    tmp_steps = ddir / f"steps.csv.{os.getpid()}.tmp"
+                    write_rows(steps, str(tmp_steps))
+                    os.replace(tmp_steps, ddir / "steps.csv")
                 if detail:
-                    write_rows(detail, str(ddir / "detail.csv"))
+                    tmp_detail = ddir / f"detail.csv.{os.getpid()}.tmp"
+                    write_rows(detail, str(tmp_detail))
+                    os.replace(tmp_detail, ddir / "detail.csv")
 
                 # ---- 5. 算派生指标 + 记元数据 ----
                 # 这一趟把设备上的数据全拉下来了（下面 _write_progress 就写 finished=True）

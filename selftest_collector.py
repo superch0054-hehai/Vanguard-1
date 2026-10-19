@@ -727,6 +727,81 @@ def test_watch_channels(c: Checker) -> None:
          "★ 实际生效的通道 = 六颗（1/2/3 + 6/7/8）")
 
 
+def test_collect_atomic_rewrite(c: Checker) -> None:
+    """整份重拉（force=True）的落盘必须是「临时文件 → os.replace」。
+
+    钉住的事故：`collect()` 原来直接 `write_rows` 覆盖 steps.csv / detail.csv，
+    崩在中间会留下**半份明细**，而桶目录和水位仍指向这一轮 —— 从结果上看不出来。
+    本组用例同时给出反证：把 detail 改回直接覆盖，第二条（原文件字节不变）必须红。
+    """
+    import contextlib
+    import io
+
+    fake = FakeTransport()
+    fake.testid = "atomic"
+    fake.status = "finish"
+    fake.uploaded = 30
+    fake.detail_rows = 30
+    fake.complete = True
+    col = make_collector(fake)
+    col._wait_upload_complete = lambda ch, tid: True      # 只验落盘，不白等上传
+    ch = col.channels[0]
+    bkt = col.bucket_dir(ch, "atomic")
+    if bkt.exists():
+        shutil.rmtree(bkt)
+    bkt.mkdir(parents=True)
+    # 先放一份「旧桶」：整份重拉必须把它整体替换掉
+    (bkt / "detail.csv").write_text("seqid,cap\n1,1\n2,2\n", encoding="utf-8")
+    (bkt / "steps.csv").write_text("seqid,cycleid\n9,9\n", encoding="utf-8")
+
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        ok = col.collect(ch, force=True)
+    out = buf.getvalue()
+    c.ok(ok is True, "整份重拉返回 True", out)
+    c.eq(C.Collector._count_rows(bkt / "detail.csv"), fake.detail_rows,
+         "★ 重拉后明细 = 设备那份（30 行，旧 2 行被整体替换）")
+    c.eq(C.Collector._count_rows(bkt / "steps.csv"), 5,
+         "★ 重拉后工步层 = 设备那份（5 行）")
+    c.ok((bkt / "detail.csv").read_text(encoding="utf-8-sig").startswith("seqid"),
+         "★ 明细带表头（与 write_rows 的格式一致）")
+    leftover = sorted(p.name for p in bkt.iterdir() if p.name.endswith(".tmp"))
+    c.eq(leftover, [], "★★ 正常重拉后桶里没有 *.tmp 残留")
+
+    # ---- 失败路径：写 detail 的临时文件时崩 —— 原 detail.csv 一个字节都不许动 ----
+    original = b"seqid,cap\n7,777\n8,888\n"
+    (bkt / "detail.csv").write_bytes(original)
+    before = (bkt / "detail.csv").read_bytes()
+    real_write = C.write_rows
+
+    def boom(rows, path, fmt="csv"):
+        """只让 detail.csv 那次抛；且先把「半份」真写出去，模拟写到一半崩掉。
+
+        只按键名判断（detail.csv / detail.csv.<pid>.tmp），steps 走真实写入。
+        """
+        name = Path(path).name
+        if name.startswith("detail.csv"):
+            real_write(rows, path, fmt)
+            raise OSError("模拟：写 detail 临时文件时失败")
+        real_write(rows, path, fmt)
+
+    raised = None
+    C.write_rows = boom
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):
+            col.collect(ch, force=True)
+    except OSError as exc:
+        raised = exc
+    finally:
+        C.write_rows = real_write
+    c.ok(raised is not None, "★★ 落盘失败时异常向上抛（不静默吞掉）", repr(raised))
+    after = (bkt / "detail.csv").read_bytes()
+    c.ok(after == before,
+         "★★ 抛异常后原 detail.csv 字节与调用前完全相同（半份只留在 .tmp 里）",
+         f"{len(before)} → {len(after)} 字节")
+    c.ok(after == original, "★ 原 detail.csv 仍是调用前那份内容（没被写坏的半份顶替）")
+
+
 def main() -> int:
     if OUT.exists():
         shutil.rmtree(OUT)
@@ -853,6 +928,12 @@ def main() -> int:
     print("⑪ 去重判据（保第一份 / 两份逐字段相同 / 严格递增 / 幂等）")
     print(BAR)
     test_dedupe_rows(c)
+
+    print()
+    print(BAR)
+    print("⑫ 整份重拉的落盘（临时文件 → 原子替换，崩了不许留半份）")
+    print(BAR)
+    test_collect_atomic_rewrite(c)
 
     print()
     print(BAR)
