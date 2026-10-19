@@ -561,6 +561,48 @@ class Collector:
         with open(path, encoding="utf-8-sig", newline="") as fh:
             return max(0, sum(1 for _ in fh) - 1)
 
+    @staticmethod
+    def _last_seqid(path: Path) -> int | None:
+        """CSV 末行的 seqid（没有文件/没有数据行 → None）。只读末行也要整份扫：
+        这几万行顺序读只要十几毫秒，而"记住上次位置"又多一个会错的状态。"""
+        import csv as _csv
+        if not path.exists():
+            return None
+        last: int | None = None
+        with open(path, encoding="utf-8-sig", newline="") as fh:
+            for row in _csv.DictReader(fh):
+                raw = str(row.get("seqid") or "").strip()
+                if raw:
+                    last = int(float(raw))
+        return last
+
+    def bucket_invariant(self, ddir: Path) -> dict:
+        """追加前核对：**文件与水位必须是同一件事**。
+
+        2026-10-19 的事故：`_append_rows` 之后、`_write_progress` 之前被打断，
+        下一轮从旧水位重拉 —— detail.csv 里多了 2,962 行重复，而且从结果上看不出来。
+        三条检查都只读文件/水位，不猜：老桶缺新字段 → 跳过该项（兼容优先）。
+        """
+        ppath = ddir / "progress.json"
+        prog = self._read_progress(ppath)
+        if prog is None:
+            return {"ok": False, "reason": "水位文件损坏，拒绝追加（修好或删除后从头拉）"}
+        rows_file = self._count_rows(ddir / "detail.csv")
+        rows_wm = prog.get("rows_collected")
+        if rows_wm is not None and int(rows_wm) != rows_file:
+            return {"ok": False,
+                    "reason": f"明细 {rows_file} 行 ≠ 水位 {rows_wm} 行；该桶可能被中断过，"
+                              f"先跑 python 修桶_去重.py --channel … --testid … 核对"}
+        last_file = self._last_seqid(ddir / "detail.csv")
+        last_wm = prog.get("last_seqid")
+        if last_wm is not None and last_file is not None and int(last_wm) != last_file:
+            return {"ok": False, "reason": f"末行 seqid {last_file} ≠ 水位 {last_wm}（回跳）"}
+        steps_file = self._count_rows(ddir / "steps.csv")
+        steps_wm = prog.get("steps_rows")
+        if steps_wm is not None and int(steps_wm) != steps_file:
+            return {"ok": False, "reason": f"工步层 {steps_file} 行 ≠ 水位 {steps_wm} 行"}
+        return {"ok": True, "reason": ""}
+
     def _refresh_steps(self, ch: Channel, testid: str,
                        ddir: Path) -> list[dict[str, Any]]:
         """整份刷新桶里的工步层（它很小，覆盖写最省心），**返回工步行**。
@@ -573,7 +615,9 @@ class Collector:
         steps = NewareClient.parse_data(
             self.client.download_steplayer(ch, int(testid) if testid.isdigit() else 0, dcir=1))
         if steps:
-            write_rows(steps, str(ddir / "steps.csv"))
+            tmp = ddir / "steps.csv.tmp"
+            write_rows(steps, str(tmp))
+            os.replace(tmp, ddir / "steps.csv")
         return steps
 
     @staticmethod
@@ -630,15 +674,21 @@ class Collector:
         报告要靠它决定"要不要剔除被截断的末圈"，判错了就会出现
         "最新比容量骤降"的假象（实测踩过）。
         """
+        actual = Collector._count_rows(pdir / "detail.csv")
+        if int(rows_collected) != actual:
+            log(f"  [桶] 水位参数 {rows_collected} ≠ 明细实际 {actual} 行 —— 按实际写", "ERROR")
         prog = {
             "testid": testid,
-            "rows_collected": rows_collected,
+            "rows_collected": actual,
             "total_on_device": total_on_device,
             "finished": bool(finished),
             "updated_at": datetime.now().isoformat(timespec="seconds"),
+            "last_seqid": Collector._last_seqid(pdir / "detail.csv"),
+            "steps_rows": Collector._count_rows(pdir / "steps.csv"),
         }
-        (pdir / "progress.json").write_text(
-            json.dumps(prog, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+        tmp = pdir / "progress.json.tmp"
+        tmp.write_text(json.dumps(prog, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+        os.replace(tmp, pdir / "progress.json")
 
     def _manifest_upsert(self, ch: Channel, testid: str, ddir: Path,
                          steps: list[dict[str, Any]], barcode: str,
@@ -765,6 +815,13 @@ class Collector:
 
                 prog = self._read_progress(prog_path)
                 if prog is None:
+                    continue
+                # ★ 追加前不变量：文件与水位必须是同一件事。
+                #   2026-10-19 的事故就发生在这里：append 之后、写水位之前被打断，
+                #   下一轮从旧水位重拉 → detail.csv 多出 2,962 行重复，且从结果上看不出来。
+                inv = self.bucket_invariant(pdir)
+                if not inv["ok"]:
+                    log(f"  [桶] {ch.key}：{inv['reason']} —— 本轮拒绝追加", "ERROR")
                     continue
                 wm = int(prog.get("rows_collected", 0))
                 old_testid = prog.get("testid")

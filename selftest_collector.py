@@ -279,6 +279,54 @@ def test_incremental(c: Checker) -> None:
     print(f"  （live 区结构：{d.parent}）")
 
 
+def test_bucket_invariant(c: Checker) -> None:
+    """开工前的不变量：文件与水位必须是同一件事（10-2/264 的重复块就发生在这里）。"""
+    d = OUT / "channel=27-188-10-2" / "testid=inv"
+    if d.exists():
+        shutil.rmtree(d)
+    d.mkdir(parents=True)
+    col = make_collector(FakeTransport())
+
+    def put(rows=2, last=2, steps=1, wm=2, extra=None):
+        (d / "detail.csv").write_text(
+            "seqid,cap\n" + "".join(f"{i},{i}\n" for i in range(1, rows + 1)), encoding="utf-8")
+        (d / "steps.csv").write_text(
+            "seqid,cycleid\n" + "".join(f"{i},1\n" for i in range(1, steps + 1)), encoding="utf-8")
+        prog = {"rows_collected": wm, "last_seqid": last, "steps_rows": steps}
+        prog.update(extra or {})
+        (d / "progress.json").write_text(json.dumps(prog), encoding="utf-8")
+
+    put()
+    c.ok(col.bucket_invariant(d)["ok"], "不变量：行数 / 末行 seqid / 工步行数全对上 → 放行")
+
+    put(wm=1)
+    r = col.bucket_invariant(d)
+    c.ok(not r["ok"] and "明细" in r["reason"], "★★ 文件 2 行 ≠ 水位 1 → 拒绝（消息点名行数）", str(r))
+    c.ok("修桶_去重.py" in r["reason"], "★ 拒绝时给出处置命令（不是只说'不一致'）", str(r))
+
+    put(last=1)
+    r = col.bucket_invariant(d)
+    c.ok(not r["ok"] and "seqid" in r["reason"], "★★ 末行 seqid 2 ≠ 水位 1（回跳）→ 拒绝", str(r))
+
+    put(steps=1, extra={"steps_rows": 2})
+    r = col.bucket_invariant(d)
+    c.ok(not r["ok"] and "工步" in r["reason"], "★★ 工步层 1 行 ≠ 水位 2 → 拒绝", str(r))
+
+    # 老桶：没有新字段 → 视为"不知道"，不猜不拦
+    (d / "progress.json").write_text(json.dumps({"rows_collected": 2}), encoding="utf-8")
+    c.ok(col.bucket_invariant(d)["ok"], "★ 老桶缺 last_seqid/steps_rows → 跳过对应检查（兼容优先）")
+
+    (d / "progress.json").write_text("{坏了", encoding="utf-8")
+    c.ok(not col.bucket_invariant(d)["ok"], "★ 水位文件损坏 → 拒绝追加")
+
+    # _write_progress：以文件实际为准，并把两个新字段写进去
+    put()
+    col._write_progress(d, "inv", 999, 999, False)
+    prog = json.loads((d / "progress.json").read_text(encoding="utf-8"))
+    c.eq(prog["rows_collected"], 2, "★★ 传错行数（999）→ 按文件实际 2 写（日志同时报错）")
+    c.eq(prog["last_seqid"], 2, "★ progress 记下末行 seqid")
+    c.eq(prog["steps_rows"], 1, "★ progress 记下工步层行数")
+
 
 def test_watch_channels(c: Checker) -> None:
     """不填 --channels 时**只准扫本项目这六颗**。
@@ -395,6 +443,12 @@ def main() -> int:
     print("⑦ 每日增量读取（live 区）—— 不等测试结束也能拿数据")
     print(BAR)
     test_incremental(c)
+
+    print()
+    print(BAR)
+    print("⑧ 桶的不变量（文件与水位必须是同一件事）")
+    print(BAR)
+    test_bucket_invariant(c)
 
     print()
     print(BAR)
