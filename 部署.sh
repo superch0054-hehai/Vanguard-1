@@ -68,7 +68,9 @@ ENTRY="换通道出报告.sh"
 #   文件都必须进清单**；加文件后请 grep 一遍确认它在清单里。
 # ★ 2026-10-18：td_start.sh / td_stop.sh 是 TDengine 用户态起停入口；
 #   td_common.sh 是它们共用的"认进程"判据（唯一出处），三个必须一起到盒子。
-ROOT_SH="service.sh td_start.sh td_stop.sh td_common.sh"
+# ★ 2026-10-20：td_backup.sh 是 TDengine 备份入口（taosdump 备份 batterylab，
+#   保留最近 4 份），同样必须随部署到盒子 —— 否则"备份没人做、从结果上看不出来"。
+ROOT_SH="service.sh td_start.sh td_stop.sh td_common.sh td_backup.sh"
 
 die() { echo "❌ $*" >&2; exit 1; }
 step() { echo; echo "── $* ──"; }
