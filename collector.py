@@ -171,6 +171,39 @@ def dataset_dir(root: Path, ch: Channel, testid: str) -> Path:
     return channel_dir(root, ch) / f"testid={testid}"
 
 
+def dedupe_detail_rows(rows: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], dict]:
+    """按 seqid 保**第一份**：恢复「文件顺序 = seqid 顺序」这个只追加前提。
+
+    两道保险：① 同一 seqid 的两份必须逐字段相同，不同就整体拒绝（不猜该留哪份）；
+    ② 保留下来的 seqid 必须严格递增。返回 (保留行, 说明)。
+    """
+    seen: dict[int, dict[str, Any]] = {}
+    kept: list[dict[str, Any]] = []
+    dropped: list[int] = []
+    for i, row in enumerate(rows, start=2):
+        raw = str(row.get("seqid") or "").strip()
+        try:
+            sid = int(float(raw))
+        except ValueError:
+            return [], {"ok": False, "reason": f"第 {i} 行 seqid 不是数字：{raw!r}"}
+        first = seen.get(sid)
+        if first is not None:
+            if first != row:
+                fields = sorted(k for k in set(first) | set(row) if first.get(k) != row.get(k))
+                return [], {"ok": False,
+                            "reason": f"seqid {sid} 的两份不相同（字段 {fields[:5]}），拒绝去重"}
+            dropped.append(sid)
+        else:
+            seen[sid] = row
+            kept.append(row)
+    ids = [int(float(str(r["seqid"]).strip())) for r in kept]
+    if ids != sorted(set(ids)):
+        return [], {"ok": False, "reason": "保留下来的 seqid 不是严格递增"}
+    return kept, {"ok": True, "dropped": len(dropped),
+                  "dropped_first": dropped[0] if dropped else None,
+                  "dropped_last": dropped[-1] if dropped else None}
+
+
 class Manifest:
     """索引：每份数据集一行 JSON，方便后续检索和追溯。
 

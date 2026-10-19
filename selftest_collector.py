@@ -628,6 +628,24 @@ def test_bucket_lock(c: Checker) -> None:
     c.ok("dry-run" in out, "★ 日志说明这是 dry-run", out)
 
 
+def test_dedupe_rows(c: Checker) -> None:
+    """去重判据：保第一份、两份必须逐字段相同、结果严格递增、幂等。"""
+    rows = [{"seqid": str(i), "cap": str(i)} for i in range(1, 11)]
+    rows += [{"seqid": str(i), "cap": str(i)} for i in range(4, 16)]
+    kept, info = C.dedupe_detail_rows(rows)
+    c.eq(len(kept), 15, "去重：[1..10]+[4..15] → 保留 15 行")
+    c.eq(info["dropped"], 7, "去掉 7 行重复（4..10 各两份）")
+    c.eq([r["seqid"] for r in kept], [str(i) for i in range(1, 16)],
+         "★★ 保第一份：seqid 1..15，顺序不变")
+    kept2, info2 = C.dedupe_detail_rows(kept)
+    c.eq(info2["dropped"], 0, "幂等：再跑一次不再删")
+
+    bad = [dict(r) for r in rows]
+    bad[10]["cap"] = "999"          # 第二份 seqid=4 与第一份不同
+    kept3, info3 = C.dedupe_detail_rows(bad)
+    c.ok((not info3["ok"]) and kept3 == [], "★★ 两份不相同 → 整体拒绝，一行都不删", str(info3))
+
+
 def test_watch_channels(c: Checker) -> None:
     """不填 --channels 时**只准扫本项目这六颗**。
 
@@ -761,6 +779,12 @@ def main() -> int:
     print("⑩ 桶级互斥（服务与 --incremental-now 不许同时写同一个桶）")
     print(BAR)
     test_bucket_lock(c)
+
+    print()
+    print(BAR)
+    print("⑪ 去重判据（保第一份 / 两份逐字段相同 / 严格递增 / 幂等）")
+    print(BAR)
+    test_dedupe_rows(c)
 
     print()
     print(BAR)
