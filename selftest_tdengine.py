@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""第 13 套自检：td_ingest（TDengine 边端入库的主键规则 + REST 客户端）—— 全程离线可跑。
+"""第 13 套自检：td_ingest（TDengine 边端入库的主键规则 + REST 客户端）+ td_export（交得出去的那份）—— 全程离线可跑。
 
 为什么单独一套、而且值得用**真样品**：
   · 主键规则（`atime` 秒 ×1000 + 该秒内行序）是整条入库链的生死线 —— 规则错了会**丢点**，
@@ -18,13 +18,17 @@
   · ⑫ 三条"静默重复"的守卫 + 半灌自愈（pending）+ **COUNT 自核本身**会抛。
   · ⑬ CLI/口令文件（`--password-file`、`--ledger` 绝对化、BOX_ID 默认）。
   · ⑭ `td_common.sh` 的纯 shell 逻辑（打桩跑真代码）：wait_live 提前 break、端口必须真监听、端口单一出处。
+  · ⑮ `td_export`（交得出去的那份）：产物命名 / 元数据键齐全 / ts 唯一单调 / 圈号按工步方向序列
+    重算（真夹具 64..78）/ 两次导出字节相同（gzip mtime 固定）/ catalog 幂等 / 空桶拒绝。
 
     python selftest_tdengine.py
 """
 
 import base64
 import contextlib
+import csv
 import datetime
+import gzip
 import hashlib
 import io
 import json
@@ -38,6 +42,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from selftest_console import Checker
+import probe
 import td_ingest as T
 
 BAR = "=" * 66
@@ -1037,6 +1042,214 @@ echo "F ports=$TD_TAOSD_PORT/$TD_ADAPTER_PORT"
     return c.report()
 
 
+def _read_rows(p: Path) -> list:
+    """读一份 CSV（utf-8-sig + newline=""，与 td_ingest.bucket_rows 同一读法）—— 只给测试里用。"""
+    with open(p, encoding="utf-8-sig", newline="") as f:
+        return list(csv.DictReader(f))
+
+
+def test_export() -> int:
+    """⑮ td_export：桶 → 自描述 ndjson.gz + meta.json + catalog.jsonl（真夹具 13,436 行，全程离线）。"""
+    c = Checker()
+    print(BAR); print("⑮ td_export：产物命名 / 元数据齐全 / ts 唯一单调 / 圈号重算 64..78 / 字节可重放 / catalog 幂等")
+    print(BAR)
+
+    try:
+        import td_export as E
+    except ImportError as exc:              # TDD 的第一条红：模块还不存在
+        c.ok(False, "★ td_export 模块存在（还没有就是 TDD 的第一条红）", f"import 失败：{exc}")
+        return c.report()
+
+    need_api = ("export_bucket", "cycle_no_of_rows", "COLUMNS", "EXPORTER_VERSION", "TdError")
+    c.ok(all(hasattr(E, n) for n in need_api),
+         "★ 对外接口齐全（export_bucket / cycle_no_of_rows / COLUMNS / EXPORTER_VERSION / TdError）",
+         str([n for n in need_api if not hasattr(E, n)]))
+    c.ok(getattr(E, "TdError", None) is T.TdError,
+         "★★ TdError **复用 td_ingest 的那个**（不是自己再养一个：调用方 except 的必须是同一个类）",
+         str(getattr(E, "TdError", None)))
+
+    # ★ 部署清单的断言只在**本地**能查：`部署.sh` 是本地工具、按约定**不上盒子**，
+    #   缺文件时显式 SKIP（与 ⑪ 里 ROOT_SH 那条同一惯例）。
+    deploy_p = HERE / "部署.sh"
+    if deploy_p.is_file():
+        deploy = deploy_p.read_text(encoding="utf-8", errors="replace")
+        m = re.search(r'^RUNTIME_PY="(.*?)"', deploy, re.M | re.S)
+        names = m.group(1).split() if m else []
+        c.ok("td_export.py" in names,
+             "★★ 部署.sh 的 `RUNTIME_PY=\"…\"` 里有 td_export.py（盒子要用的文件必须进清单）",
+             str(names))
+    else:
+        print("  SKIP  本地没有 部署.sh（盒子上按约定不带它），跳过 RUNTIME_PY 清单检查")
+
+    if not FIXTURE.is_dir():
+        print(f"  SKIP  真夹具不在（{FIXTURE}）—— 盒子上没有 dev_data，按 ⑬/㉟ 的惯例跳过")
+        return c.report()
+
+    # ★ 期望值不从被测代码里取：manifest 那一行在这里**独立**再读一遍（两份账各自算）
+    man = [json.loads(ln) for ln in (HERE / "dev_data" / "manifest.jsonl")
+           .read_text(encoding="utf-8").splitlines() if ln.strip()]
+    man_row = [r for r in man if r.get("channel") == "27-188-10-4" and str(r.get("testid")) == "266"][-1]
+
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        out1 = root / "out1"
+        stat = E.export_bucket(FIXTURE, out1, "box-ty1200")
+        gz = out1 / "box-ty1200__10-4__t266.ndjson.gz"
+        meta_p = out1 / "box-ty1200__10-4__t266.meta.json"
+
+        # ── ① 命名与产物 ────────────────────────────────────────────────────────────
+        c.ok(gz.is_file() and meta_p.is_file(),
+             "①a 产物名 = `<box_id>__<短通道>__t<testid>.ndjson.gz` + 同名 `.meta.json`（短通道 10-4）",
+             str(sorted(p.name for p in out1.iterdir())) if out1.is_dir() else "输出目录都没建")
+        c.ok((out1 / "catalog.jsonl").is_file(),
+             "①b 同目录还有 catalog.jsonl（桶 → 产物的索引）",
+             str(sorted(p.name for p in out1.iterdir())) if out1.is_dir() else "")
+        c.ok(stat.get("rows") == FIXTURE_ROWS and stat.get("file") == gz.name,
+             f"①c export_bucket 返回 rows={FIXTURE_ROWS} 与产物名",
+             str({k: stat.get(k) for k in ("rows", "file")}))
+        out4 = root / "out4"
+        E.export_bucket(FIXTURE, out4, "box-x9")
+        c.ok((out4 / "box-x9__10-4__t266.ndjson.gz").is_file(),
+             "①d 换 box_id → 产物名跟着变（跨边端合并要的全局标识就在名字里）",
+             str(sorted(p.name for p in out4.iterdir())) if out4.is_dir() else "")
+
+        # ── ② 元数据：必带键一个不缺 + 跟着数据走 ────────────────────────────────────
+        meta = json.loads(meta_p.read_text(encoding="utf-8"))
+        need = ("box_id", "channel", "testid", "rows", "ts_basis", "cycle_rule",
+                "retention_baseline_cycle", "units", "parser_version", "collected_at",
+                "finished", "exported_at", "source_bucket", "sha256", "exporter_version")
+        missing = [k for k in need if k not in meta]
+        c.ok(not missing, f"②a 元数据 {len(need)} 个必带键一个不缺（少一个就红）", f"缺：{missing}")
+        c.ok(meta.get("rows") == FIXTURE_ROWS,
+             f"②b rows == {FIXTURE_ROWS}", str(meta.get("rows")))
+        c.ok(meta.get("retention_baseline_cycle") == 4
+             and getattr(E, "RETENTION_BASELINE_CYCLE", None) == 4
+             and E.RETENTION_BASELINE_CYCLE == probe.RETENTION_BASELINE_CYCLE,
+             "②c retention_baseline_cycle = 4（保持率基准圈，与 probe.RETENTION_BASELINE_CYCLE 同口径 —— "
+             "改基准圈要三处一起改）",
+             str([meta.get("retention_baseline_cycle"), getattr(E, "RETENTION_BASELINE_CYCLE", None),
+                  probe.RETENTION_BASELINE_CYCLE]))
+        tb = str(meta.get("ts_basis") or "")
+        c.ok("UTC+8" in tb and "行序" in tb and "采样" in tb,
+             "②d ts_basis 写明 UTC+8 且亚秒位是**行序**（不是采样时刻）", tb)
+        units = meta.get("units") or {}
+        us = " ".join(f"{k}={v}" for k, v in units.items()) if isinstance(units, dict) else str(units)
+        c.ok(isinstance(units, dict) and all(u in us for u in ("mA", "mAh", "mWh", "mΩ", "ms")),
+             "②e units 写清 mA / mAh / mWh / mΩ / ms", us[:120])
+        c.ok(meta.get("parser_version") == man_row.get("parser_version")
+             and meta.get("collected_at") == man_row.get("collected_at"),
+             "②f parser_version / collected_at 跟着数据走（与 manifest 那一行逐字相同）",
+             str({k: meta.get(k) for k in ("parser_version", "collected_at")}))
+        c.ok(meta.get("box_id") == "box-ty1200" and meta.get("channel") == "27-188-10-4"
+             and str(meta.get("testid")) == "266" and meta.get("finished") is True
+             and meta.get("exporter_version") == E.EXPORTER_VERSION,
+             "②g box_id / channel 全名 / testid / finished 都写对，且带 exporter_version",
+             str({k: meta.get(k) for k in ("box_id", "channel", "testid", "finished")}))
+        c.ok(meta.get("sha256") == hashlib.sha256(gz.read_bytes()).hexdigest(),
+             "②h meta 的 sha256 = 产物字节的 sha256（测试里把文件重新读一遍独立算）",
+             str(meta.get("sha256"))[:20])
+
+        # ── ③ 逐点：列固定、ts 唯一且严格单调、数值类型 ──────────────────────────────
+        raw = gzip.decompress(gz.read_bytes()).decode("utf-8")
+        lines = [ln for ln in raw.splitlines() if ln]
+        c.ok(len(lines) == FIXTURE_ROWS,
+             f"③a 解压后正好 {FIXTURE_ROWS} 行（一行一个点）", str(len(lines)))
+        pts = [json.loads(ln) for ln in lines]
+        c.ok(list(pts[0].keys()) == list(E.COLUMNS) and "atime" not in pts[0] and "dbc" not in pts[0],
+             "③b 列固定且顺序 = COLUMNS（`atime`/`dbc` 不入）", str(list(pts[0].keys())))
+        ts = [p["ts"] for p in pts]
+        c.ok(len(set(ts)) == len(ts) and all(ts[i] < ts[i + 1] for i in range(len(ts) - 1)),
+             "★★ ③c ts **唯一且严格单调**（重放不丢点、不撞键）",
+             f"{len(ts) - len(set(ts))} 个重复")
+        c.ok(isinstance(pts[0]["ts"], int) and isinstance(pts[0]["volt"], float)
+             and isinstance(pts[0]["steptype"], str) and isinstance(pts[0]["seqid"], int),
+             "③d 数值是数字类型（不许整列塞成字符串）",
+             str({k: type(v).__name__ for k, v in pts[0].items()}))
+        drows = T.bucket_rows(FIXTURE)                 # 夹具自己再读一遍（不经过 td_export）
+        c.ok(ts[0] == T.ts_ms(drows[0]["atime"], 0),
+             "③e 第一行的 ts = atime 秒×1000 + 秒内行序 0（主键口径复用 td_ingest）",
+             f"ts={ts[0]} 期望={T.ts_ms(drows[0]['atime'], 0)}")
+
+        # ── ④ 圈号：按工步方向序列重算（切片上必须给绝对圈号） ──────────────────────
+        cn = [p["cycle_no"] for p in pts]
+        c.ok(max(cn) == 78 and len(set(cn)) == 15,
+             "★★ ④a 圈号按工步方向序列重算：**最大 78、不同值 15**"
+             "（真夹具是整桶 78 圈的尾部切片）",
+             f"max={max(cn)} distinct={len(set(cn))}")
+        c.ok(min(cn) == 64 and sorted(set(cn)) == list(range(64, 79)),
+             "★★ ④b 切片落在 **64..78**（绝对圈号来自 steps.csv 的工步序列，"
+             "不是只按明细重算的 1..15）", str(sorted(set(cn))))
+        c.ok(all(cn[i] <= cn[i + 1] for i in range(len(cn) - 1)),
+             "★ ④c 圈号沿行序不回退（末圈出界/串圈会当场看出来）",
+             f"首个回退位置：{[i for i in range(len(cn) - 1) if cn[i] > cn[i + 1]][:3]}")
+        srows = _read_rows(FIXTURE / "steps.csv")
+        c.ok(E.cycle_no_of_rows(drows, srows) == cn,
+             "★ ④d cycle_no_of_rows(明细行, 工步表行) 与产物里的 cycle_no 列**逐行相同**（只有一处口径）",
+             "两处算出来不一样")
+        _expect_td(c, "不给工步表就要绝对圈号（只按明细重算会整体少一个偏移）",
+                   lambda: E.cycle_no_of_rows(drows), "工步")
+
+        # ── ⑤ 确定性：同一份桶导出两次，字节必须完全相同 ────────────────────────────
+        out2 = root / "out2"
+        E.export_bucket(FIXTURE, out2, "box-ty1200")
+        gz2 = out2 / gz.name
+        b1, b2 = gz.read_bytes(), gz2.read_bytes()
+        c.ok(b1 == b2 and len(b1) > 0,
+             "★★ ⑤ 同一份桶导出两次 → ndjson.gz **字节完全相同**（gzip 的 mtime 必须固定成 0）",
+             f"{len(b1)} vs {len(b2)} 字节；前 20 字节 {b1[:20]!r} / {b2[:20]!r}")
+        meta2 = json.loads((out2 / meta_p.name).read_text(encoding="utf-8"))
+        c.ok(meta2["sha256"] == meta["sha256"],
+             "★ ⑤b 两次的 sha256 也相同（内容的账，不只是文件长的账）",
+             f"{meta['sha256'][:16]} vs {meta2['sha256'][:16]}")
+
+        # ── ⑥ catalog 幂等：按 key 覆盖那一行，不是无条件追加 ───────────────────────
+        E.export_bucket(FIXTURE, out1, "box-ty1200")       # 第二次写**同一个目录**
+        cat = [json.loads(ln) for ln in (out1 / "catalog.jsonl")
+               .read_text(encoding="utf-8").splitlines() if ln.strip()]
+        c.ok(len(cat) == 1 and cat[0].get("key") == "box-ty1200|27-188-10-4|266",
+             "★★ ⑥a 同一个 key 导两次 → catalog.jsonl 只有**一行**（按 key 覆盖）",
+             f"{len(cat)} 行：{[r.get('key') for r in cat]}")
+        c.ok(all(k in cat[0] for k in ("key", "file", "sha256", "rows", "exported_at"))
+             and cat[0]["sha256"] == meta["sha256"] and cat[0]["rows"] == FIXTURE_ROWS
+             and cat[0]["file"] == gz.name,
+             "★ ⑥b catalog 行里有 key / 文件 / sha256 / rows / exported_at，且与 meta 对得上",
+             str(cat[0]))
+        out5 = root / "out5"
+        out5.mkdir(parents=True, exist_ok=True)
+        (out5 / "catalog.jsonl").write_text(
+            json.dumps({"key": "box-ty1200|27-188-10-2|999", "file": "x.ndjson.gz"}) + "\n",
+            encoding="utf-8")
+        E.export_bucket(FIXTURE, out5, "box-ty1200")
+        cat5 = [json.loads(ln) for ln in (out5 / "catalog.jsonl")
+                .read_text(encoding="utf-8").splitlines() if ln.strip()]
+        c.ok(len(cat5) == 2 and {r["key"] for r in cat5}
+             == {"box-ty1200|27-188-10-2|999", "box-ty1200|27-188-10-4|266"},
+             "★★ ⑥c 覆盖只针对**同一个 key**：别的桶那一行原样留着（不误删、也不重复）",
+             str([r["key"] for r in cat5]))
+        out6 = root / "out6"
+        out6.mkdir(parents=True, exist_ok=True)
+        (out6 / "catalog.jsonl").write_text("{oops\n", encoding="utf-8")
+        _expect_td(c, "catalog.jsonl 里有读不出来的行（不许当空目录静默丢掉别人的账）",
+                   lambda: E.export_bucket(FIXTURE, out6, "box-ty1200"), "catalog")
+
+        # ── ⑦ 空桶必须拒绝 ─────────────────────────────────────────────────────────
+        empty = root / "empty" / "channel=27-188-10-4" / "testid=267"
+        empty.mkdir(parents=True)
+        (empty / "detail.csv").write_text(
+            "seqid,stepid,cycleid,steptype,testtime,atime,volt,curr,cap,eng,CPU,dbc\n",
+            encoding="utf-8-sig")      # ★ 只有表头
+        (empty / "steps.csv").write_text(
+            "startseqid,endseqid,stepindex,stepid,cycleid,steptype\n1,10,1,1,1,dc\n", encoding="utf-8-sig")
+        _expect_td(c, "空桶（detail.csv 只有表头）",
+                   lambda: E.export_bucket(empty, root / "out7", "box-ty1200"), "没有数据行")
+        c.ok(not (root / "out7" / "box-ty1200__10-4__t267.ndjson.gz").exists()
+             and not (root / "out7" / "box-ty1200__10-4__t267.meta.json").exists(),
+             "★ ⑦b 空桶被拒时**一份产物都不落盘**（不许留下看着像成品的东西）",
+             str(sorted(p.name for p in (root / "out7").iterdir()))
+             if (root / "out7").is_dir() else "连目录都没建")
+    return c.report()
+
+
 def test_start_stop_scripts() -> int:
     """⑪ 起停脚本：用户态、按 pidfile + /proc 核对、**绝不按命令行批量杀**（禁止项这条能红）。"""
     c = Checker()
@@ -1147,14 +1360,14 @@ def test_start_stop_scripts() -> int:
 TESTS = (test_ts_rule, test_bucket_rows_rejects_seqid_break, test_rest_sql_against_fake_adapter,
          test_ingest_flow_on_fake_adapter, test_ts_mode_and_loud_errors,
          test_duplicate_guards_and_pending_resume, test_cli_and_password_file,
-         test_start_stop_scripts, test_common_shell_logic)
+         test_start_stop_scripts, test_common_shell_logic, test_export)
 
 
 def main() -> int:
     rcs = [t() for t in TESTS]
     print()
     print(BAR)
-    print("第 13 套自检（td_ingest）汇总：" + ("全部通过 ✅" if not any(rcs) else "有失败项 ❌"))
+    print("第 13 套自检（td_ingest + td_export）汇总：" + ("全部通过 ✅" if not any(rcs) else "有失败项 ❌"))
     print(BAR)
     return 1 if any(rcs) else 0
 
