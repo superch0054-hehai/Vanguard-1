@@ -1250,6 +1250,167 @@ def test_export() -> int:
     return c.report()
 
 
+def _stdout_of(fn) -> tuple:
+    """跑一个会打印的函数，把 stdout/stderr 一起收下来（--all/--check 的 CLI 用例用）。
+
+    ★ argparse 的 `--all` 还不存在时会 `SystemExit(2)`：这里统一折成 rc，
+      免得测试函数自己崩掉、把"还没实现"误报成"某项通过"。
+    """
+    buf = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+            rc = fn()
+    except SystemExit as exc:                 # argparse 的 error/退出
+        rc = int(exc.code or 0)
+    return rc, buf.getvalue()
+
+
+def test_export_all_and_check() -> int:
+    """⑯ td_export `--all` / `--check`：单桶失败不中断、三方对账、库行数被改小能发现。
+
+    夹具（全部在临时目录里造，不碰真桶）：
+      · A = 真夹具原样复制（明细是**尾部切片**，steps.csv 是全量）→ 导出能算出绝对圈号 64..78；
+      · B = 同一份明细 + **裁到同区间的 steps.csv** → 属于"整桶覆盖"，`--check` 要对四指标；
+      · C = 只有 detail.csv、没有 steps.csv → `--all` 里必须**只失败它一个**。
+    """
+    c = Checker()
+    print(BAR); print("⑯ td_export --all / --check：坏桶不中断 / ndjson↔库↔桶 三方对账 / 四指标 / rc")
+    print(BAR)
+
+    try:
+        import td_export as E
+    except ImportError as exc:
+        c.ok(False, "★ td_export 模块存在", f"import 失败：{exc}")
+        return c.report()
+
+    need_api = ("export_all", "scan_buckets", "check_export")
+    missing = [n for n in need_api if not hasattr(E, n)]
+    c.ok(not missing, "★ --all/--check 的接口齐全（scan_buckets / export_all / check_export）",
+         f"缺：{missing}")
+
+    if not FIXTURE.is_dir():
+        print(f"  SKIP  真夹具不在（{FIXTURE}）—— 盒子上没有 dev_data，按惯例跳过")
+        return c.report()
+
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        data = root / "data"
+        a = data / "channel=27-188-10-4" / "testid=266"
+        b = data / "channel=27-188-10-2" / "testid=244"
+        bad = data / "channel=27-188-10-3" / "testid=245"
+        for d in (a, b):
+            d.mkdir(parents=True, exist_ok=True)
+        bad.mkdir(parents=True)
+        for name in ("detail.csv", "progress.json"):
+            shutil.copy2(FIXTURE / name, a / name)
+            shutil.copy2(FIXTURE / name, b / name)
+        shutil.copy2(FIXTURE / "detail.csv", bad / "detail.csv")   # ★ 故意缺 steps.csv
+        shutil.copy2(FIXTURE / "steps.csv", a / "steps.csv")
+        srows = _read_rows(FIXTURE / "steps.csv")
+        lo, hi = 28386, 41821          # 夹具明细的 seqid 区间（= 尾部切片）
+        trim = [r for r in srows if int(r["endseqid"]) >= lo and int(r["startseqid"]) <= hi]
+        cols = list(srows[0].keys())
+        b_steps = ",".join(cols) + "\n" + "".join(
+            ",".join(str(r[k]) for k in cols) + "\n" for r in trim)
+        (b / "steps.csv").write_text(b_steps, encoding="utf-8-sig")
+        (data / "manifest.jsonl").write_text("\n".join(json.dumps(r) for r in (
+            {"channel": "27-188-10-4", "testid": "266",
+             "dir": "data/channel=27-188-10-4/testid=266",
+             "parser_version": "test-1", "collected_at": "2026-10-18 00:00:00"},
+            {"channel": "27-188-10-2", "testid": "244",
+             "dir": "data/channel=27-188-10-2/testid=244",
+             "parser_version": "test-1", "collected_at": "2026-10-18 00:00:00"},
+            {"channel": "27-188-10-3", "testid": "245",
+             "dir": "data/channel=27-188-10-3/testid=245",
+             "parser_version": "test-1", "collected_at": "2026-10-18 00:00:00"},
+        )) + "\n", encoding="utf-8")
+
+        # ── ① --all：坏桶只失败它自己 ────────────────────────────────────────────────
+        out = root / "out"
+        res = E.export_all(data, out, "box-ty1200")
+        c.ok(res.get("ok") == 2 and res.get("failed") == 1,
+             "★★ --all：2 个桶成功、1 个坏桶失败（单个失败**不中断**其他桶）",
+             str({k: res.get(k) for k in ("ok", "failed")}))
+        errs = " ".join(str(e) for e in res.get("errors") or [])
+        c.ok("steps.csv" in errs and "245" in errs,
+             "★ 失败原因逐个说清（缺 steps.csv、点名 channel/testid）", errs[:160])
+        c.ok((out / "box-ty1200__10-4__t266.ndjson.gz").is_file()
+             and (out / "box-ty1200__10-2__t244.ndjson.gz").is_file(),
+             "★★ 坏桶之后的桶照样导出（两个好的产物都在）",
+             str(sorted(p.name for p in out.iterdir())) if out.is_dir() else "输出目录都没建")
+        c.ok(not (out / "box-ty1200__10-3__t245.ndjson.gz").exists(),
+             "★ 坏桶**一份产物都不落盘**", str(sorted(p.name for p in out.iterdir())))
+        cat = [json.loads(ln) for ln in (out / "catalog.jsonl").read_text(encoding="utf-8").splitlines()
+               if ln.strip()]
+        c.ok({r.get("key") for r in cat} == {"box-ty1200|27-188-10-4|266",
+                                            "box-ty1200|27-188-10-2|244"},
+             "★ catalog 里只有成功的那两个 key（坏桶不留半条账）", str([r.get("key") for r in cat]))
+        rc_all, txt_all = _stdout_of(lambda: E.main([
+            "--all", "--data-dir", str(data), "--out", str(root / "out_rc"),
+            "--box-id", "box-ty1200"]))
+        c.ok(rc_all != 0 and '"failed":1' in txt_all.replace(" ", ""),
+             "★★ --all 有失败 → 退出码非 0，且汇总里 failed=1", f"rc={rc_all} {txt_all[-120:]}")
+
+        # ── ② --check：三方一致 → rc=0；四指标对账（B 是整桶覆盖、A 是切片） ─────────
+        srv, base, state = _start_fake_adapter()
+        try:
+            sub_a = T.subtable_name("box-ty1200", 27, 188, 10, 4, "266")
+            sub_b = T.subtable_name("box-ty1200", 27, 188, 10, 2, "244")
+            state["tables"][sub_a] = FIXTURE_ROWS
+            state["tables"][sub_b] = FIXTURE_ROWS
+            rc_ok, txt_ok = _stdout_of(lambda: E.main([
+                "--check", "--out", str(out), "--base", base,
+                "--user", "root", "--password", "pw"]))
+            c.ok(rc_ok == 0, "★★ --check 三方逐一对上 → rc=0",
+                 f"rc={rc_ok} {txt_ok[-200:]}")
+            c.ok('"ok":true' in txt_ok.replace(" ", ""),
+                 "★ 每个 key 都报 ok=true（不是只报一个总账）", txt_ok[-200:])
+            c.ok('"baseline_cap_mah":0.528926' in txt_ok.replace(" ", ""),
+                 "★★ 整桶覆盖的 B 真做了四指标对账（第 4 圈 0.528926 与 probe 同口径）",
+                 txt_ok[-300:])
+            c.ok('"cycle_count":15' in txt_ok.replace(" ", ""),
+                 "★ 四指标之一：圈数 15（与 probe 对同一段工步表算出来的一致）", txt_ok[-300:])
+            c.ok('"metrics":{"checked":false' in txt_ok.replace(" ", "")
+                 or '"checked":false' in txt_ok.replace(" ", ""),
+                 "★ A 是尾部切片 → 四指标显式**不做**（写明原因，不静默跳过）", txt_ok[-300:])
+
+            # ── ③ 四指标被改坏 → 必须发现（只改桶里的 steps.csv，导出文件不动） ────────
+            steps_p = b / "steps.csv"
+            orig_steps = steps_p.read_text(encoding="utf-8-sig")
+            rows2 = _read_rows(steps_p)
+            for r in rows2:
+                if r["steptype"] in ("dc", "cc"):
+                    r["cap"] = str(float(r["cap"]) + 1e-3)
+            steps_p.write_text(",".join(cols) + "\n" + "".join(
+                ",".join(str(r[k]) for k in cols) + "\n" for r in rows2), encoding="utf-8-sig")
+            rc_m, txt_m = _stdout_of(lambda: E.main([
+                "--check", "--out", str(out), "--base", base,
+                "--user", "root", "--password", "pw"]))
+            c.ok(rc_m != 0 and "四指标" in txt_m,
+                 "★★ 桶里工步的 cap 被改（导出文件不动）→ 四指标对账必须发现并 rc 非 0",
+                 f"rc={rc_m} {txt_m[-240:]}")
+            steps_p.write_text(orig_steps, encoding="utf-8-sig")
+
+            # ── ④ 库行数被故意改小 → 必须发现并 rc 非 0 ─────────────────────────────
+            state["tables"][sub_a] = FIXTURE_ROWS - 1
+            rc_bad, txt_bad = _stdout_of(lambda: E.main([
+                "--check", "--out", str(out), "--base", base,
+                "--user", "root", "--password", "pw"]))
+            c.ok(rc_bad != 0,
+                 "★★ 库里 COUNT(*) 比导出行数少 1 → --check 退出码非 0（不许当通过）",
+                 f"rc={rc_bad}")
+            flat = txt_bad.replace(" ", "")
+            c.ok("27-188-10-4|266" in flat and f'"rows_db":{FIXTURE_ROWS - 1}' in flat
+                 and f'"rows_file":{FIXTURE_ROWS}' in flat,
+                 "★ 差异打印得出来（点名 key，并列出 file / db 两个数）", txt_bad[-300:])
+            c.ok('"failed":1' in flat and '"ok":false' in flat,
+                 "★ 汇总里 failed=1、该 key ok=false", txt_bad[-200:])
+        finally:
+            srv.shutdown()
+            srv.server_close()
+    return c.report()
+
+
 def test_start_stop_scripts() -> int:
     """⑪ 起停脚本：用户态、按 pidfile + /proc 核对、**绝不按命令行批量杀**（禁止项这条能红）。"""
     c = Checker()
@@ -1360,7 +1521,8 @@ def test_start_stop_scripts() -> int:
 TESTS = (test_ts_rule, test_bucket_rows_rejects_seqid_break, test_rest_sql_against_fake_adapter,
          test_ingest_flow_on_fake_adapter, test_ts_mode_and_loud_errors,
          test_duplicate_guards_and_pending_resume, test_cli_and_password_file,
-         test_start_stop_scripts, test_common_shell_logic, test_export)
+         test_start_stop_scripts, test_common_shell_logic, test_export,
+         test_export_all_and_check)
 
 
 def main() -> int:

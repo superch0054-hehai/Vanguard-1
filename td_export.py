@@ -33,10 +33,18 @@ CSV + 一堆列；要交给云端 / 别的边端去合并，必须有一份**字
   manifest 里没有这个桶 / catalog 读不出来 …）。不做任何"算不出来就少写一列"的静默降级 ——
   本项目最贵的教训都是"从结果上看不出来"那一类。
 
-CLI（单桶；`--all` / `--check` 是下一个任务）：
+CLI（三种用法）：
 
+    # 单桶
     python3 td_export.py --bucket ~/batterylab/data/channel=27-188-10-4/testid=266 \
                          --out ~/batterylab/export --box-id box-ty1200
+
+    # 全量（扫 data-dir 下所有 channel=*/testid=*/；单个桶失败不中断其他桶）
+    python3 td_export.py --all --data-dir ~/batterylab/data --out <共享目录>/导出 --box-id box-ty1200
+
+    # 三方对账（ndjson.gz 行数 ↔ 库里 COUNT(*) ↔ 桶里 detail.csv 行数；全量覆盖的桶再做四指标）
+    python3 td_export.py --check --out <共享目录>/导出 \
+                         --base http://127.0.0.1:6041 --user root --password-file td.env
 """
 
 import argparse
@@ -361,6 +369,12 @@ def export_bucket(bucket, out_dir, box_id: str) -> dict:
     out_dir = Path(out_dir)
     channel, testid = _bucket_channel_testid(bucket)
 
+    detail = bucket / "detail.csv"
+    if not detail.is_file():
+        # ★ 目录在、明细不在（刚起的测试/被挪走的桶）—— 与"空桶"一样当场报错：
+        #   批量模式下这一条只失败它自己，绝不能拖垮其他桶。
+        raise TdError(f"桶里没有 detail.csv：{detail}")
+
     rows = T.bucket_rows(bucket)          # ★ 读法与 seqid 连续性校验 = td_ingest 那一套
     if not rows:
         raise TdError(f"桶里 detail.csv 没有数据行（只有表头？）：{bucket / 'detail.csv'} —— "
@@ -420,15 +434,382 @@ def export_bucket(bucket, out_dir, box_id: str) -> dict:
             "short_channel": short_channel(channel), "exporter_version": EXPORTER_VERSION}
 
 
+# ── 批量：扫全桶，单个失败不中断 ─────────────────────────────────────────────────────
+
+def scan_buckets(data_dir) -> list:
+    """扫 `data_dir` 下所有 `channel=*/testid=*/` 桶（排序后返回）。
+
+    ★ 只认**顶层**这一层（盒子上 `data/live/` 是历史空目录，桶都在 data 根下）；
+      目录在但内容不全的桶**照样返回** —— 由 `export_bucket` 当场报错，
+      批量模式再把它记成"这一桶失败"，不许"看着不对就悄悄跳过"。
+    """
+    root = Path(data_dir)
+    if not root.is_dir():
+        raise TdError(f"数据目录不存在：{root}")
+    buckets = sorted(p for p in root.glob("channel=*/testid=*") if p.is_dir())
+    if not buckets:
+        raise TdError(f"{root} 下一个 channel=*/testid=*/ 桶都没有："
+                      f"目录给错了，还是数据还没落下来？")
+    return buckets
+
+
+def export_all(data_dir, out_dir, box_id: str) -> dict:
+    """把 `data_dir` 下所有桶逐个导出；**一个桶失败只记它自己，继续后面的桶**。
+
+    返回 `{mode, ok, failed, results, errors, out}`：
+      · `results` = 成功桶的 `export_bucket` 统计；
+      · `errors`  = `[{"bucket": …, "error": …}, …]`（逐桶说清为什么失败）。
+
+    ★ 这里**故意**连非 `TdError` 的异常也接住（记成 `TypeName: msg`）：
+      批量任务的首要承诺是"一个坏桶不拖垮其他桶"。错误照样进 `errors`、
+      照样让退出码非 0 —— 不是静默降级。
+    """
+    out_dir = Path(out_dir)
+    try:
+        out_dir.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise TdError(f"输出目录建不出来（{out_dir}）：{type(exc).__name__}: {exc}") from exc
+
+    results: list = []
+    errors: list = []
+    for bucket in scan_buckets(data_dir):
+        try:
+            results.append(export_bucket(bucket, out_dir, box_id))
+        except TdError as exc:
+            errors.append({"bucket": str(bucket), "error": str(exc)})
+        except Exception as exc:                 # noqa: BLE001 —— 见 docstring：坏桶不拖垮批量
+            errors.append({"bucket": str(bucket), "error": f"{type(exc).__name__}: {exc}"})
+    return {"mode": "all", "ok": len(results), "failed": len(errors),
+            "results": results, "errors": errors, "out": str(out_dir)}
+
+
+# ── 对账：ndjson.gz 行数 ↔ 库里 COUNT(*) ↔ 桶里 detail.csv 行数（+ 四指标） ─────────
+
+def _read_points(path) -> list:
+    """读一份 `.ndjson.gz` 成逐点 dict 列表（同时就是行数）。读不出来 → `TdError`。"""
+    p = Path(path)
+    try:
+        with gzip.open(p, "rt", encoding="utf-8") as f:
+            return [json.loads(line) for line in f if line.strip()]
+    except (OSError, EOFError, ValueError) as exc:
+        raise TdError(f"导出文件读不出来（{p}）：{type(exc).__name__}: {exc}") from exc
+
+
+def metrics_from_points(points: list, finished: bool | None = None) -> dict:
+    """从导出的逐点行**反算**四个指标（圈数 / 第 4 圈 / 末圈 / 保持率）。
+
+    口径与 `probe.soh_preview(steps.csv)` 逐条对齐（否则对账会"自己跟自己比"）：
+      · `cap` 是**工步内累计** ⇒ 先按 `(cycle_no, stepid)` 取该步的末值（max），
+        再把**同圈的充电步 / 放电步分别求和**；不能对明细逐行求和（会重复累计）。
+      · 圈号沿用 `probe` 的"有效圈顺序号"：把所有圈按 `cycle_no` 排序，只留下
+        放电容量 > 0 的圈，第 i 个有效圈 = 第 i 圈；`finished is False` 时剔末圈。
+      · 保持率 = 末圈 ÷ 第 4 圈；没跑到第 4 圈 → None（不许拿第 1 圈凑）。
+      · 容量统一 ×1000 成 mAh，并用 `probe._sig` 取有效数字（与 probe 同一个出处）。
+
+    ★ 同一圈里同一个 `stepid` 出现两种方向 ⇒ `TdError`（落位有歧义，指标会算错）。
+    """
+    per_step: dict = {}
+    step_type: dict = {}
+    for n, p in enumerate(points, 1):
+        try:
+            cno = int(p["cycle_no"])
+            sid = int(p["stepid"])
+            cap = float(p["cap"])
+        except (KeyError, TypeError, ValueError) as exc:
+            raise TdError(f"导出文件第 {n} 行缺 cycle_no/stepid/cap：{exc}") from exc
+        k = (cno, sid)
+        if k not in per_step or cap > per_step[k]:
+            per_step[k] = cap
+        st = str(p.get("steptype") or "").strip().lower()
+        if k in step_type and step_type[k] != st:
+            raise TdError(f"第 {cno} 圈的 stepid={sid} 同时出现 steptype="
+                          f"{step_type[k]!r} 与 {st!r}：这一步的方向有歧义，四指标会算错")
+        step_type[k] = st
+
+    cycles: dict = {}
+    for (cno, sid), cap in per_step.items():
+        st = step_type[(cno, sid)]
+        d = cycles.setdefault(cno, [0.0, 0.0])       # [充电, 放电]
+        if st in probe.CHARGING_STEPTYPES:
+            d[0] += cap
+        elif st in probe.DISCHARGING_STEPTYPES:
+            d[1] += cap
+
+    ordered = sorted(cycles.items())
+    usable = [(i + 1, v[1] * probe.CAP_TO_MAH)
+              for i, (_cno, v) in enumerate(ordered) if v[1] > 0]
+    dropped = None
+    if finished is False and len(usable) >= 2:
+        dropped = usable[-1][0]
+        usable = usable[:-1]
+    if not usable:
+        return {"checked": True, "available": False,
+                "reason": "导出的明细里找不到有效的放电容量（cap），四指标没有定义",
+                "dropped_last_cycle": dropped}
+
+    base = next((cap for no, cap in usable if no == RETENTION_BASELINE_CYCLE), None)
+    last = usable[-1][1]
+    return {
+        "checked": True, "available": True,
+        "cycle_count": len(usable),
+        "baseline_cycle": RETENTION_BASELINE_CYCLE,
+        "baseline_cap_mah": probe._sig(base) if base is not None else None,
+        "last_cap_mah": probe._sig(last),
+        "retention_pct": round(last / base * 100, 4) if base else None,
+        "dropped_last_cycle": dropped,
+    }
+
+
+def probe_metrics_of(bucket) -> dict:
+    """用 `probe.soh_preview`（**工步层**，项目里 SOH 口径的唯一出处）算同一组指标。"""
+    finished = probe.bucket_finished(Path(bucket))
+    pv = probe.soh_preview(_steps_rows(bucket), finished)
+    if not pv.get("available"):
+        return {"available": False, "reason": pv.get("reason")}
+    curve = [c for c in pv.get("retention_curve") or [] if "cycle" in c]
+    base = next((c for c in curve if c.get("cycle") == RETENTION_BASELINE_CYCLE), None)
+    return {
+        "available": True,
+        "cycle_count": pv.get("cycle_count"),
+        "baseline_cycle": pv.get("retention_baseline_cycle"),
+        "baseline_cap_mah": base.get("dis_cap") if base else None,
+        "last_cap_mah": pv.get("last_discharge_cap_mah"),
+        "retention_pct": pv.get("capacity_retention_pct"),
+        "dropped_last_cycle": pv.get("dropped_last_cycle"),
+    }
+
+
+def _covers_whole_steps(points: list, steps_rows: list) -> tuple:
+    """这份明细是不是覆盖了**整张工步表**？返回 `(bool, 说明)`。
+
+    ★ 只在"整桶"上才做四指标对账：桶的明细可能是**尾部切片**（dev_data 的样品就是
+      64..78 圈），这时 `probe.soh_preview(steps)` 算的是整桶 78 圈、导出的点只有 15 圈 ——
+      两者本来就不可比。判据 = 明细首尾 seqid 恰好等于工步表有效区间的首尾。
+    """
+    ranges = _step_seqid_ranges(steps_rows)
+    lo = min(a for a, _b, _n in ranges)
+    hi = max(b for _a, b, _n in ranges)
+    first = int(points[0]["seqid"])
+    last = int(points[-1]["seqid"])
+    if first == lo and last == hi:
+        return True, f"明细 seqid {first}..{last} = 工步表有效区间"
+    return False, f"导出只覆盖工步表的一段（明细 seqid {first}..{last}，工步表 {lo}..{hi}），四指标与整桶不可比"
+
+
+def _close(a, b, tol: float) -> bool:
+    """两个数都对得上（None 只与 None 算对上）。"""
+    if a is None or b is None:
+        return a is None and b is None
+    return abs(float(a) - float(b)) <= tol
+
+
+def _metric_diffs(ours: dict, ref: dict) -> list:
+    """把导出反算的四指标与 `probe` 的逐项比；返回差异说明列表（空 = 全对）。"""
+    if not ref.get("available"):
+        return [f"probe 算不出四指标：{ref.get('reason')}"]
+    if not ours.get("available"):
+        return [f"导出反算不出四指标：{ours.get('reason')}"]
+    out = []
+    if ours.get("cycle_count") != ref.get("cycle_count"):
+        out.append(f"圈数 {ours.get('cycle_count')} ≠ probe {ref.get('cycle_count')}")
+    # 容量用 1e-6 mAh 容差（两边都是同一批 float、只是求和路径不同；1e-6 远小于显示精度）
+    for key, label in (("baseline_cap_mah", "第 4 圈"),
+                       ("last_cap_mah", "末圈")):
+        if not _close(ours.get(key), ref.get(key), 1e-6):
+            out.append(f"{label} {ours.get(key)} ≠ probe {ref.get(key)}")
+    # 保持率：probe 只给 2 位小数（99.53），导出给 4 位（99.5284）⇒ 容差 0.01
+    if not _close(ours.get("retention_pct"), ref.get("retention_pct"), 0.01):
+        out.append(f"保持率 {ours.get('retention_pct')} ≠ probe {ref.get('retention_pct')}")
+    return out
+
+
+def _catalog_records(path) -> list:
+    """读 `catalog.jsonl`（`--check` 的 key 清单）；空/坏/重复 key → `TdError`。"""
+    p = Path(path)
+    if not p.is_file():
+        raise TdError(f"没有 catalog.jsonl（{p}）：还没导出过任何桶（先跑 --all/--bucket）")
+    rows = []
+    seen = set()
+    for n, line in enumerate(p.read_text(encoding="utf-8").splitlines(), 1):
+        if not line.strip():
+            continue
+        try:
+            rec = json.loads(line)
+        except ValueError as exc:
+            raise TdError(f"catalog.jsonl 第 {n} 行不是合法 JSON（{p}）：{exc}") from exc
+        if not isinstance(rec, dict) or not rec.get("key"):
+            raise TdError(f"catalog.jsonl 第 {n} 行不是带 key 的对象（{p}）：{line[:80]!r}")
+        if rec["key"] in seen:
+            raise TdError(f"catalog.jsonl 第 {n} 行的 key 重复（{rec['key']}）："
+                          f"索引有歧义，先查清楚哪一条才是最新的")
+        seen.add(rec["key"])
+        rows.append(rec)
+    if not rows:
+        raise TdError(f"catalog.jsonl 里一条记录都没有（{p}）：没有可对账的导出")
+    return rows
+
+
+def _check_one(rec: dict, out_dir: Path, base: str, user: str, password: str,
+               data_dir=None) -> dict:
+    """对账一个 key：文件行数 / 库 COUNT(*) / 桶明细行数（+ 全量覆盖时的四指标）。"""
+    key = str(rec["key"])
+    parts = key.split("|")
+    if len(parts) != 3:
+        raise TdError(f"catalog 的 key 不是 `<box_id>|<channel>|<testid>` 形状：{key!r}")
+    box_id, channel, testid = parts
+
+    name = rec.get("file") or artifact_name(box_id, channel, testid)
+    meta_name = rec.get("meta_file") or (name[:-len(".ndjson.gz")] + ".meta.json")
+    file_p = out_dir / name
+    meta_p = out_dir / meta_name
+    if not file_p.is_file():
+        raise TdError(f"catalog 指向的文件不存在：{file_p}")
+    if not meta_p.is_file():
+        raise TdError(f"缺同名 meta.json：{meta_p}（产物的出处/口径没跟着文件走）")
+
+    try:
+        meta = json.loads(meta_p.read_text(encoding="utf-8"))
+    except ValueError as exc:
+        raise TdError(f"meta.json 不是合法 JSON（{meta_p}）：{exc}") from exc
+    points = _read_points(file_p)
+    rows_file = len(points)
+
+    # 库：子表名与入库用同一套（`td_ingest.subtable_name`，带盒标识）
+    channel_parts = channel.split("-")
+    if len(channel_parts) != 4:
+        raise TdError(f"通道全名不是四段：{channel!r}")
+    sub = T.subtable_name(box_id, *[int(x) for x in channel_parts], testid)
+    rows_db = T.table_rows(base, user, password, sub)
+
+    # 桶：优先用 meta 里记的绝对路径；导出被搬到别的机器时用 --data-dir 兜底
+    bucket = Path(str(meta.get("source_bucket") or ""))
+    if not (bucket / "detail.csv").is_file() and data_dir:
+        bucket = Path(data_dir) / f"channel={channel}" / f"testid={testid}"
+    if not (bucket / "detail.csv").is_file():
+        raise TdError(f"找不到源桶（meta.source_bucket={meta.get('source_bucket')!r}）："
+                      f"换机器对账请加 --data-dir")
+    rows_bucket = len(T.bucket_rows(bucket))
+
+    diffs = []
+    if rows_file != rows_db:
+        diffs.append(f"行数：导出 {rows_file} ≠ 库 {rows_db}（差 {rows_file - rows_db}）")
+    if rows_file != rows_bucket:
+        diffs.append(f"行数：导出 {rows_file} ≠ 桶 {rows_bucket}（差 {rows_file - rows_bucket}）")
+    if rec.get("rows") is not None and int(rec["rows"]) != rows_file:
+        diffs.append(f"catalog.rows={rec.get('rows')} ≠ 文件 {rows_file}")
+    if meta.get("rows") is not None and int(meta["rows"]) != rows_file:
+        diffs.append(f"meta.rows={meta.get('rows')} ≠ 文件 {rows_file}")
+    sha = hashlib.sha256(file_p.read_bytes()).hexdigest()
+    for label, want in (("meta.sha256", meta.get("sha256")), ("catalog.sha256", rec.get("sha256"))):
+        if want and want != sha:
+            diffs.append(f"{label} {str(want)[:12]}… ≠ 文件 {sha[:12]}…")
+
+    # 四指标：只在整桶覆盖时做（切片与整桶本来就不可比），并显式写明跳过原因
+    steps_rows = _steps_rows(bucket)
+    whole, why = _covers_whole_steps(points, steps_rows)
+    if whole:
+        ours = metrics_from_points(points, meta.get("finished"))
+        ref = probe_metrics_of(bucket)
+        if ref.get("available"):
+            mdiffs = _metric_diffs(ours, ref)
+            metrics = {"checked": True, "export": ours, "probe": ref, "diffs": mdiffs}
+            diffs.extend(f"四指标：{d}" for d in mdiffs)
+        else:
+            metrics = {"checked": False,
+                       "reason": f"probe 算不出四指标：{ref.get('reason')}"}
+    else:
+        metrics = {"checked": False, "reason": why}
+
+    return {"key": key, "file": name, "rows_file": rows_file, "rows_db": rows_db,
+            "rows_bucket": rows_bucket, "ok": not diffs, "diffs": diffs,
+            "metrics": metrics}
+
+
+def check_export(out_dir, base: str, user: str, password: str, data_dir=None) -> dict:
+    """对每个已导出的 key 做**三方对账**；任何不一致都记进 `diffs`（CLI 据此退出非 0）。
+
+    每个 key 独立 try/except：一个桶的 meta 坏了不影响检查其他桶（与 `--all` 同一原则）。
+    返回 `{mode, ok, failed, results}`；`results` 每行带三处行数、差异说明与四指标对账结果。
+    """
+    out_dir = Path(out_dir)
+    results = []
+    for rec in _catalog_records(out_dir / "catalog.jsonl"):
+        try:
+            results.append(_check_one(rec, out_dir, base, user, password, data_dir=data_dir))
+        except TdError as exc:
+            results.append({"key": rec.get("key"), "ok": False, "diffs": [str(exc)]})
+    failed = [r for r in results if not r.get("ok")]
+    return {"mode": "check", "ok": len(results) - len(failed), "failed": len(failed),
+            "results": results, "out": str(out_dir)}
+
+
 def main(argv=None) -> int:
-    """命令行入口：导一个桶，最后打印**一行 JSON**（失败走 stderr、rc=1）。"""
+    """命令行入口：单桶导出 / 批量导出 / 三方对账。最后打印**一行 JSON 汇总**。
+
+    退出码：`--all` 有任一桶失败 → 1；`--check` 有任一 key 不一致/查不了 → 1；
+    参数错误由 argparse 给 2；成功 0。
+    """
     ap = argparse.ArgumentParser(
-        description="把一个桶导出成自描述 ndjson.gz（+ 同名 meta.json + catalog.jsonl）")
-    ap.add_argument("--bucket", required=True, help="桶目录（…/channel=<全名>/testid=<号>）")
-    ap.add_argument("--out", required=True, help="产物目录（catalog.jsonl 也写在这里）")
+        description="桶 → 自描述 ndjson.gz（+ meta.json + catalog.jsonl）；--all 批量；--check 三方对账")
+    g = ap.add_mutually_exclusive_group(required=True)
+    g.add_argument("--bucket", help="桶目录（…/channel=<全名>/testid=<号>）")
+    g.add_argument("--all", action="store_true", help="扫 --data-dir 下所有桶逐个导出")
+    g.add_argument("--check", action="store_true", help="对 --out 下已导出的 key 做三方对账")
+    ap.add_argument("--out", required=True, help="产物目录（catalog.jsonl 也在这里）")
+    ap.add_argument("--data-dir", default=None,
+                    help="--all 的数据目录（含 channel=*/testid=*/）；--check 时可选，用于找不到源桶时兜底")
     ap.add_argument("--box-id", default=T.DEFAULT_BOX_ID,
                     help=f"盒标识（默认取环境变量 BOX_ID，否则 {T.DEFAULT_BOX_ID}）")
+    ap.add_argument("--base", default="http://127.0.0.1:6041",
+                    help="--check 的 taosAdapter 地址")
+    ap.add_argument("--user", default="root", help="--check 的库用户")
+    ap.add_argument("--password", default=None,
+                    help="--check 的口令（会进 ps/历史 —— 优先用 --password-file）")
+    ap.add_argument("--password-file", default=None,
+                    help="--check 从文件读口令（td.env，形如 TD_PW=…）")
     a = ap.parse_args(argv)
+
+    if a.all:
+        if not a.data_dir:
+            ap.error("--all 需要 --data-dir（含 channel=*/testid=*/ 的数据根目录）")
+        try:
+            res = export_all(a.data_dir, a.out, a.box_id)
+        except TdError as exc:
+            print(f"批量导出失败：{exc}", file=sys.stderr)
+            return 1
+        for e in res["errors"]:
+            print(f"导出失败（{e['bucket']}）：{e['error']}", file=sys.stderr)
+        for r in res["results"]:
+            print(json.dumps(r, ensure_ascii=False))
+        print(json.dumps({"mode": "all", "ok": res["ok"], "failed": res["failed"],
+                          "out": res["out"]}, ensure_ascii=False))
+        return 1 if res["failed"] else 0
+
+    if a.check:
+        pw = a.password
+        if not pw and a.password_file:
+            try:
+                pw = T.read_password_file(a.password_file)
+            except TdError as exc:
+                print(f"对账失败：{exc}", file=sys.stderr)
+                return 1
+        if not pw:
+            ap.error("--check 需要 --password 或 --password-file")
+        try:
+            res = check_export(a.out, a.base, a.user, pw, data_dir=a.data_dir)
+        except TdError as exc:
+            print(f"对账失败：{exc}", file=sys.stderr)
+            return 1
+        for r in res["results"]:
+            print(json.dumps(r, ensure_ascii=False))
+        for r in res["results"]:
+            if not r.get("ok"):
+                print(f"对账不一致（{r.get('key')}）：" + "；".join(r.get("diffs") or []),
+                      file=sys.stderr)
+        print(json.dumps({"mode": "check", "ok": res["ok"], "failed": res["failed"],
+                          "out": res["out"]}, ensure_ascii=False))
+        return 1 if res["failed"] else 0
+
     try:
         stat = export_bucket(a.bucket, a.out, a.box_id)
     except TdError as exc:
