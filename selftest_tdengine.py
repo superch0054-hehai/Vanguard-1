@@ -1590,6 +1590,32 @@ def test_export_all_and_check() -> int:
                  f"rc={rc_missing} {txt_missing[-240:]}")
 
             state["tables"][sub_b] = FIXTURE_ROWS          # 复原夹具
+
+            # ── ⑥ 导出之后桶又长了 → stale_export（不是数据坏）；--strict 才算失败 ──
+            import csv as _csv
+            with open(b / "detail.csv", encoding="utf-8-sig", newline="") as fh:
+                _rd = _csv.DictReader(fh)
+                _dcols = _rd.fieldnames or []
+                _last = list(_rd)[-1]
+            _last = {k: v for k, v in _last.items() if k is not None}
+            _last["seqid"] = str(int(float(_last["seqid"])) + 1)   # 连续追加一行：桶比快照多 1
+            with open(b / "detail.csv", "a", encoding="utf-8", newline="") as fh:
+                _csv.DictWriter(fh, fieldnames=_dcols).writerow(_last)
+            rc_stale, txt_stale = _stdout_of(lambda: E.main([
+                "--check", "--out", str(out), "--base", base,
+                "--user", "root", "--password", "pw",
+                "--keys", "box-ty1200|27-188-10-2|244"]))
+            flat_stale = txt_stale.replace(" ", "")
+            c.ok(rc_stale == 0 and '"status":"stale_export"' in flat_stale
+                 and '"stale_export":1' in flat_stale and '"failed":0' in flat_stale,
+                 "★★ 桶比快照新、库与快照一致 → stale_export，rc 仍为 0（不再当数据坏）",
+                 f"rc={rc_stale} {txt_stale[-260:]}")
+            rc_stale_s, txt_stale_s = _stdout_of(lambda: E.main([
+                "--check", "--out", str(out), "--base", base,
+                "--user", "root", "--password", "pw",
+                "--keys", "box-ty1200|27-188-10-2|244", "--strict"]))
+            c.ok(rc_stale_s != 0 and '"strict_failed":1' in txt_stale_s.replace(" ", ""),
+                 "★ --strict：快照旧也算失败 → rc 非 0", f"rc={rc_stale_s}")
         finally:
             srv.shutdown()
             srv.server_close()
@@ -2023,11 +2049,61 @@ def test_start_stop_scripts() -> int:
     return c.report()
 
 
+def test_ingest_all() -> int:
+    """⑱ td_ingest --all：逐桶隔离、台账跳过未变的桶、坏桶只失败它自己。"""
+    c = Checker()
+    print(BAR); print("⑱ td_ingest --all：批量入库 / 幂等跳过 / 坏桶不中断 / rc")
+    print(BAR)
+    import td_ingest as T
+    c.ok(hasattr(T, "ingest_all") and hasattr(T, "scan_buckets"),
+         "★ --all 的接口齐全（scan_buckets / ingest_all）")
+
+    if not FIXTURE.is_dir():
+        print(f"  SKIP  真夹具不在（{FIXTURE}）—— 盒子上没有 dev_data，按惯例跳过")
+        return c.report()
+
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td); data = root / "data"
+        good = data / "channel=27-188-10-4" / "testid=266"
+        bad = data / "channel=27-188-10-3" / "testid=245"
+        for d in (good, bad):
+            d.mkdir(parents=True, exist_ok=True)
+        for name in ("detail.csv", "steps.csv"):
+            shutil.copy2(FIXTURE / name, good / name)
+        rows = _read_rows(FIXTURE / "detail.csv")
+        cols = list(rows[0].keys())
+        broken = rows[:1] + rows[2:]        # 去掉第 2 行 → seqid 断（ingest 必拒）
+        (bad / "detail.csv").write_text(
+            ",".join(cols) + "\n" + "".join(
+                ",".join(str(r[k]) for k in cols) + "\n" for r in broken),
+            encoding="utf-8-sig")
+
+        srv, base, state = _start_fake_adapter()
+        try:
+            import td_export as E
+            c.ok([str(p) for p in T.scan_buckets(data)] == [str(p) for p in E.scan_buckets(data)],
+                 "★ td_ingest/td_export 两处 scan_buckets 口径一致（同目录同顺序）")
+            ledger = root / "ledger.json"
+            res = T.ingest_all(data, base, "root", "pw", "box-ty1200", ledger)
+            c.ok(res["ok"] == 1, "★ --all：好桶入库 1 个",
+                 str({k: res.get(k) for k in ("ok", "skipped", "failed")}))
+            c.ok(res["failed"] == 1, "★★ 坏桶只失败它自己（不中断其他桶）")
+            c.ok(any("245" in str(e) for e in res["errors"]),
+                 "★ 失败原因点名桶（能定位是哪一个）", str(res["errors"])[:160])
+
+            res2 = T.ingest_all(data, base, "root", "pw", "box-ty1200", ledger)
+            c.ok(res2["skipped"] == 1, "★★ 同一份字节再跑一次 → 走台账跳过（不再灌）")
+            c.ok(res2["ok"] == 0, "★ 跳过的不算 ok（三态互斥）")
+        finally:
+            srv.shutdown(); srv.server_close()
+    return c.report()
+
+
 TESTS = (test_ts_rule, test_bucket_rows_rejects_seqid_break, test_rest_sql_against_fake_adapter,
          test_ingest_flow_on_fake_adapter, test_ts_mode_and_loud_errors,
          test_duplicate_guards_and_pending_resume, test_cli_and_password_file,
          test_start_stop_scripts, test_common_shell_logic, test_export,
-         test_export_all_and_check, test_health_inspection)
+         test_export_all_and_check, test_health_inspection, test_ingest_all)
 
 
 def main() -> int:

@@ -599,6 +599,53 @@ def read_password_file(path) -> str:
     return pw
 
 
+def scan_buckets(data_dir) -> list[Path]:
+    """扫 `data_dir` 下所有 `channel=*/testid=*/` 桶（排序后返回）。
+
+    与 `td_export.scan_buckets` 同一口径（顶层这一层；目录在就返回，内容全不全交给下游报）。
+    ★ 不能反过来 import `td_export`（它已经 import 本模块，会成环）—— 这里各写一份，
+      改动时两处一起改（`selftest_tdengine.py` 有一条断言钉住两处结果一致）。
+    """
+    root = Path(data_dir)
+    if not root.is_dir():
+        raise TdError(f"数据目录不存在：{root}")
+    buckets = sorted(p for p in root.glob("channel=*/testid=*") if p.is_dir())
+    if not buckets:
+        raise TdError(f"{root} 下一个 channel=*/testid=*/ 桶都没有：目录给错了，还是数据还没落下来？")
+    return buckets
+
+
+def ingest_all(data_dir, base: str, user: str, password: str, box_id: str, ledger,
+               force: bool = False, ts_mode: str = "rule") -> dict:
+    """把 `data_dir` 下所有桶逐个灌进库；**一个桶失败只记它自己，继续后面的桶**。
+
+    返回 `{"mode":"all","ok","skipped","failed","results","errors","ledger"}`：
+      · `skipped` = 台账里同一份字节已灌过（`ingest` 自己判的，这里照抄它的 `skipped`）；
+      · `errors`  = `[{"bucket": …, "error": …}, …]`（逐桶说清为什么失败）。
+    ★ 与 `td_export.export_all` 同一原则：批量任务的首要承诺是"一个坏桶不拖垮其他桶"，
+      但**绝不静默跳过** —— 每个坏桶都进 `errors` 并让退出码非 0。
+    """
+    results, errors = [], []
+    n_skip = 0
+    for bucket in scan_buckets(data_dir):
+        try:
+            stat = ingest(bucket, base, user, password, box_id, ledger,
+                          force=force, ts_mode=ts_mode)
+        except TdError as exc:
+            errors.append({"bucket": str(bucket), "error": str(exc)})
+            continue
+        except Exception as exc:                     # noqa: BLE001 —— 与 export_all 同一原则
+            errors.append({"bucket": str(bucket), "error": f"{type(exc).__name__}: {exc}"})
+            continue
+        stat["bucket"] = str(bucket)
+        results.append(stat)
+        if stat.get("skipped"):
+            n_skip += 1
+    return {"mode": "all", "ok": len(results) - n_skip, "skipped": n_skip,
+            "failed": len(errors), "results": results, "errors": errors,
+            "ledger": str(Path(ledger).resolve())}
+
+
 def main(argv=None) -> int:
     """命令行入口：灌一个桶，最后打印**一行 JSON**（成功/跳过都是这一行）。
 
@@ -606,7 +653,10 @@ def main(argv=None) -> int:
       口令不写进台账、不打印。输出 JSON 里带上**绝对路径的台账位置**，免得再猜写到哪了。
     """
     ap = argparse.ArgumentParser(description="把一个桶（channel=/testid=/detail.csv）灌进 TDengine")
-    ap.add_argument("--bucket", required=True, help="桶目录（…/channel=<全名>/testid=<号>）")
+    g = ap.add_mutually_exclusive_group(required=True)
+    g.add_argument("--bucket", help="桶目录（…/channel=<全名>/testid=<号>）")
+    g.add_argument("--all", action="store_true", help="灌 --data-dir 下所有桶（单桶失败不中断）")
+    ap.add_argument("--data-dir", default="data", help="--all 的数据根目录")
     ap.add_argument("--base", default="http://127.0.0.1:6041", help="taosAdapter 地址")
     ap.add_argument("--user", default="root")
     ap.add_argument("--password", default=None,
@@ -633,6 +683,18 @@ def main(argv=None) -> int:
         ap.error("--password 或 --password-file 必须给一个（命令行里的口令会进 ps/历史）")
 
     ledger = Path(a.ledger).resolve()        # ★ 相对路径先落地成绝对，别跟着 cwd 漂
+    if a.all:
+        try:
+            res = ingest_all(a.data_dir, a.base, a.user, pw, a.box_id, ledger,
+                             force=a.force, ts_mode=a.ts_mode)
+        except TdError as exc:
+            print(f"入库失败：{exc}", file=sys.stderr)
+            return 1
+        print(json.dumps({k: res[k] for k in ("mode", "ok", "skipped", "failed", "ledger")},
+                         ensure_ascii=False))
+        for e in res["errors"]:
+            print(f"  ❌ {e['bucket']}：{e['error']}", file=sys.stderr)
+        return 1 if res["failed"] else 0
     try:
         stat = ingest(a.bucket, a.base, a.user, pw, a.box_id, ledger,
                       force=a.force, ts_mode=a.ts_mode)

@@ -731,7 +731,10 @@ def _check_one(rec: dict, out_dir: Path, base: str, user: str, password: str,
     diffs = []
     if table_ready and rows_file != rows_db:
         diffs.append(f"行数：导出 {rows_file} ≠ 库 {rows_db}（差 {rows_file - rows_db}）")
-    if rows_file != rows_bucket:
+    # ★ 「桶比导出新」不是数据坏：导出是一份快照，桶每天在长（白天随手对账全是这种）。
+    #   只有**库与导出逐一对上、且没有别的差异**时才算 stale_export；桶比导出少是真异常。
+    bucket_grew = rows_bucket > rows_file
+    if rows_file > rows_bucket:
         diffs.append(f"行数：导出 {rows_file} ≠ 桶 {rows_bucket}（差 {rows_file - rows_bucket}）")
     if rec.get("rows") is not None and int(rec["rows"]) != rows_file:
         diffs.append(f"catalog.rows={rec.get('rows')} ≠ 文件 {rows_file}")
@@ -776,20 +779,29 @@ def _check_one(rec: dict, out_dir: Path, base: str, user: str, password: str,
     else:
         metrics = {"checked": False, "reason": why}
 
+    if diffs:
+        if bucket_grew:
+            diffs.append(f"行数：导出 {rows_file} ≠ 桶 {rows_bucket}"
+                         f"（桶比快照多 {rows_bucket - rows_file} 行）")
+        status = "failed"
+    elif bucket_grew and rows_db == rows_file:
+        status = "stale_export"        # 库 = 快照；只是桶又长了（--strict 才算失败）
+    else:
+        status = "ok"
     return {"key": key, "file": name, "rows_file": rows_file, "rows_db": rows_db,
-            "rows_bucket": rows_bucket, "ok": not diffs, "diffs": diffs,
-            "status": "failed" if diffs else "ok",
-            "metrics": metrics}
+            "rows_bucket": rows_bucket, "ok": status != "failed", "diffs": diffs,
+            "status": status, "metrics": metrics}
 
 
 def check_export(out_dir, base: str, user: str, password: str, data_dir=None,
                  strict: bool = False, keys=None) -> dict:
-    """三方对账。三态互斥：ok / skipped_not_ingested / failed。
+    """三方对账。四种状态互斥：ok / skipped_not_ingested / stale_export / failed。
 
     ★ skipped = catalog 里有、库里还没这张子表（入库是手动的）—— 不是错误；
-      `strict=True` 时才算失败（给"要求库必须跟得上"的场景用）。
-    ★ 三个数自洽：`ok + skipped_not_ingested + failed == len(results)`；
-      `strict_failed = failed + (strict 时的 skipped)` —— 退出码只看 `strict_failed`。
+      stale_export = 库与导出快照一致，只是桶比快照新（导出是快照，桶每天在长）—— 也不算错误；
+      `strict=True` 时这两个都算失败（给"库和快照都必须最新"的场景用）。
+    ★ 计数自洽：`ok + skipped_not_ingested + stale_export + failed == len(results)`；
+      `strict_failed = failed + (strict 时的 skipped + stale_export)` —— 退出码只看 `strict_failed`。
     """
     out_dir = Path(out_dir)
     recs = _catalog_records(out_dir / "catalog.jsonl")
@@ -809,13 +821,12 @@ def check_export(out_dir, base: str, user: str, password: str, data_dir=None,
                         "diffs": [f"catalog 里没有这个 key：{k}"]})
     ok_n = sum(1 for r in results if r.get("status") == "ok")
     skip_n = sum(1 for r in results if r.get("status") == "skipped_not_ingested")
+    stale_n = sum(1 for r in results if r.get("status") == "stale_export")
     bad_n = sum(1 for r in results if r.get("status") == "failed")
-    # ★ 三个数必须自洽（ok + skipped + failed == len(results)）：`failed` **只数真失败**；
-    #   `--strict` 把未入库也算进去时另给 `strict_failed`（rc 只看它）。
-    strict_failed = bad_n + (skip_n if strict else 0)
+    strict_failed = bad_n + (skip_n + stale_n if strict else 0)
     return {"mode": "check", "ok": ok_n, "skipped_not_ingested": skip_n,
-            "failed": bad_n, "strict": bool(strict), "strict_failed": strict_failed,
-            "results": results, "out": str(out_dir)}
+            "stale_export": stale_n, "failed": bad_n, "strict": bool(strict),
+            "strict_failed": strict_failed, "results": results, "out": str(out_dir)}
 
 
 def main(argv=None) -> int:
@@ -888,6 +899,7 @@ def main(argv=None) -> int:
                       file=sys.stderr)
         print(json.dumps({"mode": "check", "ok": res["ok"],
                           "skipped_not_ingested": res["skipped_not_ingested"],
+                          "stale_export": res["stale_export"],
                           "failed": res["failed"], "strict_failed": res["strict_failed"],
                           "strict": res["strict"],
                           "out": res["out"]}, ensure_ascii=False))
