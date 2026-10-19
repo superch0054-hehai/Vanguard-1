@@ -415,13 +415,16 @@ class Collector:
     # -- 采集 -------------------------------------------------------------
 
     def collect(self, ch: Channel, expected_testid: str | None = None,
-                force: bool = False) -> bool:
+                force: bool = False, _bucket_locked: bool = False) -> bool:
         """**整份重拉**一个通道刚结束的测试（覆盖写进同一个桶）。返回是否真的拉了。
 
         ★ 2026-10-06 起它不再是常态：常态是"天天往桶里加水 + 结束时补最后一勺"。
         它现在只在两种情况下被调用：
           ① 兜底：`finish_pass` 补完发现"桶里条数 ≠ 设备条数"（宁缺勿乱，重来一遍）
           ② 补采：启动时发现某个通道上有个**我们没见过的**已结束测试（`backfill`）
+
+        ★ `_bucket_locked=True` = 调用方**已经持有**这个桶的锁（`_bucket_lock` 不可重入，
+          O_EXCL 会把自己挡在门外）。增量里"无水位但桶里有数据 → 整份重拉"那条就走这个。
         """
         assert self.client is not None
         log(f"开始整份采集 通道 {ch.key}（状态已结束）")
@@ -486,42 +489,51 @@ class Collector:
             return True
 
         # ---- 4. 落盘 ----
+        # ★ 写桶必须持锁：collect 也可能与增量 / 另一个 `--incremental-now` 撞上。
+        #   `_bucket_locked=True` = 调用方已经持有这个桶的锁（O_EXCL 不可重入）。
         ddir = dataset_dir(self.root, ch, testid)
-        ddir.mkdir(parents=True, exist_ok=True)
-        write_rows(steps, str(ddir / "steps.csv"))
-        if detail:
-            write_rows(detail, str(ddir / "detail.csv"))
+        lock_cm = contextlib.nullcontext() if _bucket_locked else self._bucket_lock(ddir)
+        try:
+            with lock_cm:
+                ddir.mkdir(parents=True, exist_ok=True)
+                write_rows(steps, str(ddir / "steps.csv"))
+                if detail:
+                    write_rows(detail, str(ddir / "detail.csv"))
 
-        # ---- 5. 算派生指标 + 记元数据 ----
-        # 这一趟把设备上的数据全拉下来了（下面 _write_progress 就写 finished=True）
-        # → 末圈是完整的，不用剔（口径见 probe.soh_preview 第 5 条）。
-        soh = soh_preview(steps, finished=True) if steps else {"available": False,
-                                                              "reason": "无工步层数据"}
-        record = {
-            "key": key,
-            "channel": ch.key,
-            "devtype": ch.devtype,
-            "devtype_name": DEVTYPE_NAMES.get(ch.devtype, "?"),
-            "devid": ch.devid,
-            "subdevid": ch.subdevid,
-            "chlid": ch.chlid,
-            "testid": testid,
-            "barcode": barcode,
-            "collected_at": datetime.now().isoformat(timespec="seconds"),
-            "upload_complete": complete,
-            "step_count": len(steps),
-            "detail_count": len(detail),
-            "dir": str(ddir),
-            "parser_version": f"collector {VERSION}",
-            # retention_curve（逐圈容量+保持率）保留：SOH 报告的衰减趋势分析要用它，
-            # 丢掉就只能回头从 steps.csv 重算。曲线在 soh_preview 里已截断为前 20 圈。
-            "soh": soh,
-        }
-        self.manifest.append(record)
-        self.collected.add(key)
-        # 桶状态：整份拉完 = 这轮已结束（报告据此决定要不要剔除被截断的末圈）
-        self._write_progress(ddir, testid, len(detail),
-                             int(checks[0].get("uploaded") or 0), finished=True)
+                # ---- 5. 算派生指标 + 记元数据 ----
+                # 这一趟把设备上的数据全拉下来了（下面 _write_progress 就写 finished=True）
+                # → 末圈是完整的，不用剔（口径见 probe.soh_preview 第 5 条）。
+                soh = soh_preview(steps, finished=True) if steps else {
+                    "available": False, "reason": "无工步层数据"}
+                record = {
+                    "key": key,
+                    "channel": ch.key,
+                    "devtype": ch.devtype,
+                    "devtype_name": DEVTYPE_NAMES.get(ch.devtype, "?"),
+                    "devid": ch.devid,
+                    "subdevid": ch.subdevid,
+                    "chlid": ch.chlid,
+                    "testid": testid,
+                    "barcode": barcode,
+                    "collected_at": datetime.now().isoformat(timespec="seconds"),
+                    "upload_complete": complete,
+                    "step_count": len(steps),
+                    "detail_count": len(detail),
+                    "dir": str(ddir),
+                    "parser_version": f"collector {VERSION}",
+                    # retention_curve（逐圈容量+保持率）保留：SOH 报告的衰减趋势分析要用它，
+                    # 丢掉就只能回头从 steps.csv 重算。曲线在 soh_preview 里已截断为前 20 圈。
+                    "soh": soh,
+                }
+                self.manifest.append(record)
+                self.collected.add(key)
+                # 桶状态：整份拉完 = 这轮已结束（报告据此决定要不要剔除被截断的末圈）
+                self._write_progress(ddir, testid, len(detail),
+                                     int(checks[0].get("uploaded") or 0), finished=True)
+        except BucketBusy as exc:
+            log(f"  [桶] {ch.key}（测试 {testid}）：另一个进程正在写这个桶"
+                f"（{exc}），本轮跳过", "ERROR")
+            return False
         log(f"  已落盘 → {ddir}"
             + (f"  容量保持率 {soh.get('capacity_retention_pct')}%"
                if soh.get("available") else ""))
@@ -713,32 +725,84 @@ class Collector:
             os.close(fd)
         return True
 
+    @staticmethod
+    def _read_lock_pid(path: Path) -> int | None:
+        """读锁文件里的 pid。读不到/不是整数 → None（视为"没有可解析的 pid"）。"""
+        try:
+            return int(path.read_text(encoding="utf-8").strip())
+        except (OSError, ValueError, TypeError):
+            return None
+
+    @staticmethod
+    def _pid_alive(pid: int) -> bool:
+        """pid 还活着吗（只探测，无副作用）。
+
+        ★ Windows 不能直接用 `os.kill(pid, 0)`：它问的是"还能不能开句柄"，
+          父进程没回收的**已结束**进程照样报活着（2026-10-16 console.py 踩过）。
+          那边走 OpenProcess + GetExitCodeProcess（STILL_ACTIVE=259），与 console.py 同一套。
+        ★ Linux（盒子）`os.kill(pid, 0)` 语义正确：PermissionError 说明进程在（只是不是我的）。
+        """
+        try:
+            pid = int(pid)
+        except (TypeError, ValueError, OverflowError):
+            return False
+        if pid <= 0:
+            return False
+        if os.name == "nt":
+            import ctypes
+            from ctypes import wintypes
+            _PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+            _SYNCHRONIZE = 0x00100000
+            _STILL_ACTIVE = 259
+            k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+            k32.OpenProcess.restype = wintypes.HANDLE
+            k32.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+            k32.GetExitCodeProcess.restype = wintypes.BOOL
+            k32.CloseHandle.argtypes = [wintypes.HANDLE]
+            h = k32.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION | _SYNCHRONIZE, False, pid)
+            if not h:
+                return False
+            try:
+                code = wintypes.DWORD()
+                if not k32.GetExitCodeProcess(h, ctypes.byref(code)):
+                    return False
+                return code.value == _STILL_ACTIVE
+            finally:
+                k32.CloseHandle(h)
+        try:
+            os.kill(pid, 0)
+            return True
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            return True
+        except OSError:
+            return False
+
     @contextlib.contextmanager
-    def _bucket_lock(self, ddir: Path, stale_seconds: float = 600.0):
+    def _bucket_lock(self, ddir: Path):
         """桶级互斥：整段"读水位 → 不变量 → 下载 → 追加 → 水位 → manifest"只许一个进程写。
 
-        为什么需要：服务常驻进程与手动 `--incremental-now` 同时跑时，两边会从**同一个
-        旧水位**各拉一遍 → 又变成那种"看起来正常"的重复块。
         锁 = 桶内 `collector.lock`（O_EXCL 创建，内容写 pid，正常结束 unlink）。
-        ★ 已存在且 mtime 超过 `stale_seconds`（默认 600 秒）→ 视为上次进程崩了留下的
-          陈旧锁，清理后重试**一次**；仍然拿不到就抛 `BucketBusy`。
+        ★ 已存在时**按持有者 pid 判活**（不看时间）：pid 活着 → `BucketBusy`；
+          pid 已死【或文件里没有可解析的 pid】→ 视为上次进程崩了，清理后重试一次。
+        ★ 为什么不用 mtime 阈值：活进程写大文件可能超过阈值而被判成"陈旧锁"抢走，
+          抢锁者的 finally 还会把原持有者的锁删掉 —— 两个进程就同时写同一个桶了。
         """
         ddir.mkdir(parents=True, exist_ok=True)
         lpath = ddir / "collector.lock"
         if not Collector._try_create_lock(lpath):
-            try:
-                age = time.time() - lpath.stat().st_mtime
-            except FileNotFoundError:
-                age = stale_seconds + 1      # 对方刚释放 → 允许重试一次
-            if age <= stale_seconds:
-                raise BucketBusy(str(lpath))
-            log(f"  [桶] 清理陈旧锁 {lpath.name}（已 {age:.0f} 秒，上次进程可能崩了）", "WARN")
+            held = Collector._read_lock_pid(lpath)
+            if held is None or Collector._pid_alive(held):
+                raise BucketBusy(f"{lpath}（持有者 pid {held}）")
+            log(f"  [桶] 锁的持有者 pid {held} 已不在 —— 清理陈旧锁 {lpath.name}", "WARN")
             try:
                 os.unlink(lpath)
             except FileNotFoundError:
                 pass
             if not Collector._try_create_lock(lpath):
-                raise BucketBusy(str(lpath))
+                raise BucketBusy(f"{lpath}（清理陈旧锁后仍被占用）")
         try:
             yield
         finally:
@@ -916,21 +980,27 @@ class Collector:
         self.incremental_pass([ch])
 
         pdir = self.bucket_dir(ch, testid)
-        got = self._count_rows(pdir / "detail.csv")
+        got = self._count_rows(pdir / "detail.csv")     # 锁外初判：只用于分支/日志
         total = int(checks[0].get("uploaded") or 0)
         if total > 0 and got >= total:
-            self._write_progress(pdir, testid, got, total, finished=True)
-            self._manifest_upsert(ch, testid,
-                                  pdir, self._refresh_steps(ch, testid, pdir),
-                                  self._barcode_of(ch), complete=complete)
+            # ★ 写水位/manifest 必须持锁（别的进程可能正在增量写这个桶）。
+            #   锁内**重新数** got —— 锁外那次只是初判，别让旧值写进水位。
+            try:
+                with self._bucket_lock(pdir):
+                    got = self._count_rows(pdir / "detail.csv")
+                    self._write_progress(pdir, testid, got, total, finished=True)
+                    self._manifest_upsert(ch, testid,
+                                          pdir, self._refresh_steps(ch, testid, pdir),
+                                          self._barcode_of(ch), complete=complete)
+            except BucketBusy as exc:
+                log(f"  [桶] {ch.key}（测试 {testid}）：另一个进程正在写这个桶"
+                    f"（{exc}），本轮跳过", "ERROR")
+                return False
             log(f"  ✅ 桶已满：测试 {testid} 共 {got} 行（设备 {total}），标记为已结束")
             return True
         log(f"  ⚠️ 桶里 {got} 行、设备 {total} 行 —— 对不上，整份重拉一次", "WARN")
-        ok = self.collect(ch, expected_testid=testid, force=True)
-        if ok:
-            self._write_progress(pdir, testid, self._count_rows(pdir / "detail.csv"),
-                                 total, finished=True)
-        return ok
+        # 兜底不持锁调用：collect 自己取锁（O_EXCL 不可重入，别把自家人挡在门外）
+        return self.collect(ch, expected_testid=testid, force=True)
 
     def incremental_pass(self, channels: list[Channel]) -> int:
         """对正在跑测试的通道做一轮增量读取，追加到 live 区。返回新增行数。
@@ -980,7 +1050,8 @@ class Collector:
                             else:
                                 log(f"  [桶] {ch.key}：桶有 {have} 行、设备 {count} 行、且无水位记录 "
                                     "→ 整份重拉（覆盖写）", "WARN")
-                                self.collect(ch, force=True)
+                                # 已在 _bucket_lock 内 —— 别让它再取一次（O_EXCL 不可重入）
+                                self.collect(ch, force=True, _bucket_locked=True)
                             continue
 
                         prog = self._read_progress(prog_path)
@@ -1036,9 +1107,9 @@ class Collector:
                                               complete=bool(c.get("complete")))
                         log(f"  [桶] {ch.key}：测试 {testid} 新增 {n_added} 行"
                             f"（{wm} → {count}）" + ("　已传完" if c.get("complete") else ""))
-                except BucketBusy:
-                    log(f"  [桶] {ch.key}（测试 {testid}）：另一个进程正在写这个桶，本轮跳过",
-                        "ERROR")
+                except BucketBusy as exc:
+                    log(f"  [桶] {ch.key}（测试 {testid}）：另一个进程正在写这个桶"
+                        f"（{exc}），本轮跳过", "ERROR")
                     continue
 
             except NewareError as exc:

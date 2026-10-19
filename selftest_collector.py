@@ -19,7 +19,6 @@ import os
 import re
 import shutil
 import sys
-import time
 from pathlib import Path
 
 import collector as C
@@ -513,7 +512,7 @@ def test_bucket_lock(c: Checker) -> None:
     import contextlib
     import io
 
-    # ---- ① 新鲜锁：另一个进程正在写 → 本轮跳过（一次 download 都不发）----
+    # ---- ① 锁的持有者是**活进程**（当前进程）→ 必忙，本轮跳过 ----
     fake = FakeTransport()
     fake.testid = "locked"
     fake.uploaded = 10
@@ -528,29 +527,55 @@ def test_bucket_lock(c: Checker) -> None:
     (bkt / "steps.csv").write_text("seqid,cycleid\n1,1\n", encoding="utf-8")
     (bkt / "progress.json").write_text(json.dumps(
         {"rows_collected": 1, "last_seqid": 1, "steps_rows": 1}), encoding="utf-8")
-    (bkt / "collector.lock").write_text("999999", encoding="utf-8")   # 新鲜锁
+    (bkt / "collector.lock").write_text(str(os.getpid()), encoding="utf-8")   # 活进程持锁
 
     n_dl = fake.calls.count("download")
     buf = io.StringIO()
     with contextlib.redirect_stdout(buf):
         added = col.incremental_pass(col.channels)
     out = buf.getvalue()
-    c.eq(added, 0, "★★ 桶被另一个进程锁住 → 本轮返回 0")
+    c.eq(added, 0, "★★ 锁的持有者（当前 pid）还活着 → 本轮返回 0")
     c.eq(fake.calls.count("download") - n_dl, 0, "★★ 拿不到锁时一次 download 都没发")
     c.ok("另一个进程" in out, "★★ 日志写明「另一个进程正在写这个桶」", out)
+    c.ok(str(os.getpid()) in out, "★ 忙日志里带上持有者 pid", out)
     c.ok((bkt / "collector.lock").exists(), "★ 别人的锁没被删掉")
     c.eq(C.Collector._count_rows(bkt / "detail.csv"), 1, "★ 明细没被追加")
 
-    # ---- ② 陈旧锁（20 分钟前）：视为上次进程崩了 → 清理后正常拉数 ----
-    old = time.time() - 20 * 60
-    os.utime(bkt / "collector.lock", (old, old))
+    # ---- ② 锁的持有者 pid 已经不在（999999）→ 视为陈旧锁，清理后正常拉数 ----
+    (bkt / "collector.lock").write_text("999999", encoding="utf-8")
     buf = io.StringIO()
     with contextlib.redirect_stdout(buf):
         added = col.incremental_pass(col.channels)
     out = buf.getvalue()
-    c.ok(added == 9, "★★ 陈旧锁（20 分钟）→ 清理后正常拉 9 行", out)
+    c.ok(added == 9, "★★ 死 pid 锁 → 清理后正常拉 9 行", out)
     c.eq(C.Collector._count_rows(bkt / "detail.csv"), 10, "★ 明细推进到 10 行")
     c.ok(not (bkt / "collector.lock").exists(), "★★ 本轮结束后锁已释放（锁文件被清掉）")
+
+    # ---- ③ 无水位 + 桶里有旧数据（对不上）→ 锁内整份重拉，不许自锁 ----
+    fake = FakeTransport()
+    fake.testid = "migrate"
+    fake.uploaded = 5
+    fake.detail_rows = 5
+    fake.complete = False
+    col2 = make_collector(fake)
+    col2._wait_upload_complete = lambda ch, tid: True   # 只验锁，不白等上传
+    bkt2 = col2.bucket_dir(col2.channels[0], "migrate")
+    if bkt2.exists():
+        shutil.rmtree(bkt2)
+    bkt2.mkdir(parents=True)
+    (bkt2 / "detail.csv").write_text("seqid,cap\n1,1\n2,2\n", encoding="utf-8")
+    # 故意没有 progress.json → 走"无水位但桶里有数据、对不上 → 整份重拉"
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        added = col2.incremental_pass(col2.channels)
+    out = buf.getvalue()
+    c.eq(added, 0, "★ 迁移分支：整份重拉不计入「新增行数」")
+    c.ok("另一个进程" not in out,
+         "★★ 持锁调用 collect(_bucket_locked=True) 不会把自己挡在门外", out)
+    c.eq(C.Collector._count_rows(bkt2 / "detail.csv"), 5, "★ 整份重拉后明细 5 行")
+    prog = json.loads((bkt2 / "progress.json").read_text(encoding="utf-8"))
+    c.eq(prog["rows_collected"], 5, "★ 水位按重拉结果写入")
+    c.ok(not (bkt2 / "collector.lock").exists(), "★ 外层锁最后被释放")
 
 
 def test_watch_channels(c: Checker) -> None:
