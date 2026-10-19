@@ -40,6 +40,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import sys
@@ -80,6 +81,10 @@ DONE_STATUSES = {"finish", "stop", "protect"}
 #   长期有效的指引写在 AGENTS.md §五之三（故障速查），一次性的处理记录在桶内 `_repair/`。
 BUCKET_REPAIR_HINT = ("先按 AGENTS.md §五之三 故障速查核对"
                       "（桶内 _repair/ 有 10-2/264 那次的处理记录）")
+
+
+class BucketBusy(Exception):
+    """桶正被另一个进程写（`collector.lock` 新鲜）。本轮跳过，不是错误数据。"""
 
 
 # ---------------------------------------------------------------------------
@@ -694,23 +699,79 @@ class Collector:
                                   f"拒绝追加；{BUCKET_REPAIR_HINT}"}
         return {"ok": True, "reason": ""}
 
+    @staticmethod
+    def _try_create_lock(path: Path) -> bool:
+        """用 O_CREAT|O_EXCL 原子创建锁文件并写入 pid。已存在 → False。"""
+        try:
+            fd = os.open(str(path), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        except FileExistsError:
+            return False
+        try:
+            os.write(fd, str(os.getpid()).encode("ascii"))
+        finally:
+            # ★ 必须立刻关闭：Windows 上打开着的文件删不掉，finally 里的 unlink 会失败。
+            os.close(fd)
+        return True
+
+    @contextlib.contextmanager
+    def _bucket_lock(self, ddir: Path, stale_seconds: float = 600.0):
+        """桶级互斥：整段"读水位 → 不变量 → 下载 → 追加 → 水位 → manifest"只许一个进程写。
+
+        为什么需要：服务常驻进程与手动 `--incremental-now` 同时跑时，两边会从**同一个
+        旧水位**各拉一遍 → 又变成那种"看起来正常"的重复块。
+        锁 = 桶内 `collector.lock`（O_EXCL 创建，内容写 pid，正常结束 unlink）。
+        ★ 已存在且 mtime 超过 `stale_seconds`（默认 600 秒）→ 视为上次进程崩了留下的
+          陈旧锁，清理后重试**一次**；仍然拿不到就抛 `BucketBusy`。
+        """
+        ddir.mkdir(parents=True, exist_ok=True)
+        lpath = ddir / "collector.lock"
+        if not Collector._try_create_lock(lpath):
+            try:
+                age = time.time() - lpath.stat().st_mtime
+            except FileNotFoundError:
+                age = stale_seconds + 1      # 对方刚释放 → 允许重试一次
+            if age <= stale_seconds:
+                raise BucketBusy(str(lpath))
+            log(f"  [桶] 清理陈旧锁 {lpath.name}（已 {age:.0f} 秒，上次进程可能崩了）", "WARN")
+            try:
+                os.unlink(lpath)
+            except FileNotFoundError:
+                pass
+            if not Collector._try_create_lock(lpath):
+                raise BucketBusy(str(lpath))
+        try:
+            yield
+        finally:
+            try:
+                os.unlink(lpath)
+            except FileNotFoundError:
+                pass
+
+    def _download_steps(self, ch: Channel, testid: str) -> list[dict[str, Any]]:
+        """只把工步层**下载解析到内存**（网络 IO），不碰磁盘。"""
+        assert self.client is not None
+        return NewareClient.parse_data(
+            self.client.download_steplayer(ch, int(testid) if testid.isdigit() else 0, dcir=1))
+
+    @staticmethod
+    def _write_steps(steps: list[dict[str, Any]], ddir: Path) -> None:
+        """把工步层原子写进桶（tmp 名带 pid，防两个进程互相抢临时文件）。"""
+        if not steps:
+            return
+        tmp = ddir / f"steps.csv.{os.getpid()}.tmp"
+        write_rows(steps, str(tmp))
+        os.replace(tmp, ddir / "steps.csv")
+
     def _refresh_steps(self, ch: Channel, testid: str,
                        ddir: Path) -> list[dict[str, Any]]:
-        """整份刷新桶里的工步层（它很小，覆盖写最省心），**返回工步行**。
+        """下载 + 原子落盘工步层，**返回工步行**（调用方只关心结果时用这个）。
 
         为什么每次加水都刷：报告/自检在**任何时刻**都可能读这个桶，
         工步层缺了它们就只能等"结束"—— 那就又回到"必须等结束"的老路了。
         返回值用来算 soh（索引记录里要有它，否则下游 KeyError）。
         """
-        assert self.client is not None
-        steps = NewareClient.parse_data(
-            self.client.download_steplayer(ch, int(testid) if testid.isdigit() else 0, dcir=1))
-        if steps:
-            # ★ tmp 名带 pid：两个进程（服务 + --incremental-now）同时刷同一个桶时，
-            #   不带 pid 会互相抢同一个临时文件、replace 到对方没写完的内容。
-            tmp = ddir / f"steps.csv.{os.getpid()}.tmp"
-            write_rows(steps, str(tmp))
-            os.replace(tmp, ddir / "steps.csv")
+        steps = self._download_steps(ch, testid)
+        self._write_steps(steps, ddir)
         return steps
 
     @staticmethod
@@ -899,77 +960,87 @@ class Collector:
                 pdir = self.bucket_dir(ch, testid)
                 prog_path = pdir / "progress.json"
 
-                # ★ 没有水位记录、但桶里已经有数据 —— 绝不能假定水位是 0！
-                #   那种桶是"迁移过来的老正式数据集"或"手工拷进来的"，按 0 从头追加
-                #   会把已有的行再来一遍（重复行，且从结果上看不出来）。
-                #   已有行数 == 设备条数 → 只补一条水位记录，一行都不拉；
-                #   对不上 → 交给整份重拉（覆盖写，最安全）。
-                if not prog_path.exists() and self._count_rows(pdir / "detail.csv") > 0:
-                    have = self._count_rows(pdir / "detail.csv")
-                    if have == count:
-                        self._write_progress(pdir, testid, have, count,
+                # ★ 桶级互斥：服务进程与手动 `--incremental-now` 可能同时跑；
+                #   两边从**同一个旧水位**各拉一遍，就又是一个"看起来正常"的重复块。
+                #   锁覆盖"读水位 → 不变量 → 下载 → 追加 → 工步层 → 水位 → manifest"整段。
+                try:
+                    with self._bucket_lock(pdir):
+                        # ★ 没有水位记录、但桶里已经有数据 —— 绝不能假定水位是 0！
+                        #   那种桶是"迁移过来的老正式数据集"或"手工拷进来的"，按 0 从头追加
+                        #   会把已有的行再来一遍（重复行，且从结果上看不出来）。
+                        #   已有行数 == 设备条数 → 只补一条水位记录，一行都不拉；
+                        #   对不上 → 交给整份重拉（覆盖写，最安全）。
+                        if not prog_path.exists() and self._count_rows(pdir / "detail.csv") > 0:
+                            have = self._count_rows(pdir / "detail.csv")
+                            if have == count:
+                                self._write_progress(pdir, testid, have, count,
+                                                     finished=bool(c.get("complete")))
+                                log(f"  [桶] {ch.key}：桶已有 {have} 行、与设备一致 "
+                                    "→ 只补水位，不重复拉")
+                            else:
+                                log(f"  [桶] {ch.key}：桶有 {have} 行、设备 {count} 行、且无水位记录 "
+                                    "→ 整份重拉（覆盖写）", "WARN")
+                                self.collect(ch, force=True)
+                            continue
+
+                        prog = self._read_progress(prog_path)
+                        if prog is None:
+                            continue
+                        # ★ 追加前不变量：文件与水位必须是同一件事。
+                        #   2026-10-19 的事故就发生在这里：append 之后、写水位之前被打断，
+                        #   下一轮从旧水位重拉 → detail.csv 多出 2,962 行重复，且从结果上看不出来。
+                        inv = self.bucket_invariant(pdir)
+                        if not inv["ok"]:
+                            # reason 里已经写着「拒绝追加」，这里不再重复；带上 testid 便于对账
+                            log(f"  [桶] {ch.key}（测试 {testid}）：{inv['reason']}", "ERROR")
+                            continue
+                        # ★ `or 0` 不能省：JSON 里的 `null` 会让 .get 返回 None，
+                        #   `int(None)` 直接 TypeError ⇒ 这个通道以后永远不采（从日志上看不出来）。
+                        wm = int(prog.get("rows_collected") or 0)
+                        old_testid = prog.get("testid")
+                        if old_testid and old_testid != testid:
+                            # 通道被复用了：换了一个桶（按 testid 分目录），水位从 0 起
+                            log(f"  [桶] {ch.key}：测试号变了（{old_testid} → {testid}），"
+                                "另起一个桶、水位清零")
+                            wm = 0
+                        if count < wm:
+                            log(f"  [桶] {ch.key}：设备端条数 {count} 比水位 {wm} 还小 —— "
+                                "数据异常，拒绝拉取（宁缺勿乱）", "ERROR")
+                            continue
+                        if count == wm:
+                            continue        # 没有新增，什么都不做
+
+                        rows: list[dict[str, Any]] = []
+                        pos = wm + 1
+                        while pos <= count:
+                            n = min(MAX_DOWNLOAD_COUNT, count - pos + 1)
+                            rows.extend(self.client.parse_data(
+                                self.client.download(ch, auxid=0, testid=0,
+                                                     startpos=pos, count=n)))
+                            pos += n
+                        if self.cfg.dry_run:
+                            log(f"  [桶] {ch.key}：dry-run，本应新增 {len(rows)} 行")
+                            continue
+
+                        # ★ 顺序：先下载工步层（网络，失败则本轮一个字节都不写）→ append 明细
+                        #   → 原子写 steps.csv → 水位。网络失败不会留下"明细多了、水位没动"；
+                        #   磁盘失败会留下明细比水位多，下一轮不变量会大声拦住。
+                        steps = self._download_steps(ch, testid)
+                        n_added = self._append_rows(rows, pdir / "detail.csv")
+                        added_total += n_added
+                        self._write_steps(steps, pdir)
+                        self._write_progress(pdir, testid, wm + n_added, count,
                                              finished=bool(c.get("complete")))
-                        log(f"  [桶] {ch.key}：桶已有 {have} 行、与设备一致 "
-                            "→ 只补水位，不重复拉")
-                    else:
-                        log(f"  [桶] {ch.key}：桶有 {have} 行、设备 {count} 行、且无水位记录 "
-                            "→ 整份重拉（覆盖写）", "WARN")
-                        self.collect(ch, force=True)
+                        # 桶一出现就要在索引里 —— 否则报告/Agent 看不到这轮测试
+                        self._manifest_upsert(ch, testid, pdir, steps, self._barcode_of(ch),
+                                              complete=bool(c.get("complete")))
+                        log(f"  [桶] {ch.key}：测试 {testid} 新增 {n_added} 行"
+                            f"（{wm} → {count}）" + ("　已传完" if c.get("complete") else ""))
+                except BucketBusy:
+                    log(f"  [桶] {ch.key}（测试 {testid}）：另一个进程正在写这个桶，本轮跳过",
+                        "ERROR")
                     continue
 
-                prog = self._read_progress(prog_path)
-                if prog is None:
-                    continue
-                # ★ 追加前不变量：文件与水位必须是同一件事。
-                #   2026-10-19 的事故就发生在这里：append 之后、写水位之前被打断，
-                #   下一轮从旧水位重拉 → detail.csv 多出 2,962 行重复，且从结果上看不出来。
-                inv = self.bucket_invariant(pdir)
-                if not inv["ok"]:
-                    # reason 里已经写着「拒绝追加」，这里不再重复一遍；带上 testid 便于对账
-                    log(f"  [桶] {ch.key}（测试 {testid}）：{inv['reason']}", "ERROR")
-                    continue
-                # ★ `or 0` 不能省：JSON 里的 `null` 会让 .get 返回 None，
-                #   `int(None)` 直接 TypeError ⇒ 这个通道以后永远不采（从日志上看不出来）。
-                wm = int(prog.get("rows_collected") or 0)
-                old_testid = prog.get("testid")
-                if old_testid and old_testid != testid:
-                    # 通道被复用了：换了一个桶（按 testid 分目录），水位从 0 起
-                    log(f"  [桶] {ch.key}：测试号变了（{old_testid} → {testid}），"
-                        "另起一个桶、水位清零")
-                    wm = 0
-                if count < wm:
-                    log(f"  [桶] {ch.key}：设备端条数 {count} 比水位 {wm} 还小 —— "
-                        "数据异常，拒绝拉取（宁缺勿乱）", "ERROR")
-                    continue
-                if count == wm:
-                    continue        # 没有新增，什么都不做
-
-                rows: list[dict[str, Any]] = []
-                pos = wm + 1
-                while pos <= count:
-                    n = min(MAX_DOWNLOAD_COUNT, count - pos + 1)
-                    rows.extend(self.client.parse_data(
-                        self.client.download(ch, auxid=0, testid=0,
-                                             startpos=pos, count=n)))
-                    pos += n
-                if self.cfg.dry_run:
-                    log(f"  [桶] {ch.key}：dry-run，本应新增 {len(rows)} 行")
-                    continue
-
-                pdir.mkdir(parents=True, exist_ok=True)
-                # ★ 工步层要发网络请求，必须**先刷**：原来它夹在 append 与写水位之间，
-                #   一旦失败就正好留下「明细多了、水位没动」—— 正是本不变量要拦的状态。
-                #   现在失败则本轮一个字节都不写。
-                steps = self._refresh_steps(ch, testid, pdir)
-                n_added = self._append_rows(rows, pdir / "detail.csv")
-                added_total += n_added
-                self._write_progress(pdir, testid, wm + n_added, count,
-                                     finished=bool(c.get("complete")))
-                # 桶一出现就要在索引里 —— 否则报告/Agent 看不到这轮测试
-                self._manifest_upsert(ch, testid, pdir, steps, self._barcode_of(ch),
-                                      complete=bool(c.get("complete")))
-                log(f"  [桶] {ch.key}：测试 {testid} 新增 {n_added} 行"
-                    f"（{wm} → {count}）" + ("　已传完" if c.get("complete") else ""))
             except NewareError as exc:
                 log(f"  [live] {ch.key}：增量读取失败（{exc}），下轮重试", "ERROR")
             except Exception as exc:      # noqa: BLE001

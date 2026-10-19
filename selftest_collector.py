@@ -15,9 +15,11 @@
 """
 
 import json
+import os
 import re
 import shutil
 import sys
+import time
 from pathlib import Path
 
 import collector as C
@@ -335,8 +337,9 @@ def test_bucket_invariant(c: Checker) -> None:
     c.ok(not r["ok"] and "seqid" in r["reason"],
          "★★ 明细只有表头（没有数据行）但水位记着 last_seqid → 拒绝", str(r))
 
-    # ★ 水位记着 last_seqid，但末行 seqid 是**空的** → 拒绝（不许沿用上一行的 1）
-    put(rows=2, last=2)
+    # ★ 水位记着 last_seqid，但末行 seqid 是**空的** → 拒绝。
+    #   水位取 1：旧实现跳过空值、沿用上一行的 1 会**放行**；新实现必须拒绝。
+    put(rows=2, last=1)
     (d / "detail.csv").write_text("seqid,cap\n1,1\n,2\n", encoding="utf-8")
     r = col.bucket_invariant(d)
     c.ok(not r["ok"] and "seqid" in r["reason"],
@@ -369,10 +372,14 @@ def test_bucket_invariant(c: Checker) -> None:
     c.ok(not r["ok"] and "last_seqid" in r["reason"],
          "★★ last_seqid=NaN → 拒绝并点名字段", str(r))
 
-    put(extra={"steps_rows": 2.7})
+    # ★ steps_rows=2.7：旧实现 int(2.7)==2 会放行（文件就是 2 行），新实现必须拒绝
+    put(steps=2, extra={"steps_rows": 2.7})
     r = col.bucket_invariant(d)
     c.ok(not r["ok"] and "steps_rows" in r["reason"],
-         "★★ steps_rows=2.7 → 拒绝（不许静默截断成 2）", str(r))
+         "★★ steps_rows=2.7 → 拒绝（旧实现 int(2.7)=2 会放行）", str(r))
+    put(steps=2, extra={"steps_rows": 2.0})
+    c.ok(col.bucket_invariant(d)["ok"],
+         "★ steps_rows=2.0 → 放行（整值浮点不误伤）")
 
     put(steps=1, extra={"steps_rows": 2})
     r = col.bucket_invariant(d)
@@ -499,6 +506,51 @@ def test_collect_empty_detail(c: Checker) -> None:
     rows_now = len((bkt / "detail.csv").read_text(encoding="utf-8").strip().splitlines()) - 1
     c.eq(rows_now, 1, "★★ 旧明细没被覆盖/追加")
     c.eq(len(col.manifest.load_all()), manifest_before, "★ manifest 没记这一笔")
+
+
+def test_bucket_lock(c: Checker) -> None:
+    """桶级互斥：服务与 `--incremental-now` 同时跑，只能有一个进程在写同一个桶。"""
+    import contextlib
+    import io
+
+    # ---- ① 新鲜锁：另一个进程正在写 → 本轮跳过（一次 download 都不发）----
+    fake = FakeTransport()
+    fake.testid = "locked"
+    fake.uploaded = 10
+    fake.detail_rows = 10
+    fake.complete = False
+    col = make_collector(fake)
+    bkt = col.bucket_dir(col.channels[0], "locked")
+    if bkt.exists():
+        shutil.rmtree(bkt)
+    bkt.mkdir(parents=True)
+    (bkt / "detail.csv").write_text("seqid,cap\n1,1\n", encoding="utf-8")
+    (bkt / "steps.csv").write_text("seqid,cycleid\n1,1\n", encoding="utf-8")
+    (bkt / "progress.json").write_text(json.dumps(
+        {"rows_collected": 1, "last_seqid": 1, "steps_rows": 1}), encoding="utf-8")
+    (bkt / "collector.lock").write_text("999999", encoding="utf-8")   # 新鲜锁
+
+    n_dl = fake.calls.count("download")
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        added = col.incremental_pass(col.channels)
+    out = buf.getvalue()
+    c.eq(added, 0, "★★ 桶被另一个进程锁住 → 本轮返回 0")
+    c.eq(fake.calls.count("download") - n_dl, 0, "★★ 拿不到锁时一次 download 都没发")
+    c.ok("另一个进程" in out, "★★ 日志写明「另一个进程正在写这个桶」", out)
+    c.ok((bkt / "collector.lock").exists(), "★ 别人的锁没被删掉")
+    c.eq(C.Collector._count_rows(bkt / "detail.csv"), 1, "★ 明细没被追加")
+
+    # ---- ② 陈旧锁（20 分钟前）：视为上次进程崩了 → 清理后正常拉数 ----
+    old = time.time() - 20 * 60
+    os.utime(bkt / "collector.lock", (old, old))
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        added = col.incremental_pass(col.channels)
+    out = buf.getvalue()
+    c.ok(added == 9, "★★ 陈旧锁（20 分钟）→ 清理后正常拉 9 行", out)
+    c.eq(C.Collector._count_rows(bkt / "detail.csv"), 10, "★ 明细推进到 10 行")
+    c.ok(not (bkt / "collector.lock").exists(), "★★ 本轮结束后锁已释放（锁文件被清掉）")
 
 
 def test_watch_channels(c: Checker) -> None:
@@ -628,6 +680,12 @@ def main() -> int:
     print("⑨ 空明细兜底（设备有条数、明细一行没拿到 → 拒绝落盘）")
     print(BAR)
     test_collect_empty_detail(c)
+
+    print()
+    print(BAR)
+    print("⑩ 桶级互斥（服务与 --incremental-now 不许同时写同一个桶）")
+    print(BAR)
+    test_bucket_lock(c)
 
     print()
     print(BAR)
