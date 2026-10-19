@@ -45,7 +45,12 @@ CLI（三种用法）：
     # 三方对账（ndjson.gz 行数 ↔ 库里 COUNT(*) ↔ 桶里 detail.csv 行数；全量覆盖的桶再做四指标）
     python3 td_export.py --check --out <共享目录>/导出 \
                          --base http://127.0.0.1:6041 --user root --password-file td.env
-"""
+
+    # --check 的三态：ok / skipped_not_ingested（catalog 有、库里还没灌 —— 不算错）
+    # / failed。要"库必须跟得上"就加 --strict（skip 也算失败）；只看几个 key 用 --keys a,b。
+    python3 td_export.py --check --out <共享目录>/导出 --password-file td.env \
+                         --strict --keys 'box-ty1200|27-188-10-4|266'
+    """
 
 import argparse
 import csv
@@ -669,7 +674,11 @@ def _catalog_records(path) -> list:
 
 def _check_one(rec: dict, out_dir: Path, base: str, user: str, password: str,
                data_dir=None) -> dict:
-    """对账一个 key：文件行数 / 库 COUNT(*) / 桶明细行数（+ 全量覆盖时的四指标）。"""
+    """对账一个 key：文件行数 / 库 COUNT(*) / 桶明细行数（+ 全量覆盖时的四指标）。
+
+    返回里的 `status` 只有三种：`ok` / `skipped_not_ingested`（库里还没这张子表 —
+    入库是手动的，不算错）/ `failed`。
+    """
     key = str(rec["key"])
     parts = key.split("|")
     if len(parts) != 3:
@@ -705,6 +714,13 @@ def _check_one(rec: dict, out_dir: Path, base: str, user: str, password: str,
     except ValueError as exc:
         raise TdError(f"通道全名的四段不全是整数（{channel!r}）：{exc}") from exc
     sub = T.subtable_name(box_id, *chan_nums, testid)
+    # ★ 三态之一：catalog 里有、库里还没这张子表 ⇒「未入库」，**不是不一致**。
+    #   入库是手动的（td_ingest 单独跑），每日 cron 的 --check 不该因此天天 rc=1；
+    #   要"库必须跟得上"的场景用 --strict 把它算失败。
+    if not T.table_exists(base, user, password, sub):
+        return {"key": key, "file": name, "status": "skipped_not_ingested", "ok": True,
+                "rows_file": rows_file, "rows_db": 0, "rows_bucket": None, "diffs": [],
+                "reason": "库里还没有这张子表（未入库）—— 不是不一致"}
     rows_db = T.table_rows(base, user, password, sub)
 
     # 桶：优先用 meta 里记的绝对路径；导出被搬到别的机器时用 --data-dir 兜底
@@ -752,31 +768,47 @@ def _check_one(rec: dict, out_dir: Path, base: str, user: str, password: str,
 
     return {"key": key, "file": name, "rows_file": rows_file, "rows_db": rows_db,
             "rows_bucket": rows_bucket, "ok": not diffs, "diffs": diffs,
+            "status": "failed" if diffs else "ok",
             "metrics": metrics}
 
 
-def check_export(out_dir, base: str, user: str, password: str, data_dir=None) -> dict:
-    """对每个已导出的 key 做**三方对账**；任何不一致都记进 `diffs`（CLI 据此退出非 0）。
+def check_export(out_dir, base: str, user: str, password: str, data_dir=None,
+                 strict: bool = False, keys=None) -> dict:
+    """三方对账。三态互斥：ok / skipped_not_ingested / failed。
 
-    每个 key 独立 try/except：一个桶的 meta 坏了不影响检查其他桶（与 `--all` 同一原则）。
-    返回 `{mode, ok, failed, results}`；`results` 每行带三处行数、差异说明与四指标对账结果。
+    ★ skipped = catalog 里有、库里还没这张子表（入库是手动的）—— 不是错误；
+      `strict=True` 时才算失败（给"要求库必须跟得上"的场景用）。
     """
     out_dir = Path(out_dir)
+    recs = _catalog_records(out_dir / "catalog.jsonl")
+    wanted = set(keys or [])
+    if wanted:
+        recs = [r for r in recs if r.get("key") in wanted]
     results = []
-    for rec in _catalog_records(out_dir / "catalog.jsonl"):
+    for rec in recs:
         try:
             results.append(_check_one(rec, out_dir, base, user, password, data_dir=data_dir))
         except TdError as exc:
-            results.append({"key": rec.get("key"), "ok": False, "diffs": [str(exc)]})
-    failed = [r for r in results if not r.get("ok")]
-    return {"mode": "check", "ok": len(results) - len(failed), "failed": len(failed),
-            "results": results, "out": str(out_dir)}
+            results.append({"key": rec.get("key"), "status": "failed", "ok": False,
+                            "diffs": [str(exc)]})
+    found = {r.get("key") for r in results}
+    for k in sorted(wanted - found):
+        results.append({"key": k, "status": "failed", "ok": False,
+                        "diffs": [f"catalog 里没有这个 key：{k}"]})
+    ok_n = sum(1 for r in results if r.get("status") == "ok")
+    skip_n = sum(1 for r in results if r.get("status") == "skipped_not_ingested")
+    bad_n = sum(1 for r in results if r.get("status") == "failed")
+    if strict:
+        bad_n += skip_n
+    return {"mode": "check", "ok": ok_n, "skipped_not_ingested": skip_n,
+            "failed": bad_n, "strict": bool(strict), "results": results, "out": str(out_dir)}
 
 
 def main(argv=None) -> int:
     """命令行入口：单桶导出 / 批量导出 / 三方对账。最后打印**一行 JSON 汇总**。
 
-    退出码：`--all` 有任一桶失败 → 1；`--check` 有任一 key 不一致/查不了 → 1；
+    退出码：`--all` 有任一桶失败 → 1；`--check` 有任一 key 不一致/查不了 → 1
+    （默认**不含**「未入库」，它们记 `skipped_not_ingested`；`--strict` 时才算失败）；
     参数错误由 argparse 给 2；成功 0。
     """
     ap = argparse.ArgumentParser(
@@ -797,6 +829,8 @@ def main(argv=None) -> int:
                     help="--check 的口令（会进 ps/历史 —— 优先用 --password-file）")
     ap.add_argument("--password-file", default=None,
                     help="--check 从文件读口令（td.env，形如 TD_PW=…）")
+    ap.add_argument("--strict", action="store_true", help="--check 时把「未入库」也算失败")
+    ap.add_argument("--keys", default="", help="--check 只对这几个 key（逗号分隔）")
     a = ap.parse_args(argv)
 
     if a.all:
@@ -826,7 +860,9 @@ def main(argv=None) -> int:
         if not pw:
             ap.error("--check 需要 --password 或 --password-file")
         try:
-            res = check_export(a.out, a.base, a.user, pw, data_dir=a.data_dir)
+            res = check_export(a.out, a.base, a.user, pw, data_dir=a.data_dir,
+                               strict=a.strict,
+                               keys=[k for k in a.keys.split(",") if k.strip()])
         except TdError as exc:
             print(f"对账失败：{exc}", file=sys.stderr)
             return 1
@@ -836,7 +872,9 @@ def main(argv=None) -> int:
             if not r.get("ok"):
                 print(f"对账不一致（{r.get('key')}）：" + "；".join(r.get("diffs") or []),
                       file=sys.stderr)
-        print(json.dumps({"mode": "check", "ok": res["ok"], "failed": res["failed"],
+        print(json.dumps({"mode": "check", "ok": res["ok"],
+                          "skipped_not_ingested": res["skipped_not_ingested"],
+                          "failed": res["failed"], "strict": res["strict"],
                           "out": res["out"]}, ensure_ascii=False))
         return 1 if res["failed"] else 0
 

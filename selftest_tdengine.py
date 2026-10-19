@@ -1445,6 +1445,35 @@ def test_export_all_and_check() -> int:
                  "★ 差异打印得出来（点名 key，并列出 file / db 两个数）", txt_bad[-300:])
             c.ok('"failed":1' in flat and '"ok":false' in flat,
                  "★ 汇总里 failed=1、该 key ok=false", txt_bad[-200:])
+
+            # ── ⑤ 有 key 未入库 → skipped（不是失败）；--strict 才算失败；--keys 只看子集 ──
+            # ★ ④ 把 A 的库行数改小过、没有恢复；本段只验"未入库"这一态，先把 A 恢复成一致。
+            state["tables"][sub_a] = FIXTURE_ROWS
+            del state["tables"][sub_b]       # 库里还没灌 B
+            rc_skip, txt_skip = _stdout_of(lambda: E.main([
+                "--check", "--out", str(out), "--base", base,
+                "--user", "root", "--password", "pw"]))
+            flat_skip = txt_skip.replace(" ", "")
+            c.ok(rc_skip == 0 and '"skipped_not_ingested":1' in flat_skip,
+                 "★★ 有 key 未入库 → 记 skipped_not_ingested，rc 仍为 0（不再天天假红）",
+                 f"rc={rc_skip} {txt_skip[-200:]}")
+            c.ok('"status":"skipped_not_ingested"' in flat_skip,
+                 "★ 每个 key 自己带 status（不是只给总账）", txt_skip[-300:])
+
+            rc_strict, txt_strict = _stdout_of(lambda: E.main([
+                "--check", "--out", str(out), "--base", base,
+                "--user", "root", "--password", "pw", "--strict"]))
+            c.ok(rc_strict != 0 and '"strict":true' in txt_strict.replace(" ", ""),
+                 "★ --strict：未入库也算失败 → rc 非 0", f"rc={rc_strict} {txt_strict[-200:]}")
+
+            rc_keys, txt_keys = _stdout_of(lambda: E.main([
+                "--check", "--out", str(out), "--base", base,
+                "--user", "root", "--password", "pw",
+                "--keys", "box-ty1200|27-188-10-4|266"]))
+            flat_keys = txt_keys.replace(" ", "")
+            c.ok(rc_keys == 0 and '"ok":1' in flat_keys
+                 and '"skipped_not_ingested":0' in flat_keys,
+                 "★ --keys：只看点名的那一个 key", f"rc={rc_keys} {txt_keys[-200:]}")
         finally:
             srv.shutdown()
             srv.server_close()
