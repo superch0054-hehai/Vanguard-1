@@ -637,6 +637,10 @@ def test_dedupe_rows(c: Checker) -> None:
     c.eq(info["dropped"], 7, "去掉 7 行重复（4..10 各两份）")
     c.eq([r["seqid"] for r in kept], [str(i) for i in range(1, 16)],
          "★★ 保第一份：seqid 1..15，顺序不变")
+    c.ok(kept[3] is rows[3], "★★ 保第一份：保留第一次出现的对象")
+    c.eq((info["dropped_first"], info["dropped_last"]), (4, 10),
+         "重复 seqid 的首末 = 4..10")
+    c.eq(len(kept) + info["dropped"], len(rows), "总账：保留 + 删除 = 原行数")
     kept2, info2 = C.dedupe_detail_rows(kept)
     c.eq(info2["dropped"], 0, "幂等：再跑一次不再删")
 
@@ -644,6 +648,19 @@ def test_dedupe_rows(c: Checker) -> None:
     bad[10]["cap"] = "999"          # 第二份 seqid=4 与第一份不同
     kept3, info3 = C.dedupe_detail_rows(bad)
     c.ok((not info3["ok"]) and kept3 == [], "★★ 两份不相同 → 整体拒绝，一行都不删", str(info3))
+    c.eq(set(info3), set(info2), "失败返回与成功返回键集恒定（dropped 三项恒在）")
+
+    bad_id = [{"seqid": "1", "cap": "1"}, {"seqid": "x", "cap": "2"}]
+    _, info4 = C.dedupe_detail_rows(bad_id)
+    c.ok((not info4["ok"]) and info4["dropped"] == 0
+         and info4["dropped_first"] is None and info4["dropped_last"] is None,
+         "坏 seqid → 拒绝，dropped 三项为零值", str(info4))
+
+    bad_order = [{"seqid": "5", "cap": "5"}, {"seqid": "3", "cap": "3"}]
+    _, info5 = C.dedupe_detail_rows(bad_order)
+    c.ok((not info5["ok"]) and info5["dropped"] == 0
+         and info5["dropped_first"] is None and info5["dropped_last"] is None,
+         "seqid 回跳（非严格递增）→ 拒绝，dropped 三项为零值", str(info5))
 
 
 def test_watch_channels(c: Checker) -> None:

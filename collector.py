@@ -176,32 +176,45 @@ def dedupe_detail_rows(rows: list[dict[str, Any]]) -> tuple[list[dict[str, Any]]
 
     两道保险：① 同一 seqid 的两份必须逐字段相同，不同就整体拒绝（不猜该留哪份）；
     ② 保留下来的 seqid 必须严格递增。返回 (保留行, 说明)。
+    ★ 解析与 `Collector._as_int` 同一套：不截断 2.5、不接受 Inf，整数 0 是合法 seqid。
+    ★ 拒绝时返回的键集与成功时恒定（`dropped` 三项为零值），调用方不必分支取键。
     """
+    def fail(reason: str) -> tuple[list[dict[str, Any]], dict]:
+        return [], {"ok": False, "reason": reason, "dropped": 0,
+                    "dropped_first": None, "dropped_last": None}
+
+    def seqid_of(row: dict[str, Any]) -> int:
+        raw = "" if row.get("seqid") is None else str(row.get("seqid")).strip()
+        return Collector._as_int(raw)      # 坏值抛 ValueError，由调用处拒绝
+
     seen: dict[int, dict[str, Any]] = {}
     kept: list[dict[str, Any]] = []
     dropped: list[int] = []
     for i, row in enumerate(rows, start=2):
-        raw = str(row.get("seqid") or "").strip()
         try:
-            sid = int(float(raw))
-        except ValueError:
-            return [], {"ok": False, "reason": f"第 {i} 行 seqid 不是数字：{raw!r}"}
+            sid = seqid_of(row)
+        except (TypeError, ValueError, OverflowError):
+            raw = "" if row.get("seqid") is None else str(row.get("seqid")).strip()
+            return fail(f"第 {i} 行 seqid 不是整数：{raw!r}")
         first = seen.get(sid)
         if first is not None:
             if first != row:
                 fields = sorted(k for k in set(first) | set(row) if first.get(k) != row.get(k))
-                return [], {"ok": False,
-                            "reason": f"seqid {sid} 的两份不相同（字段 {fields[:5]}），拒绝去重"}
+                return fail(f"seqid {sid} 的两份不相同（字段 {fields[:5]}），拒绝去重")
             dropped.append(sid)
         else:
             seen[sid] = row
-            kept.append(row)
-    ids = [int(float(str(r["seqid"]).strip())) for r in kept]
+            kept.append(row)               # ★ 保留第一次出现的对象本身（不复制、不替换）
+    try:
+        ids = [seqid_of(r) for r in kept]
+    except (TypeError, ValueError, OverflowError) as exc:
+        return fail(f"保留行的 seqid 无法解析：{exc}")
     if ids != sorted(set(ids)):
-        return [], {"ok": False, "reason": "保留下来的 seqid 不是严格递增"}
-    return kept, {"ok": True, "dropped": len(dropped),
+        return fail("保留下来的 seqid 不是严格递增")
+    return kept, {"ok": True, "reason": "", "dropped": len(dropped),
                   "dropped_first": dropped[0] if dropped else None,
                   "dropped_last": dropped[-1] if dropped else None}
+
 
 
 class Manifest:
