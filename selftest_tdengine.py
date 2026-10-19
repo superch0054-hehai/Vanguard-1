@@ -20,6 +20,10 @@
   · ⑭ `td_common.sh` 的纯 shell 逻辑（打桩跑真代码）：wait_live 提前 break、端口必须真监听、端口单一出处。
   · ⑮ `td_export`（交得出去的那份）：产物命名 / 元数据键齐全 / ts 唯一单调 / 圈号按工步方向序列
     重算（真夹具 64..78）/ 两次导出字节相同（gzip mtime 固定）/ catalog 幂等 / 空桶拒绝。
+  · ⑯ `td_export` 的 `--all` / `--check`（坏桶不中断 / 三方对账 / 未入库三态）。
+  · ⑰ `td_health` 只读巡检（库参数 / 超表 TAG / 每个 key 的水位与桶对账 / 磁盘 / rc 语义）：
+    假 adapter 补 `SELECT SERVER_VERSION()` / `SHOW CREATE DATABASE` / `DESCRIBE` / 水位四条分支，
+    返回形状照抄真机（KEEP 三段写法、note=TAG）。
 
     python selftest_tdengine.py
 """
@@ -38,6 +42,7 @@ import socket
 import subprocess
 import tempfile
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -273,6 +278,32 @@ def test_rest_sql_against_fake_adapter() -> int:
 # 库名/表名两边都允许带或不带反引号（我们的子表名带连字符，必须带反引号才合法）。
 _IDENT = r"(?:`([^`]+)`|([\w\-]+))"
 
+# ⑰ `SHOW CREATE DATABASE` 的真机返回形状（2026-10-19 实录的长串；KEEP 是三段写法）
+CREATE_DB_DDL = ("CREATE DATABASE `batterylab` BUFFER 64 CACHESIZE 1 CACHEMODEL 'none' "
+                 "COMP 2 DURATION 10d KEEP 3650d,3650d,3650d PAGES 256 PAGESIZE 4 "
+                 "PRECISION 'ms' REPLICA 1 STRICT 'off' VGROUPS 2")
+
+# ⑰ `DESCRIBE batterylab.points` 的真机列形状：只有 note='TAG' 的 6 行才是 tag
+DESCRIBE_POINTS = [
+    ["ts", "TIMESTAMP", 8, ""],
+    ["seqid", "INT", 4, ""],
+    ["stepid", "INT", 4, ""],
+    ["cycleid", "INT", 4, ""],
+    ["steptype", "NCHAR", 16, ""],
+    ["testtime", "BIGINT", 8, ""],
+    ["volt", "FLOAT", 4, ""],
+    ["curr", "FLOAT", 4, ""],
+    ["cap", "FLOAT", 4, ""],
+    ["eng", "FLOAT", 4, ""],
+    ["cpu", "FLOAT", 4, ""],
+    ["box_id", "NCHAR", 32, "TAG"],
+    ["devtype", "INT", 4, "TAG"],
+    ["tester", "INT", 4, "TAG"],
+    ["subdev", "INT", 4, "TAG"],
+    ["slot", "INT", 4, "TAG"],
+    ["test_run", "NCHAR", 32, "TAG"],
+]
+
 
 def _target_re(cmd: str):
     return re.compile(cmd + r"\s+" + _IDENT + r"\s*\.\s*" + _IDENT, re.I)
@@ -281,6 +312,8 @@ def _target_re(cmd: str):
 RE_INSERT = _target_re(r"INSERT\s+INTO")
 RE_DROP = _target_re(r"DROP\s+TABLE\s+IF\s+EXISTS")
 RE_COUNT = _target_re(r"SELECT\s+COUNT\(\*\)\s+FROM")
+# ⑰ td_health 的水位查询：一条 SQL 拿 COUNT / FIRST(ts) / LAST(ts)（必须先于 RE_COUNT 判定）
+RE_WATERMARK = _target_re(r"SELECT\s+COUNT\(\*\)\s*,\s*FIRST\(ts\)\s*,\s*LAST\(ts\)\s+FROM")
 # ★ ins_tables 的查询也会被 RE_COUNT 命中（`FROM information_schema.ins_tables`），必须先接住它
 RE_INTABLES = re.compile(r"information_schema\s*\.\s*`?ins_tables`?", re.I)
 RE_TABLE_LIT = re.compile(r"table_name\s*=\s*'([^']*)'", re.I)
@@ -346,7 +379,11 @@ def _start_fake_adapter() -> tuple:
     """
     state = {"sql": [], "batches": [], "tables": {}, "auth": None,
              "fail_insert_at": None, "fail_after_drop": False, "count_delta": 0,
-             "insert_calls": 0}
+             "insert_calls": 0,
+             # ⑰ td_health 用的返回形状（默认值就是真机实录；用例按需改）
+             "server_version": "3.3.8.8", "create_db": CREATE_DB_DDL,
+             "describe": list(DESCRIBE_POINTS), "describe_missing": False,
+             "watermarks": {}}
 
     class FakeAdapter(BaseHTTPRequestHandler):
         def log_message(self, *a): pass
@@ -391,6 +428,37 @@ def _start_fake_adapter() -> tuple:
                 tbl = mt.group(1) if mt else ""
                 self._send({"code": 0, "column_meta": [["count(*)", "BIGINT", 8]],
                             "data": [[1 if tbl in state["tables"] else 0]], "rows": 1})
+                return
+            # ── ⑰ td_health 的三条只读查询（形状照抄真机） ─────────────────────────────
+            if re.search(r"SELECT\s+SERVER_VERSION\(\)", body, re.I):
+                self._send({"code": 0, "column_meta": [["server_version()", "NCHAR", 32]],
+                            "data": [[state["server_version"]]], "rows": 1})
+                return
+            if re.search(r"^\s*SHOW\s+CREATE\s+DATABASE\b", body, re.I):
+                self._send({"code": 0, "column_meta": [["Create Database", "NCHAR", 1024]],
+                            "data": [[state["create_db"]]], "rows": 1})
+                return
+            if re.search(r"^\s*DESCRIBE\b", body, re.I):
+                if state["describe_missing"]:
+                    self._send({"code": 9820, "desc": "Table does not exist (fake 注入)"})
+                    return
+                self._send({"code": 0,
+                            "column_meta": [["field", "NCHAR", 64], ["type", "NCHAR", 16],
+                                            ["length", "INT", 4], ["note", "NCHAR", 8]],
+                            "data": state["describe"], "rows": len(state["describe"])})
+                return
+            m = RE_WATERMARK.search(body)
+            if m:                               # ★ 必须先于 RE_COUNT（它也能匹配 COUNT 前缀）
+                tbl = _tbl(m)[1]
+                wm = state["watermarks"].get(tbl)
+                if wm is None:
+                    n = max(0, state["tables"].get(tbl, 0) + state["count_delta"])
+                    wm = [n, state.get("first_ts"), state.get("last_ts")]
+                self._send({"code": 0,
+                            "column_meta": [["count(*)", "BIGINT", 8],
+                                            ["first(ts)", "TIMESTAMP", 8],
+                                            ["last(ts)", "TIMESTAMP", 8]],
+                            "data": [list(wm)], "rows": 1})
                 return
             m = RE_COUNT.search(body)
             if m:
@@ -1517,6 +1585,251 @@ def test_export_all_and_check() -> int:
     return c.report()
 
 
+def test_health_inspection() -> int:
+    """⑰ td_health 只读巡检：库参数 / 超表 TAG / 每个 key 的水位与桶对账 / 磁盘 / rc 语义。
+
+    全程只打**假 taosAdapter**（本地 stdlib http.server），不碰真库、不碰盒子；真机返回
+    形状（`SHOW CREATE DATABASE` 的长串、`DESCRIBE` 的 `note=TAG`）照抄在本文件常量里。
+    判据是 rc 与 JSON 字段，不是「输出里有几个字」——每条坏状态都单独构造并复原。
+    """
+    c = Checker()
+    print(BAR); print("⑰ td_health 只读巡检（库参数 / TAG / 水位 / 桶对账 / 磁盘 / rc）"); print(BAR)
+
+    try:
+        import td_health as H
+    except ImportError as exc:
+        c.ok(False, "★ td_health 模块存在", f"import 失败：{exc}")
+        return c.report()
+    need = ("check_health", "keep_days", "lag_hours", "parse_ts_ms", "main")
+    missing = [n for n in need if not hasattr(H, n)]
+    c.ok(not missing,
+         "★ 巡检接口齐全（check_health / keep_days / lag_hours / parse_ts_ms / main）",
+         f"缺：{missing}")
+    if missing:
+        return c.report()
+
+    # ── 纯函数口径（反证时就把这两处改坏：keep_days 解析 / lag 计算） ───────────────────
+    c.ok(H.keep_days("3650d,3650d,3650d") == 3650 and H.keep_days("30d") == 30,
+         "★★ keep_days：'3650d,3650d,3650d' 取第一个 = 3650 天、'30d' = 30 天",
+         str((H.keep_days("3650d,3650d,3650d"), H.keep_days("30d"))))
+    base_ms = 1791117924000          # = 2026-10-04 20:45:24 UTC+8（① 里钉过的同一个键）
+    c.ok(H.lag_hours(base_ms, base_ms + 30 * 3600 * 1000) == 30.0,
+         "★★ lag_hours：毫秒差 30 小时 → 30.0（误用秒/天数都会红）",
+         str(H.lag_hours(base_ms, base_ms + 30 * 3600 * 1000)))
+    c.ok(H.parse_ts_ms(base_ms) == base_ms and H.parse_ts_ms(str(base_ms)) == base_ms
+         and H.parse_ts_ms("2026-10-04T12:45:24.000Z") == base_ms
+         and H.parse_ts_ms("2026-10-04 20:45:24") == base_ms,
+         "★★ parse_ts_ms：数字 / 数字串 / Z 结尾 ISO / 无时区本地串都落到同一个毫秒"
+         "（无时区按写死的 +8 解释）",
+         str([H.parse_ts_ms(base_ms), H.parse_ts_ms(str(base_ms)),
+              H.parse_ts_ms("2026-10-04T12:45:24.000Z"),
+              H.parse_ts_ms("2026-10-04 20:45:24")]))
+    try:
+        H.parse_ts_ms("not-a-time")
+        c.ok(False, "★ parse_ts_ms：读不出来的值 → 抛 TdError（不许悄悄给 0）", "没抛")
+    except T.TdError as exc:
+        c.ok("not-a-time" in str(exc),
+             "★ parse_ts_ms：读不出来的值 → 抛 TdError 且消息带原值", str(exc)[:100])
+
+    srv, base, state = _start_fake_adapter()
+    try:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            data_dir = root / "data"
+            bucket = _make_bucket(data_dir, 100)      # 连续 seqid 的真桶 → bucket_rows 能读
+            sub = T.subtable_name("box-ty1200", 27, 188, 10, 4, "266")
+            sub_pending = T.subtable_name("box-ty1200", 27, 188, 10, 2, "244")
+            ledger = root / "td_ledger.json"
+            first_ms = base_ms
+            last_ms = int(time.time() * 1000) - 2 * 3600 * 1000
+            state["tables"][sub] = 100
+            state["tables"][sub_pending] = 7          # pending 那条：没被过滤就会露出来
+            state["watermarks"][sub] = [100, first_ms, last_ms]
+
+            def write_ledger():
+                led = {
+                    "box-ty1200|27-188-10-4|266": {
+                        "state": T.STATE_DONE, "subtable": sub, "bucket": str(bucket),
+                        "channel": "27-188-10-4", "testid": "266",
+                        "box_id": "box-ty1200", "rows": 100},
+                    "box-ty1200|27-188-10-2|244": {
+                        "state": T.STATE_PENDING, "subtable": sub_pending,
+                        "bucket": str(root / "这个桶不存在"),
+                        "channel": "27-188-10-2", "testid": "244",
+                        "box_id": "box-ty1200", "rows": 7},
+                }
+                ledger.write_text(json.dumps(led, ensure_ascii=False), encoding="utf-8")
+
+            write_ledger()
+
+            def run(*extra, as_json=True):
+                """跑一次 td_health CLI；`extra` 里同名参数会覆盖默认（argparse 取最后一个）。"""
+                args = ["--base", base, "--user", "root", "--password", "pw",
+                        "--data-dir", str(data_dir), "--ledger", str(ledger),
+                        "--disk-warn-pct", "0"]
+                if as_json:
+                    args.append("--json")
+                args.extend(extra)
+                rc, txt = _stdout_of(lambda: H.main(args))
+                return rc, txt, (json.loads(txt) if as_json else None)
+
+            # ── ① 正常库：全好 rc=0 ────────────────────────────────────────────────
+            rc, txt, obj = run()
+            c.ok(rc == 0 and obj.get("ok") is True,
+                 "★★ ① 正常库全好 → rc=0、ok=true", f"rc={rc} {txt[-160:]}")
+            c.ok(obj.get("warnings") == [] and obj.get("errors") == [],
+                 "★ ①b 正常库 warnings / errors 都是空列表",
+                 f"warnings={obj.get('warnings')} errors={obj.get('errors')}")
+            c.ok(obj.get("server_version") == "3.3.8.8",
+                 "★ 连通：SERVER_VERSION() 的值带进汇总", str(obj.get("server_version")))
+            c.ok(obj.get("db_options") == {"keep": "3650d", "duration": "10d",
+                                           "precision": "ms", "vgroups": 2,
+                                           "cachemodel": "none"},
+                 "★★ 库参数解析：KEEP 三段取第一段，5 个键齐全且值对",
+                 str(obj.get("db_options")))
+            c.ok(set(obj.get("tags") or []) == {"box_id", "devtype", "tester",
+                                                "subdev", "slot", "test_run"},
+                 "★★ ⑦ DESCRIBE 里 note=TAG 的 6 列全部列出、非 TAG 列一个不漏进",
+                 str(obj.get("tags")))
+            keys = obj.get("keys") or []
+            c.ok(len(keys) == 1 and keys[0].get("key") == "box-ty1200|27-188-10-4|266",
+                 "★★ key 来源 = 台账里 state=done 且 subtable 非空的记录"
+                 "（pending 那条一个都不许进）", str([k.get("key") for k in keys]))
+            k0 = keys[0]
+            c.ok(k0.get("rows_db") == 100 and k0.get("rows_bucket") == 100
+                 and k0.get("lag_h") is not None and 1.9 <= k0["lag_h"] <= 2.1,
+                 "★★ ④b 水位：COUNT(*)=100、桶 100 行、延迟 ≈2 小时",
+                 str({x: k0.get(x) for x in ("rows_db", "rows_bucket", "lag_h")}))
+            c.ok(k0.get("first_ts") == first_ms
+                 and k0.get("first_time") == "2026-10-04 20:45",
+                 "★★ 毫秒 epoch 同时给本地（写死 +8）的 YYYY-MM-DD HH:MM 字符串",
+                 f"first_ts={k0.get('first_ts')} first_time={k0.get('first_time')}")
+
+            rc_h, txt_h, _ = run(as_json=False)
+            c.ok(rc_h == 0 and "SERVER_VERSION = 3.3.8.8" in txt_h
+                 and "KEEP=3650d" in txt_h and "TAG 6 个" in txt_h,
+                 "★ ①c 人读多行：版本 / 库参数 / TAG 数都在，且 rc=0",
+                 "\n".join(txt_h.splitlines()[:6]))
+
+            # ── ② KEEP 不达线 → warning + rc=1 ─────────────────────────────────────
+            state["create_db"] = CREATE_DB_DDL.replace("KEEP 3650d,3650d,3650d", "KEEP 30d")
+            rc, txt, obj = run()
+            c.ok(rc == 1 and obj.get("ok") is False
+                 and (obj.get("db_options") or {}).get("keep") == "30d"
+                 and any("30" in w and "3650" in w for w in obj.get("warnings") or []),
+                 "★★ ② KEEP=30d（低于 3650）→ warning、rc=1，消息写清现值与期望",
+                 f"rc={rc} warnings={obj.get('warnings')}")
+
+            # ── ③ PRECISION 不是 ms → warning ──────────────────────────────────────
+            state["create_db"] = CREATE_DB_DDL.replace("PRECISION 'ms'", "PRECISION 'us'")
+            rc, txt, obj = run()
+            c.ok(rc == 1
+                 and (obj.get("db_options") or {}).get("precision") == "us"
+                 and any("us" in w and "ms" in w for w in obj.get("warnings") or []),
+                 "★★ ③ PRECISION='us' → warning、rc=1（要求 ms）",
+                 f"rc={rc} warnings={obj.get('warnings')}")
+
+            # ── ④ LAST(ts) 落在 30 小时前 → lag warning ─────────────────────────────
+            state["create_db"] = CREATE_DB_DDL
+            state["watermarks"][sub] = [100, first_ms,
+                                        int(time.time() * 1000) - 30 * 3600 * 1000]
+            rc, txt, obj = run()
+            k0 = (obj.get("keys") or [{}])[0]
+            c.ok(rc == 1 and k0.get("lag_h") is not None and 29.9 <= k0["lag_h"] <= 30.1
+                 and any("30" in w and "24" in w for w in obj.get("warnings") or []),
+                 "★★ ④ LAST(ts) 落在 30 小时前 → lag warning、rc=1",
+                 f"rc={rc} lag={k0.get('lag_h')} warnings={obj.get('warnings')}")
+
+            # ── ⑤ 桶行数与库不一致 → warning（写差多少） ────────────────────────────
+            state["watermarks"][sub] = [99, first_ms, last_ms]
+            rc, txt, obj = run()
+            k0 = (obj.get("keys") or [{}])[0]
+            c.ok(rc == 1 and k0.get("rows_db") == 99 and k0.get("rows_bucket") == 100
+                 and any("差 1" in w for w in obj.get("warnings") or []),
+                 "★★ ⑤ 桶 100 行 ≠ 库 99 行 → warning 并写明差 1、rc=1",
+                 f"rc={rc} rows_db={k0.get('rows_db')} warnings={obj.get('warnings')}")
+
+            # ── ⑥ FIRST/LAST 返回 ISO 字符串（REST 默认的 UTC）也要算对 ──────────────
+            now_iso = datetime.datetime.fromtimestamp(
+                last_ms / 1000.0, tz=datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+            state["watermarks"][sub] = [100, "2026-10-04T12:45:24.000Z", now_iso]
+            rc, txt, obj = run()
+            k0 = (obj.get("keys") or [{}])[0]
+            c.ok(rc == 0 and k0.get("first_ts") == first_ms
+                 and k0.get("first_time") == "2026-10-04 20:45"
+                 and k0.get("lag_h") is not None and 1.9 <= k0["lag_h"] <= 2.1,
+                 "★★ ⑥ FIRST/LAST 是 ISO 字符串 → 照样解析成同一个毫秒（UTC → +8 显示）",
+                 f"rc={rc} first={k0.get('first_ts')} lag={k0.get('lag_h')}")
+
+            # ── ⑦ 时间戳读不出来 → 只坏这一个 key，不崩整工具 ───────────────────────
+            state["watermarks"][sub] = [100, "garbage", "garbage"]
+            rc, txt, obj = run()
+            k0 = (obj.get("keys") or [{}])[0]
+            c.ok(rc == 1 and any("garbage" in e for e in obj.get("errors") or [])
+                 and k0.get("lag_h") is None and k0.get("errors"),
+                 "★★ FIRST/LAST 解析不了 → 该 key 记 error、rc=1，整工具不崩",
+                 f"rc={rc} errors={obj.get('errors')}")
+            state["watermarks"][sub] = [100, first_ms, last_ms]      # 复原
+
+            # ── ⑧ 超表不存在（DESCRIBE 报错）→ error ────────────────────────────────
+            state["describe_missing"] = True
+            rc, txt, obj = run()
+            c.ok(rc == 1 and any(str(e).startswith("超表") for e in obj.get("errors") or [])
+                 and obj.get("tags") == [],
+                 "★★ 超表不存在（DESCRIBE 报错）→ error、rc=1（不是空 tags 静默通过）",
+                 f"rc={rc} errors={obj.get('errors')}")
+            state["describe_missing"] = False
+
+            # ── ⑨ 磁盘：必然触发的阈值 ──────────────────────────────────────────────
+            rc, txt, obj = run("--disk-warn-pct", "101")
+            c.ok(rc == 1 and (obj.get("disk") or {}).get("free_pct") is not None
+                 and any("磁盘" in w and "101" in w for w in obj.get("warnings") or []),
+                 "★★ ⑧b --disk-warn-pct 101（必然触发）→ 磁盘 warning、rc=1",
+                 f"rc={rc} warnings={obj.get('warnings')}")
+
+            # ── ⑩ 人读输出：WARN / ERROR 前缀 ──────────────────────────────────────
+            state["create_db"] = CREATE_DB_DDL.replace("KEEP 3650d,3650d,3650d", "KEEP 30d")
+            rc_h, txt_h, _ = run(as_json=False)
+            lines = txt_h.splitlines()
+            c.ok(rc_h == 1 and any(ln.startswith("WARN") for ln in lines)
+                 and any(ln.startswith("OK") for ln in lines),
+                 "★ ⑩ 人读输出：warning 行以 WARN 开头、正常行以 OK 开头",
+                 "\n".join(lines[:8]))
+            state["create_db"] = CREATE_DB_DDL
+
+            with socket.socket() as s:            # 占一个端口再放掉 ⇒ 基本没人监听
+                s.bind(("127.0.0.1", 0))
+                dead_port = s.getsockname()[1]
+            rc_d, txt_d, obj_d = run("--base", f"http://127.0.0.1:{dead_port}")
+            c.ok(rc_d == 1 and obj_d.get("ok") is False and obj_d.get("errors")
+                 and obj_d.get("server_version") is None,
+                 "★★ ⑩b 连不上 adapter → errors 非空、rc=1、不抛异常（--json 照样给完整对象）",
+                 f"rc={rc_d} errors={(obj_d.get('errors') or [''])[0][:80]}")
+            rc_dh, txt_dh, _ = run("--base", f"http://127.0.0.1:{dead_port}", as_json=False)
+            c.ok(rc_dh == 1 and any(ln.startswith("ERROR") for ln in txt_dh.splitlines()),
+                 "★ ⑩c 连不上时人读输出有 ERROR 前缀行",
+                 "\n".join(txt_dh.splitlines()[:4]))
+            c.ok(any(ln.startswith("SKIP") for ln in txt_dh.splitlines())
+                 and "KEEP=None" not in txt_dh,
+                 "★ ⑩d 连不上时库侧各项显式 SKIP（未检查），不许把「没查」印成 OK/None",
+                 "\n".join(txt_dh.splitlines()[:6]))
+
+            # ── ⑪ --out：导出目录旁证（不改变 rc 语义） ────────────────────────────
+            (root / "out").mkdir()
+            (root / "out" / "catalog.jsonl").write_text(
+                json.dumps({"key": "box-ty1200|27-188-10-4|266"}) + "\n", encoding="utf-8")
+            rc, txt, obj = run("--out", str(root / "out"))
+            k0 = (obj.get("keys") or [{}])[0]
+            c.ok(rc == 0 and (obj.get("export") or {}).get("catalog_rows") == 1
+                 and k0.get("exported") is True,
+                 "★ ⑪ --out：带上导出目录 catalog 的覆盖情况（rc 仍只看库侧）",
+                 f"rc={rc} export={obj.get('export')}")
+    finally:
+        srv.shutdown()
+        srv.server_close()
+    return c.report()
+
+
 def test_start_stop_scripts() -> int:
     """⑪ 起停脚本：用户态、按 pidfile + /proc 核对、**绝不按命令行批量杀**（禁止项这条能红）。"""
     c = Checker()
@@ -1628,7 +1941,7 @@ TESTS = (test_ts_rule, test_bucket_rows_rejects_seqid_break, test_rest_sql_again
          test_ingest_flow_on_fake_adapter, test_ts_mode_and_loud_errors,
          test_duplicate_guards_and_pending_resume, test_cli_and_password_file,
          test_start_stop_scripts, test_common_shell_logic, test_export,
-         test_export_all_and_check)
+         test_export_all_and_check, test_health_inspection)
 
 
 def main() -> int:

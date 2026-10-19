@@ -49,7 +49,7 @@ done
 keep=""
 RUNTIME_PY="probe.py figures.py report_pack.py report_build.py make_share.py
 collector.py console.py ui_ai.py agent_client.py mcp_actions.py mcp_sync.py agent_evals.py control.py neware_client.py reconcile.py validate.py
-export_review.py dump_raw.py td_ingest.py td_export.py"
+export_review.py dump_raw.py td_ingest.py td_export.py td_health.py"
 TESTS="selftest.py selftest_cli.py selftest_collector.py selftest_console.py
 selftest_control.py selftest_export.py selftest_figures.py selftest_make_share.py
 selftest_reconcile.py selftest_report.py selftest_service.py selftest_ui_ai.py
