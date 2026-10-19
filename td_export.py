@@ -63,8 +63,14 @@ import probe           # ★ 圈号规则的唯一出处（assign_cycle_index / 
 import td_ingest as T  # ★ 主键/读桶的唯一出处（ts_ms / build_ts_list / bucket_rows）
 from td_ingest import TdError   # ★ 复用：调用方 except 的必须是同一个类
 
-EXPORTER_VERSION = "td_export-1"
-"""产物口径的版本号（跟着数据走）。**改了列 / 主键 / 圈号 / 单位就改它** —— 合并方靠它对账。"""
+EXPORTER_VERSION = "td_export-2"
+"""产物口径的版本号（跟着数据走）。**改了列 / 主键 / 圈号 / 单位就改它** —— 合并方靠它对账。
+
+★ td_export-2（2026-10-19 终审）：`units` 标签**改回如实写原始单位**（A / Ah / Wh）——
+  值是原样带出的（桶里 detail.csv 就是 A / Ah / Wh），标签却写着 mA / mAh / mWh + "×1000"
+  的"换算后"名字，等于给中心一份自相矛盾的契约。**数值一个字节没动**，所以 `ndjson.gz`
+  的 sha256 与 td_export-1 完全相同（10-4/266 实测 `0221905b…15f1`）—— 这也说明这次改的是标签。
+"""
 
 # 每行一个点，列**固定且有序**：`dbc` 不入（扩展位，当前都是空）、`atime` 不入（信息在 ts 里）。
 COLUMNS = ("seqid", "ts", "cycle_no", "stepid", "cycleid", "steptype", "testtime",
@@ -82,14 +88,22 @@ CYCLE_RULE = ("按工步方向序列重算（probe.assign_cycle_index / group_cy
 
 UNITS = {
     "ts": "ms（epoch 毫秒；基准 = UTC+8 的 atime 秒 + 秒内行序）",
-    "curr": "mA（充电为正、放电为负；原始值是 A，×1000）",
-    "cap": "mAh（**工步内累计**，算某圈要按圈求和；原始值 Ah，×1000）",
-    "eng": "mWh（工步内累计；原始值 Wh，×1000）",
+    "curr": "A（原始；×1000 = mA；充电为正、放电为负）",
+    "cap": "Ah（原始；×1000 = mAh；**工步内累计**，算某圈要按圈求和）",
+    "eng": "Wh（原始；×1000 = mWh；工步内累计）",
     "volt": "V",
     "testtime": "ms（工步内相对毫秒、每工步归零 —— 77% 重复，**不能当键**）",
     "dcir": "mΩ（DCIR 不在本表里，见桶里 steps.csv 的 dcir 列）",
     "cpu": "设备上报的 CPU 值（协议未写明单位，原样带出）",
 }
+"""各列的**真实单位**（★ 2026-10-19 终审修的：这里写的是**原值**的单位，不是换算后的）。
+
+★ 为什么不写 mA / mAh / mWh：这份表里的 `curr/cap/eng` 与桶里 `detail.csv` **逐行相等**，
+  而原始值就是 **A / Ah / Wh**（协议文档 v1.19 的写法；`probe.CAP_TO_MAH = 1000` 就是那个换算，
+  实测对照过 BTSDA 导出）。标签写成 mAh 会让"拿文件去合并/复算"的一方整体差 1000 倍，
+  而且**从数字上看不出来** —— 这是给中心的契约文件，最不能错的一处。
+★ 页面/报告里显示的 mAh / mA 是 ×1000 **之后**的值（那边口径不变）；本文件一律给原始值。
+"""
 
 
 # ── 小工具：取值/命名一律"说不清就抛 TdError" ─────────────────────────────────────────
@@ -630,7 +644,11 @@ def _catalog_records(path) -> list:
         raise TdError(f"没有 catalog.jsonl（{p}）：还没导出过任何桶（先跑 --all/--bucket）")
     rows = []
     seen = set()
-    for n, line in enumerate(p.read_text(encoding="utf-8").splitlines(), 1):
+    try:
+        raw = p.read_text(encoding="utf-8")
+    except OSError as exc:                       # ★ 权限/坏盘也要是 TdError（不给调用方漏 traceback）
+        raise TdError(f"catalog 读不出来（{p}）：{type(exc).__name__}: {exc}") from exc
+    for n, line in enumerate(raw.splitlines(), 1):
         if not line.strip():
             continue
         try:
@@ -668,7 +686,11 @@ def _check_one(rec: dict, out_dir: Path, base: str, user: str, password: str,
         raise TdError(f"缺同名 meta.json：{meta_p}（产物的出处/口径没跟着文件走）")
 
     try:
-        meta = json.loads(meta_p.read_text(encoding="utf-8"))
+        raw_meta = meta_p.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise TdError(f"meta.json 读不出来（{meta_p}）：{type(exc).__name__}: {exc}") from exc
+    try:
+        meta = json.loads(raw_meta)
     except ValueError as exc:
         raise TdError(f"meta.json 不是合法 JSON（{meta_p}）：{exc}") from exc
     points = _read_points(file_p)
@@ -678,7 +700,11 @@ def _check_one(rec: dict, out_dir: Path, base: str, user: str, password: str,
     channel_parts = channel.split("-")
     if len(channel_parts) != 4:
         raise TdError(f"通道全名不是四段：{channel!r}")
-    sub = T.subtable_name(box_id, *[int(x) for x in channel_parts], testid)
+    try:
+        chan_nums = [int(x) for x in channel_parts]      # ★ 裸 ValueError 不许漏出去（只抛 TdError）
+    except ValueError as exc:
+        raise TdError(f"通道全名的四段不全是整数（{channel!r}）：{exc}") from exc
+    sub = T.subtable_name(box_id, *chan_nums, testid)
     rows_db = T.table_rows(base, user, password, sub)
 
     # 桶：优先用 meta 里记的绝对路径；导出被搬到别的机器时用 --data-dir 兜底
@@ -699,7 +725,11 @@ def _check_one(rec: dict, out_dir: Path, base: str, user: str, password: str,
         diffs.append(f"catalog.rows={rec.get('rows')} ≠ 文件 {rows_file}")
     if meta.get("rows") is not None and int(meta["rows"]) != rows_file:
         diffs.append(f"meta.rows={meta.get('rows')} ≠ 文件 {rows_file}")
-    sha = hashlib.sha256(file_p.read_bytes()).hexdigest()
+    try:
+        file_bytes = file_p.read_bytes()
+    except OSError as exc:
+        raise TdError(f"导出文件读不出来（{file_p}）：{type(exc).__name__}: {exc}") from exc
+    sha = hashlib.sha256(file_bytes).hexdigest()
     for label, want in (("meta.sha256", meta.get("sha256")), ("catalog.sha256", rec.get("sha256"))):
         if want and want != sha:
             diffs.append(f"{label} {str(want)[:12]}… ≠ 文件 {sha[:12]}…")

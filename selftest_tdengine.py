@@ -1132,29 +1132,69 @@ def test_export() -> int:
         tb = str(meta.get("ts_basis") or "")
         c.ok("UTC+8" in tb and "行序" in tb and "采样" in tb,
              "②d ts_basis 写明 UTC+8 且亚秒位是**行序**（不是采样时刻）", tb)
+        # ★★ ②e~②g（2026-10-19 终审修）：单位必须**对数值本身**加约束。
+        #   原来那条是"拿 units 字典自己拼出字符串再查子串"（自证式）—— 对量级零约束：
+        #   值真的被 ×1000 了它照样绿。现在分成三条：标签如实 / 值量级 / 与 probe 逐圈对齐。
+        #   ★ 逐点在这里解一次，③ 段共用（下面 ②f/②g 与 ③c 都是同一份 pts）。
+        raw_pts = gzip.decompress(gz.read_bytes()).decode("utf-8")
+        pts = [json.loads(ln) for ln in raw_pts.splitlines() if ln]
         units = meta.get("units") or {}
-        us = " ".join(f"{k}={v}" for k, v in units.items()) if isinstance(units, dict) else str(units)
-        c.ok(isinstance(units, dict) and all(u in us for u in ("mA", "mAh", "mWh", "mΩ", "ms")),
-             "②e units 写清 mA / mAh / mWh / mΩ / ms", us[:120])
+        cap_u = str(units.get("cap") or "") if isinstance(units, dict) else ""
+        c.ok(isinstance(units, dict) and cap_u.startswith("Ah") and "×1000 = mAh" in cap_u
+             and str(units.get("curr") or "").startswith("A")
+             and str(units.get("eng") or "").startswith("Wh")
+             and "mΩ" in str(units.get("dcir") or "")
+             and str(units.get("testtime") or "").startswith("ms"),
+             "★★ ②e units 如实写**原始单位**（cap 开头是 Ah 并写明 ×1000 = mAh；curr=A、eng=Wh）"
+             "—— 桶里 detail.csv、库、对账四指标全按原始量级走，标签写成 mAh 就是给中心一份错契约"
+             "（把标签改回 mAh 开头，这条必须红）",
+             f"cap={cap_u!r} curr={units.get('curr') if isinstance(units, dict) else units!r}")
+        caps = [p["cap"] for p in pts]
+        mx = max(abs(v) for v in caps)
+        c.ok(mx < 1e-3,
+             "★★ ②f 导出行的 cap 是 **Ah 量级**（真夹具 max|cap| ≈ 5.5e-4，硬编码量级约束）"
+             "—— 把导出值 ×1000 变成 mAh 必须红",
+             f"max|cap|={mx!r}")
+        # ★ 与 probe（SOH 口径的唯一出处）**逐圈**对：导出值 ×1000 必须就是它报的 mAh。
+        #   期望值现算（不写死），但两条线各自独立：probe 走 steps.csv 的工步块，导出走逐点反算。
+        pv = probe.soh_preview(_read_rows(FIXTURE / "steps.csv"), meta.get("finished"))
+        want_mah = {c["cycle"]: c["dis_cap"] for c in (pv.get("retention_curve") or [])}
+        per_step: dict = {}
+        per_type: dict = {}
+        for p in pts:
+            k = (p["cycle_no"], p["stepid"])
+            per_step[k] = max(per_step.get(k, -1e30), p["cap"])
+            per_type[k] = p["steptype"]
+        got_mah: dict = {}
+        for (cno, sid), v in per_step.items():
+            if per_type[(cno, sid)] in probe.DISCHARGING_STEPTYPES:
+                got_mah[cno] = got_mah.get(cno, 0.0) + v * probe.CAP_TO_MAH
+        common = sorted(set(got_mah) & set(want_mah))
+        c.ok(len(common) == 15 and len(got_mah) == 15,
+             "★★ ②g 导出逐点反算的 15 圈都能在 probe 的 retention_curve 里找到（圈号口径同一套）",
+             f"导出 {sorted(got_mah)} / probe 交集 {common}")
+        worst = max((abs(got_mah[c] - want_mah[c]) for c in common), default=float("inf"))
+        c.ok(worst <= 1e-6,
+             "★★ ②h 导出值 ×1000 = probe 报的 mAh（逐圈 15 个，容差 1e-6；差的就是 probe._sig 的取整）"
+             "—— 把导出值改成 ×1000（mAh）必须红",
+             f"最差 {worst:.3e}（第 {max(common, key=lambda c: abs(got_mah[c] - want_mah[c]))} 圈）")
         c.ok(meta.get("parser_version") == man_row.get("parser_version")
              and meta.get("collected_at") == man_row.get("collected_at"),
-             "②f parser_version / collected_at 跟着数据走（与 manifest 那一行逐字相同）",
+             "②i parser_version / collected_at 跟着数据走（与 manifest 那一行逐字相同）",
              str({k: meta.get(k) for k in ("parser_version", "collected_at")}))
         c.ok(meta.get("box_id") == "box-ty1200" and meta.get("channel") == "27-188-10-4"
              and str(meta.get("testid")) == "266" and meta.get("finished") is True
              and meta.get("exporter_version") == E.EXPORTER_VERSION,
-             "②g box_id / channel 全名 / testid / finished 都写对，且带 exporter_version",
+             "②j box_id / channel 全名 / testid / finished 都写对，且带 exporter_version",
              str({k: meta.get(k) for k in ("box_id", "channel", "testid", "finished")}))
         c.ok(meta.get("sha256") == hashlib.sha256(gz.read_bytes()).hexdigest(),
-             "②h meta 的 sha256 = 产物字节的 sha256（测试里把文件重新读一遍独立算）",
+             "②k meta 的 sha256 = 产物字节的 sha256（测试里把文件重新读一遍独立算）",
              str(meta.get("sha256"))[:20])
 
         # ── ③ 逐点：列固定、ts 唯一且严格单调、数值类型 ──────────────────────────────
-        raw = gzip.decompress(gz.read_bytes()).decode("utf-8")
-        lines = [ln for ln in raw.splitlines() if ln]
+        lines = [ln for ln in raw_pts.splitlines() if ln]
         c.ok(len(lines) == FIXTURE_ROWS,
              f"③a 解压后正好 {FIXTURE_ROWS} 行（一行一个点）", str(len(lines)))
-        pts = [json.loads(ln) for ln in lines]
         c.ok(list(pts[0].keys()) == list(E.COLUMNS) and "atime" not in pts[0] and "dbc" not in pts[0],
              "③b 列固定且顺序 = COLUMNS（`atime`/`dbc` 不入）", str(list(pts[0].keys())))
         ts = [p["ts"] for p in pts]
