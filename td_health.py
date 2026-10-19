@@ -14,16 +14,23 @@
   1. **通**：`SELECT SERVER_VERSION()`（复用 `td_ingest.rest_sql` —— 连不上 / HTTP 错 /
      `code != 0` 一律抛 `TdError`，不许静默）；
   2. **库参数**：`SHOW CREATE DATABASE <db>` → `KEEP / DURATION / PRECISION / VGROUPS / CACHEMODEL`；
-     `KEEP` 解析成天数（`3650d` 与 `3650d,3650d,3650d` 都认，后者取第一个）；
+     ★ 真机返回是**两列** `[[库名, "CREATE DATABASE …"]]`（2026-10-19 实测），所以建库语句
+     要在**第 0 行的所有单元格**里找 `CREATE DATABASE`（不许死盯第 1 格，否则整排参数读成 None
+     并误报一堆 warning）；`KEEP` 解析成天数（`3650d` 与 `3650d,3650d,3650d` 都认，后者取第一个）；
      `KEEP < --keep-min-days` 或 `PRECISION != ms` → warning；
   3. **超表与 TAG**：`DESCRIBE <db>.points`，`note == TAG` 的列名全部列出；表不存在 → error；
   4. **每个 key 的水位**：key 来自台账里 `state=done` 且 `subtable` 非空的记录（台账读法照抄
      `td_ingest.ledger_load`，不另造格式）；`SELECT COUNT(*), FIRST(ts), LAST(ts)` 一次拿三个值；
      台账里 `bucket` 路径存在时再用 `td_ingest.bucket_rows` 算桶行数并与之对账；
-     `lag > --lag-warn-h` 或 `rows_bucket != rows_db` → warning；
-  5. **磁盘**：`--data-dir` 所在盘 `shutil.disk_usage` 的 `free_pct`，低于 `--disk-warn-pct` → warning；
-  6. **汇总**：`{"ok", "server_version", "db_options", "tags", "keys", "disk", "warnings", "errors"}`；
-     退出码 = 有任何 warning/error → 1，全好 → 0。
+     ★ 滞后只看**还在跑**的测试：桶里 `progress.json.finished` 为 `False` 且
+     `lag > --lag-warn-h` → warning；`True`（已结束）→ 不按滞后判，人读写「（已结束，不按滞后判）」；
+     读不到（老桶无标记）→ 只给 `INFO`（仅参考），**不计 warning**；
+     `rows_bucket != rows_db` → warning；
+  5. **磁盘**：`--data-dir` 所在盘 `shutil.disk_usage` 的**已用比例**，`已用 ≥ --disk-warn-pct` → warning
+     （语义是"盘快满了才叫"；「可用低于阈值」正好反了 —— 2026-10-19 真机 66% 可用被误报过）；
+  6. **汇总**：`{"ok", "server_version", "db_options", "tags", "keys", "disk",
+     "warnings", "errors", "info"}`；退出码 = 有任何 warning/error → 1，全好 → 0；
+     人读只把 warning/error 印在**末尾汇总段**，分类行只给状态前缀与数值（不重复印第二遍）。
 
 ★ **时间口径写死 UTC+8**（与 `td_ingest.TZ_OFFSET` 同一个出处）：`FIRST(ts)/LAST(ts)` 可能是
   数字（毫秒）也可能是 REST 默认的 UTC ISO 串（`…Z`）—— 两种都认，但**显示**一律换算成
@@ -53,6 +60,7 @@ import time
 from pathlib import Path
 
 import td_ingest as T
+import probe                     # ★ 只为复用 bucket_finished（progress.json.finished 的唯一出处）
 from td_ingest import TdError
 
 DEFAULT_KEEP_MIN_DAYS = 3650
@@ -75,7 +83,11 @@ def _safe_ident(value, what: str) -> str:
 
 
 def _first_cell(data, what: str):
-    """从 `rest_sql` 的 data 里取**第一行第一列**；形状不对 → TdError。"""
+    """从 `rest_sql` 的 data 里取**第一行第一列**；形状不对 → TdError。
+
+    ★ 只给"确定只有一个值"的查询用（如 `SELECT SERVER_VERSION()`）。
+      `SHOW CREATE DATABASE` **不许**用它 —— 真机返回两列（见 `_create_statement`）。
+    """
     try:
         value = data[0][0]
     except (IndexError, TypeError) as exc:
@@ -83,6 +95,27 @@ def _first_cell(data, what: str):
     if value is None:
         raise TdError(f"{what} 返回空值：{data!r}")
     return value
+
+
+def _create_statement(data) -> str:
+    """`SHOW CREATE DATABASE` 的返回 → 建库语句字符串。
+
+    ★ 真机实测（2026-10-19）：返回是**两列** `[['batterylab', "CREATE DATABASE `batterylab` …"]]`
+      —— 建库语句在 **`data[0][1]`**。所以这里在**第 0 行的所有单元格**里找第一个含
+      `CREATE DATABASE` 的字符串，不许死盯某一列（盯 `data[0][0]` 只能拿到库名，
+      于是 KEEP/PRECISION/VGROUPS/CACHEMODEL 全部读成 None、真机上误报三条 warning）。
+    找不到 → TdError（宁可报错，也不拿库名去解析参数）。
+    """
+    try:
+        row = data[0]
+    except (IndexError, TypeError) as exc:
+        raise TdError(f"SHOW CREATE DATABASE 的结果读不出来：{data!r}") from exc
+    if not isinstance(row, (list, tuple)):
+        raise TdError(f"SHOW CREATE DATABASE 的第一行不是单元格列表：{data!r}")
+    for cell in row:
+        if isinstance(cell, str) and "CREATE DATABASE" in cell.upper():
+            return cell
+    raise TdError(f"SHOW CREATE DATABASE 的返回里找不到 CREATE DATABASE 语句：{data!r}")
 
 
 def _as_int(value, what: str) -> int:
@@ -245,33 +278,38 @@ def tag_names(describe_rows) -> list:
 # ── 磁盘 / 导出目录（只读的旁证，不改变 rc 语义） ──────────────────────────────────────────
 
 def _disk_check(data_dir, warn_pct: float, warnings: list, errors: list) -> dict:
-    """`--data-dir` 所在盘：总/已用/可用 + `free_pct`；低于阈值 → warning。
+    """`--data-dir` 所在盘：总/已用/可用 + `used_pct`；**已用 ≥ 阈值** → warning。
 
+    ★ 阈值语义：`--disk-warn-pct 85` 是「**已用**到 85% 才告警」，不是「可用低于 85% 告警」——
+      后者会把"可用 66%（健康）"误报成红（2026-10-19 真机踩过）。
     ★ 目录可能还没建（第一次跑）：往上找到存在的父目录，量的是**它会落在的那块盘**。
     """
     requested = Path(str(data_dir)).expanduser()
-    probe = requested
+    probe_path = requested
     try:
-        while not probe.exists() and probe != probe.parent:
-            probe = probe.parent
-        usage = shutil.disk_usage(probe)
+        while not probe_path.exists() and probe_path != probe_path.parent:
+            probe_path = probe_path.parent
+        usage = shutil.disk_usage(probe_path)
     except OSError as exc:
         errors.append(f"磁盘：查不到 {requested} 所在磁盘的用量"
                       f"（{type(exc).__name__}: {exc}）")
-        return {"path": str(requested), "free_pct": None, "warn_pct": warn_pct}
+        return {"path": str(requested), "used_pct": None, "free_pct": None, "warn_pct": warn_pct}
     total, used, free = usage.total, usage.used, usage.free
+    used_raw = used * 100.0 / total if total else 0.0
+    used_pct = round(used_raw, 2)
     free_pct = round(free * 100.0 / total, 2) if total else 0.0
     info = {
-        "path": str(probe),
+        "path": str(probe_path),
         "requested": str(requested),
         "total_gb": round(total / 1024 ** 3, 2),
         "used_gb": round(used / 1024 ** 3, 2),
         "free_gb": round(free / 1024 ** 3, 2),
+        "used_pct": used_pct,
         "free_pct": free_pct,
         "warn_pct": warn_pct,
     }
-    if free_pct < warn_pct:
-        warnings.append(f"磁盘：{probe} 可用 {free_pct}%（低于阈值 {warn_pct}%）")
+    if used_raw >= warn_pct:
+        warnings.append(f"磁盘：{probe_path} 已用 {used_pct}%（达到阈值 {warn_pct}%）")
     return info
 
 
@@ -308,12 +346,27 @@ def _export_info(out_dir) -> dict:
 
 # ── 单个 key 的水位 ───────────────────────────────────────────────────────────────────────
 
+def _bucket_finished(bucket) -> bool | None:
+    """桶里 `progress.json` 的 `finished`（同一口径复用 `probe.bucket_finished`，不另读一份）。
+
+    `True` = 测试已结束（滞后不判）；`False` = 还在跑（按 `--lag-warn-h` 判）；
+    `None` = 桶不在 / 老桶没这个标记 / 读不出来（只给 `INFO`，仅参考）。
+    """
+    if not bucket:
+        return None
+    v = probe.bucket_finished(Path(str(bucket)).expanduser())
+    return v if isinstance(v, bool) else None
+
+
 def _check_key(base: str, user: str, password: str, db: str, key: str, entry: dict,
                now_ms: int, lag_warn_h: float, export_keys=None) -> dict:
     """一个台账 key 的库行数 / 首末 ts / 延迟 / 桶行数对账。**任何解析失败都只记到本 key。**
 
     返回：`{"key", "subtable", "bucket", "rows_db", "first_ts", "first_time", "last_ts",
-    "last_time", "lag_h", "rows_bucket", "ok", "warnings", "errors"}`。
+    "last_time", "lag_h", "finished", "lag_state", "rows_bucket", "ok",
+    "warnings", "errors", "notes"}`。
+    ★ `lag_state`：`ok`（无需处理）/ `finished`（滞后但测试已结束，不判）/
+      `running`（滞后且还在跑 → warning）/ `unknown`（滞后但看不出是否进行中 → 只记 notes）。
     """
     out = {
         "key": key,
@@ -325,11 +378,14 @@ def _check_key(base: str, user: str, password: str, db: str, key: str, entry: di
         "last_ts": None,
         "last_time": None,
         "lag_h": None,
+        "finished": None,
+        "lag_state": None,
         "rows_bucket": None,
         "exported": (key in export_keys) if export_keys is not None else None,
         "ok": True,
         "warnings": [],
         "errors": [],
+        "notes": [],
     }
 
     def warn(msg: str) -> None:
@@ -365,7 +421,23 @@ def _check_key(base: str, user: str, password: str, db: str, key: str, entry: di
                 lag = lag_hours(last_ts, now_ms)
                 out["lag_h"] = lag
                 if lag > lag_warn_h:
-                    warn(f"{key}：最新 ts 距今 {lag} 小时（阈值 {lag_warn_h} 小时）")
+                    # ★ 滞后只对"还在跑"的测试有意义：已结束的测试滞后 500+ 小时是正常的。
+                    finished = _bucket_finished(entry.get("bucket"))
+                    out["finished"] = finished
+                    if finished is True:
+                        # 已结束：滞后大是正常的 —— 不告警、也不进 INFO，只在明细行尾说明
+                        out["lag_state"] = "finished"
+                    elif finished is False:
+                        out["lag_state"] = "running"
+                        warn(f"{key}：最新 ts 距今 {lag} 小时（阈值 {lag_warn_h} 小时，"
+                             f"桶里 finished=false：仍在进行）")
+                    else:
+                        out["lag_state"] = "unknown"
+                        out["notes"].append(
+                            f"{key}：最新 ts 距今 {lag} 小时（阈值 {lag_warn_h} 小时），"
+                            f"桶里看不出是否进行中（无 finished 标记）—— 仅参考")
+                else:
+                    out["lag_state"] = "ok"
     except TdError as exc:
         fail(f"{key}：{exc}")
     except (ValueError, TypeError, OverflowError, OSError) as exc:
@@ -412,6 +484,7 @@ def check_health(base: str = "http://127.0.0.1:6041", user: str = "root",
     db = T._check_db(str(db))
     warnings: list = []
     errors: list = []
+    notes: list = []
     summary = {
         "ok": False,
         "base": base,
@@ -423,6 +496,7 @@ def check_health(base: str = "http://127.0.0.1:6041", user: str = "root",
         "disk": {},
         "warnings": warnings,
         "errors": errors,
+        "info": notes,
     }
     export = _export_info(out) if out else None
     if export is not None:
@@ -440,10 +514,10 @@ def check_health(base: str = "http://127.0.0.1:6041", user: str = "root",
         summary["ok"] = False
         return summary
 
-    # ② 库参数
+    # ② 库参数（★ 真机两列：建库语句要在整行单元格里找，见 _create_statement）
     try:
         ddl_rows = T.rest_sql(base, f"SHOW CREATE DATABASE {db}", user, password)
-        ddl = _first_cell(ddl_rows, "SHOW CREATE DATABASE")
+        ddl = _create_statement(ddl_rows)
         opts = parse_db_options(str(ddl))
         summary["db_options"] = opts
         days = keep_days(opts.get("keep"))
@@ -496,6 +570,8 @@ def check_health(base: str = "http://127.0.0.1:6041", user: str = "root",
             warnings.append(w)
         for e in item["errors"]:
             errors.append(e)
+        for n in item["notes"]:
+            notes.append(n)          # INFO：看得出但不算告警（如老桶看不出是否还在跑的滞后）
 
     summary["ok"] = not warnings and not errors
     return summary
@@ -521,9 +597,12 @@ def _cat_status(summary: dict, prefix: str, key_items=None) -> str:
 
 
 def render(summary: dict) -> str:
-    """人读多行：每类一行；warning/error 另起一行并带 `WARN` / `ERROR` 前缀。
+    """人读多行：分类行只给**状态前缀 + 数值**；warning/error 只印在**末尾汇总段**一遍。
 
+    ★ 去重（2026-10-19 真机反馈）：以前同一条磁盘/库参数 warning 既进分类行、又进汇总段，
+      读起来像两条。现在分类行不再复述原因（磁盘行只写已用/可用），原因统一在 `WARN` 行。
     ★ 连不上 taosAdapter 时，库侧那几类**显式写 SKIP（未检查）** —— 不许把"没查"印成 "OK"。
+    ★ `INFO` 行（如老桶看不出是否还在跑的滞后）只是提示，**不计入 warnings/errors、不影响 rc**。
     """
     s = summary
     lines = [f"TDengine 只读巡检 · {s.get('base')} · 库 {s.get('db')}"]
@@ -553,11 +632,9 @@ def render(summary: dict) -> str:
 
     keys = s.get("keys") or []
     if connected:
+        # ★ 标题行的状态只看**逐 key** 的 warning/error（没逐 key 问题时就是 OK）；
+        #   不拿"台账读不出来"之类去升级它 —— 那些有自己的 ERROR 行。
         status = _cat_status(s, "水位", keys)
-        if status == "OK" and any(str(e).startswith("台账") for e in s.get("errors") or []):
-            status = "ERROR"
-        if status == "OK" and any(str(w).startswith("台账") for w in s.get("warnings") or []):
-            status = "WARN"
         lines.append(f"{status} 水位：{len(keys)} 个 key")
         for k in keys:
             st = "ERROR" if k.get("errors") else ("WARN" if k.get("warnings") else "OK")
@@ -572,15 +649,18 @@ def render(summary: dict) -> str:
                 extra = f"；桶 {k['rows_bucket']} 行"
             if k.get("exported") is not None:
                 extra += f"；已导出 {'是' if k['exported'] else '否'}"
+            if k.get("lag_state") == "finished":
+                # 测试已结束：滞后大是正常的，status 保持 OK，只在行尾说明
+                extra += "（已结束，不按滞后判）"
             lines.append(f"{st}     {k.get('key')}：库 {rows_db_s} 行，"
                          f"{first_t} → {last_t}，延迟 {lag_s}{extra}")
     else:
         lines.append("SKIP  水位：未检查（连不上 taosAdapter）")
 
     d = s.get("disk") or {}
-    if d.get("free_pct") is not None:
-        lines.append(f"{_cat_status(s, '磁盘')} 磁盘：{d.get('path')} "
-                     f"可用 {d.get('free_pct')}%（阈值 {d.get('warn_pct')}%）")
+    if d.get("used_pct") is not None:
+        lines.append(f"{_cat_status(s, '磁盘')} 磁盘：已用 {d.get('used_pct')}%，"
+                     f"可用 {d.get('free_gb')} GB")
     else:
         lines.append("ERROR 磁盘：查不到用量（见下方 errors）")
 
@@ -593,13 +673,16 @@ def render(summary: dict) -> str:
             lines.append(f"OK   导出：{e.get('dir')} catalog {e.get('catalog_rows')} 条"
                          f"（覆盖 {covered}/{len(keys)} 个 key）")
 
+    for n in s.get("info") or []:
+        lines.append("INFO  " + str(n))
     for w in s.get("warnings") or []:
         lines.append("WARN  " + str(w))
     for err in s.get("errors") or []:
         lines.append("ERROR " + str(err))
     lines.append(f"汇总：{'通过 ✅' if s.get('ok') else '不通过 ❌'}；"
                  f"warnings={len(s.get('warnings') or [])}，"
-                 f"errors={len(s.get('errors') or [])}")
+                 f"errors={len(s.get('errors') or [])}，"
+                 f"info={len(s.get('info') or [])}")
     return "\n".join(lines)
 
 
@@ -618,7 +701,7 @@ def main(argv=None) -> int:
                    help="从文件读口令（td.env，形如 TD_PW=…）")
     ap.add_argument("--db", default=T.DB, help=f"库名（默认 {T.DB}）")
     ap.add_argument("--data-dir", default="data",
-                    help="数据根目录（量它所在磁盘的可用空间；目录不存在时量最近的父目录）")
+                    help="数据根目录（量它所在磁盘的已用/可用空间；目录不存在时量最近的父目录）")
     ap.add_argument("--out", default=None,
                     help="导出目录（可选；只用来在结果里带上 catalog.jsonl 的覆盖情况，不改 rc 语义）")
     ap.add_argument("--ledger", default=T.DEFAULT_LEDGER,
@@ -628,7 +711,7 @@ def main(argv=None) -> int:
     ap.add_argument("--lag-warn-h", type=float, default=DEFAULT_LAG_WARN_H,
                     help=f"最新 ts 距今超过多少小时告警（默认 {DEFAULT_LAG_WARN_H:g}）")
     ap.add_argument("--disk-warn-pct", type=float, default=DEFAULT_DISK_WARN_PCT,
-                    help=f"磁盘可用低于百分之几告警（默认 {DEFAULT_DISK_WARN_PCT:g}）")
+                    help=f"磁盘**已用**超过百分之几告警（默认 {DEFAULT_DISK_WARN_PCT:g}）")
     ap.add_argument("--json", action="store_true", help="输出单个 JSON 对象（默认人读多行）")
     a = ap.parse_args(argv)
 

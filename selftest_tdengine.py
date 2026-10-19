@@ -278,10 +278,17 @@ def test_rest_sql_against_fake_adapter() -> int:
 # 库名/表名两边都允许带或不带反引号（我们的子表名带连字符，必须带反引号才合法）。
 _IDENT = r"(?:`([^`]+)`|([\w\-]+))"
 
-# ⑰ `SHOW CREATE DATABASE` 的真机返回形状（2026-10-19 实录的长串；KEEP 是三段写法）
-CREATE_DB_DDL = ("CREATE DATABASE `batterylab` BUFFER 64 CACHESIZE 1 CACHEMODEL 'none' "
-                 "COMP 2 DURATION 10d KEEP 3650d,3650d,3650d PAGES 256 PAGESIZE 4 "
-                 "PRECISION 'ms' REPLICA 1 STRICT 'off' VGROUPS 2")
+# ⑰ `SHOW CREATE DATABASE` 的真机返回：**两列** `[库名, 建库语句]`（2026-10-19 实测），
+# 下面这串是**逐字照抄**的真机 `data[0][1]`（KEEP 三段写法、COMPACT_TIME_RANGE 逗号都在）——
+# 谁把它写短了/改写了，真机上"解析取错格子"这类问题就再也测不出来了。
+CREATE_DB_DDL = (
+    "CREATE DATABASE `batterylab` BUFFER 64 CACHESIZE 1 CACHEMODEL 'none' COMP 2 DURATION 10d "
+    "WAL_FSYNC_PERIOD 3000 MAXROWS 4096 MINROWS 100 STT_TRIGGER 2 KEEP 3650d,3650d,3650d "
+    "PAGES 256 PAGESIZE 4 PRECISION 'ms' REPLICA 1 WAL_LEVEL 1 VGROUPS 2 SINGLE_STABLE 0 "
+    "TABLE_PREFIX 0 TABLE_SUFFIX 0 TSDB_PAGESIZE 4 WAL_RETENTION_PERIOD 3600 "
+    "WAL_RETENTION_SIZE 0 KEEP_TIME_OFFSET 0 ENCRYPT_ALGORITHM 'none' SS_CHUNKPAGES 131072 "
+    "SS_KEEPLOCAL 525600m SS_COMPACT 1 COMPACT_INTERVAL 0d COMPACT_TIME_RANGE 0d,0d "
+    "COMPACT_TIME_OFFSET 0h")
 
 # ⑰ `DESCRIBE batterylab.points` 的真机列形状：只有 note='TAG' 的 6 行才是 tag
 DESCRIBE_POINTS = [
@@ -382,6 +389,7 @@ def _start_fake_adapter() -> tuple:
              "insert_calls": 0,
              # ⑰ td_health 用的返回形状（默认值就是真机实录；用例按需改）
              "server_version": "3.3.8.8", "create_db": CREATE_DB_DDL,
+             "create_db_row_prefix": ["batterylab"],      # 真机两列：第 1 格是库名
              "describe": list(DESCRIBE_POINTS), "describe_missing": False,
              "watermarks": {}}
 
@@ -435,8 +443,11 @@ def _start_fake_adapter() -> tuple:
                             "data": [[state["server_version"]]], "rows": 1})
                 return
             if re.search(r"^\s*SHOW\s+CREATE\s+DATABASE\b", body, re.I):
-                self._send({"code": 0, "column_meta": [["Create Database", "NCHAR", 1024]],
-                            "data": [[state["create_db"]]], "rows": 1})
+                # ★ 真机形状是**两列** `[库名, 建库语句]`：建库语句在第 2 格，不在 data[0][0]
+                row = list(state.get("create_db_row_prefix") or []) + [state["create_db"]]
+                self._send({"code": 0,
+                            "column_meta": [["col", "NCHAR", 2048]] * len(row),
+                            "data": [row], "rows": 1})
                 return
             if re.search(r"^\s*DESCRIBE\b", body, re.I):
                 if state["describe_missing"]:
@@ -1589,7 +1600,7 @@ def test_health_inspection() -> int:
     """⑰ td_health 只读巡检：库参数 / 超表 TAG / 每个 key 的水位与桶对账 / 磁盘 / rc 语义。
 
     全程只打**假 taosAdapter**（本地 stdlib http.server），不碰真库、不碰盒子；真机返回
-    形状（`SHOW CREATE DATABASE` 的长串、`DESCRIBE` 的 `note=TAG`）照抄在本文件常量里。
+    形状（`SHOW CREATE DATABASE` 的**两列**长串、`DESCRIBE` 的 `note=TAG`）照抄在本文件常量里。
     判据是 rc 与 JSON 字段，不是「输出里有几个字」——每条坏状态都单独构造并复原。
     """
     c = Checker()
@@ -1631,6 +1642,14 @@ def test_health_inspection() -> int:
         c.ok("not-a-time" in str(exc),
              "★ parse_ts_ms：读不出来的值 → 抛 TdError 且消息带原值", str(exc)[:100])
 
+    # ★ 真机原串（逐字照抄，见常量注释）先直接过一遍解析器
+    c.ok(H.parse_db_options(CREATE_DB_DDL) == {"keep": "3650d", "duration": "10d",
+                                               "precision": "ms", "vgroups": 2,
+                                               "cachemodel": "none"},
+         "★★ 真机 SHOW CREATE DATABASE 原串（逐字）→ keep=3650d / duration=10d / "
+         "precision=ms / vgroups=2 / cachemodel=none",
+         str(H.parse_db_options(CREATE_DB_DDL)))
+
     srv, base, state = _start_fake_adapter()
     try:
         with tempfile.TemporaryDirectory() as td:
@@ -1663,10 +1682,14 @@ def test_health_inspection() -> int:
             write_ledger()
 
             def run(*extra, as_json=True):
-                """跑一次 td_health CLI；`extra` 里同名参数会覆盖默认（argparse 取最后一个）。"""
+                """跑一次 td_health CLI；`extra` 里同名参数会覆盖默认（argparse 取最后一个）。
+
+                ★ 默认给 `--disk-warn-pct 101`：阈值语义是「已用 ≥ 阈值」才告警，101% 不可能达到
+                  ⇒ 与磁盘无关的用例不会被机器当前占用率干扰（旧语义「可用 < 阈值」则必红）。
+                """
                 args = ["--base", base, "--user", "root", "--password", "pw",
                         "--data-dir", str(data_dir), "--ledger", str(ledger),
-                        "--disk-warn-pct", "0"]
+                        "--disk-warn-pct", "101"]
                 if as_json:
                     args.append("--json")
                 args.extend(extra)
@@ -1710,6 +1733,20 @@ def test_health_inspection() -> int:
                  and "KEEP=3650d" in txt_h and "TAG 6 个" in txt_h,
                  "★ ①c 人读多行：版本 / 库参数 / TAG 数都在，且 rc=0",
                  "\n".join(txt_h.splitlines()[:6]))
+            c.ok(any(ln.startswith("OK 水位") for ln in txt_h.splitlines()),
+                 "★ ①d 无逐 key 问题时标题行是 `OK 水位：N 个 key`（不因别的错升级成 WARN）",
+                 "\n".join(ln for ln in txt_h.splitlines() if "水位" in ln))
+
+            # ── ⑫ 真机两列形状：建库语句不在第 1 格，要去整行里找 ────────────────────
+            state["create_db_row_prefix"] = ["batterylab", ""]
+            rc, txt, obj = run()
+            c.ok(rc == 0 and (obj.get("db_options") or {}) == {
+                     "keep": "3650d", "duration": "10d", "precision": "ms",
+                     "vgroups": 2, "cachemodel": "none"},
+                 "★★ ⑫ 真机两列形状：头一格是库名、建库语句在第 2/3 格也要解析对 ——"
+                 "取 data[0][0] 只会拿到「batterylab」、本用例必红",
+                 f"rc={rc} db_options={obj.get('db_options')}")
+            state["create_db_row_prefix"] = ["batterylab"]
 
             # ── ② KEEP 不达线 → warning + rc=1 ─────────────────────────────────────
             state["create_db"] = CREATE_DB_DDL.replace("KEEP 3650d,3650d,3650d", "KEEP 30d")
@@ -1729,16 +1766,43 @@ def test_health_inspection() -> int:
                  "★★ ③ PRECISION='us' → warning、rc=1（要求 ms）",
                  f"rc={rc} warnings={obj.get('warnings')}")
 
-            # ── ④ LAST(ts) 落在 30 小时前 → lag warning ─────────────────────────────
+            # ── ④ 还在跑（finished=false）+ 滞后 30 小时 → lag warning ────────────────
             state["create_db"] = CREATE_DB_DDL
+            (bucket / "progress.json").write_text('{"finished": false}\n', encoding="utf-8")
             state["watermarks"][sub] = [100, first_ms,
                                         int(time.time() * 1000) - 30 * 3600 * 1000]
             rc, txt, obj = run()
             k0 = (obj.get("keys") or [{}])[0]
             c.ok(rc == 1 and k0.get("lag_h") is not None and 29.9 <= k0["lag_h"] <= 30.1
+                 and k0.get("finished") is False and k0.get("lag_state") == "running"
                  and any("30" in w and "24" in w for w in obj.get("warnings") or []),
-                 "★★ ④ LAST(ts) 落在 30 小时前 → lag warning、rc=1",
+                 "★★ ④ 桶里 finished=false（还在跑）+ LAST 30 小时前 → lag warning、rc=1",
                  f"rc={rc} lag={k0.get('lag_h')} warnings={obj.get('warnings')}")
+
+            # ── ④c 已结束（finished=true）+ 滞后 30 小时 → 不判滞后（人读带说明） ──────
+            (bucket / "progress.json").write_text('{"finished": true}\n', encoding="utf-8")
+            rc, txt, obj = run()
+            k0 = (obj.get("keys") or [{}])[0]
+            rc_h2, txt_h2, _ = run(as_json=False)
+            c.ok(rc == 0 and k0.get("finished") is True and k0.get("lag_state") == "finished"
+                 and not obj.get("warnings") and not obj.get("errors")
+                 and any("（已结束，不按滞后判）" in ln for ln in txt_h2.splitlines()),
+                 "★★ ④c 桶里 finished=true（测试已结束）+ 滞后 30 小时 → 不告警、rc=0，"
+                 "人读写「OK …（已结束，不按滞后判）」",
+                 f"rc={rc} lag_state={k0.get('lag_state')} warnings={obj.get('warnings')}")
+
+            # ── ④d 老桶读不到 finished → 只给 INFO、不计 warning ──────────────────────
+            (bucket / "progress.json").unlink()
+            rc, txt, obj = run()
+            k0 = (obj.get("keys") or [{}])[0]
+            rc_h3, txt_h3, _ = run(as_json=False)
+            c.ok(rc == 0 and k0.get("finished") is None and k0.get("lag_state") == "unknown"
+                 and not obj.get("warnings") and obj.get("info")
+                 and any(ln.startswith("INFO") and "仅参考" in ln
+                         for ln in txt_h3.splitlines()),
+                 "★★ ④d 老桶没有 finished 标记（读不到）→ INFO「仅参考」、不计 warning、rc=0",
+                 f"rc={rc} info={obj.get('info')} warnings={obj.get('warnings')}")
+            (bucket / "progress.json").write_text('{"finished": true}\n', encoding="utf-8")
 
             # ── ⑤ 桶行数与库不一致 → warning（写差多少） ────────────────────────────
             state["watermarks"][sub] = [99, first_ms, last_ms]
@@ -1780,12 +1844,30 @@ def test_health_inspection() -> int:
                  f"rc={rc} errors={obj.get('errors')}")
             state["describe_missing"] = False
 
-            # ── ⑨ 磁盘：必然触发的阈值 ──────────────────────────────────────────────
+            # ── ⑨ 磁盘：语义是「**已用 ≥ 阈值**」才告警 ─────────────────────────────
+            rc, txt, obj = run("--disk-warn-pct", "1")
+            used = (obj.get("disk") or {}).get("used_pct")
+            c.ok(rc == 1 and used is not None and used >= 1
+                 and any("磁盘" in w and "阈值 1" in w for w in obj.get("warnings") or []),
+                 "★★ ⑨ --disk-warn-pct 1（已用必然 ≥1%）→ 磁盘 warning、rc=1",
+                 f"rc={rc} disk={obj.get('disk')} warnings={obj.get('warnings')}")
             rc, txt, obj = run("--disk-warn-pct", "101")
-            c.ok(rc == 1 and (obj.get("disk") or {}).get("free_pct") is not None
-                 and any("磁盘" in w and "101" in w for w in obj.get("warnings") or []),
-                 "★★ ⑧b --disk-warn-pct 101（必然触发）→ 磁盘 warning、rc=1",
+            c.ok(rc == 0 and not any("磁盘" in w for w in obj.get("warnings") or [])
+                 and (obj.get("disk") or {}).get("used_pct") is not None,
+                 "★★ ⑨b --disk-warn-pct 101：已用 ≥101% 不可能 → 不告警、rc=0"
+                 "（把判断改回「可用 < 阈值」这条必红）",
                  f"rc={rc} warnings={obj.get('warnings')}")
+            rc_h4, txt_h4, _ = run("--disk-warn-pct", "101", as_json=False)
+            c.ok(rc_h4 == 0 and any(
+                     re.search(r"OK\s+磁盘：已用 [\d.]+%，可用 [\d.]+ GB", ln)
+                     for ln in txt_h4.splitlines()),
+                 "★ ⑨c 人读磁盘行 = `OK 磁盘：已用 x%，可用 y GB`（不在明细行复述阈值）",
+                 "\n".join(ln for ln in txt_h4.splitlines() if "磁盘" in ln))
+            rc_h5, txt_h5, _ = run("--disk-warn-pct", "1", as_json=False)
+            warn_lines = [ln for ln in txt_h5.splitlines() if "磁盘" in ln and "达到阈值" in ln]
+            c.ok(len(warn_lines) == 1 and warn_lines[0].startswith("WARN"),
+                 "★ ⑨d 同一条磁盘 warning 只印一遍（末尾汇总段），明细行不复述原因",
+                 "\n".join(ln for ln in txt_h5.splitlines() if "磁盘" in ln))
 
             # ── ⑩ 人读输出：WARN / ERROR 前缀 ──────────────────────────────────────
             state["create_db"] = CREATE_DB_DDL.replace("KEEP 3650d,3650d,3650d", "KEEP 30d")
@@ -1795,6 +1877,10 @@ def test_health_inspection() -> int:
                  and any(ln.startswith("OK") for ln in lines),
                  "★ ⑩ 人读输出：warning 行以 WARN 开头、正常行以 OK 开头",
                  "\n".join(lines[:8]))
+            low_lines = [ln for ln in lines if "低于要求" in ln]
+            c.ok(len(low_lines) == 1 and low_lines[0].startswith("WARN"),
+                 "★ ⑩e 库参数 warning 也只印一遍（分类行只给值，不复述原因）",
+                 "\n".join(ln for ln in lines if "KEEP" in ln))
             state["create_db"] = CREATE_DB_DDL
 
             with socket.socket() as s:            # 占一个端口再放掉 ⇒ 基本没人监听
