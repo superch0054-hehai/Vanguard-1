@@ -2099,11 +2099,68 @@ def test_ingest_all() -> int:
     return c.report()
 
 
+def test_ingest_from_export() -> int:
+    """⑲ td_ingest --export：库与导出同一份快照、幂等、坏文件拒绝。"""
+    c = Checker()
+    print(BAR); print("⑲ td_ingest --export：读快照 / 幂等 / 坏文件"); print(BAR)
+    import td_ingest as T
+    import td_export as E
+    if not FIXTURE.is_dir():
+        print(f"  SKIP  真夹具不在（{FIXTURE}）—— 盒子上没有 dev_data，按惯例跳过")
+        return c.report()
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td); data = root / "data"
+        b = data / "channel=27-188-10-4" / "testid=266"
+        b.mkdir(parents=True)
+        for n in ("detail.csv", "steps.csv"):
+            shutil.copy2(FIXTURE / n, b / n)
+        (data / "manifest.jsonl").write_text(json.dumps({
+            "channel": "27-188-10-4", "testid": "266",
+            "dir": "data/channel=27-188-10-4/testid=266",
+            "parser_version": "test-1", "collected_at": "2026-10-18 00:00:00"}) + "\n",
+            encoding="utf-8")
+        out = root / "out"
+        rec = E.export_bucket(b, out, "box-ty1200")
+        gz = out / rec["file"]
+        sub = T.subtable_name("box-ty1200", 27, 188, 10, 4, "266")
+        srv, base, state = _start_fake_adapter()
+        try:
+            ledger = root / "ledger.json"
+            st = T.ingest_export(gz, base, "root", "pw", "box-ty1200", ledger)
+            c.ok(st["rows"] == rec["rows"] and not st["skipped"],
+                 "★ --export：入库行数与导出一致", str(st))
+            c.ok(state["tables"].get(sub) == rec["rows"],
+                 "★★ 库里的行数 = 导出快照行数（同一份快照；从桶入库会是另一个时刻）")
+            st2 = T.ingest_export(gz, base, "root", "pw", "box-ty1200", ledger)
+            c.ok(st2["skipped"], "★ 同一份导出再灌一次 → skipped（台账幂等）")
+
+            # 坏文件：meta 的 sha 与字节对不上 → 拒绝（不许"看着能解开就当成功"）
+            bad = out / "bad.ndjson.gz"
+            bad.write_bytes(gz.read_bytes() + b"x")
+            (out / "bad.meta.json").write_text(
+                (out / rec["meta_file"]).read_text(encoding="utf-8"), encoding="utf-8")
+            try:
+                T.ingest_export(bad, base, "root", "pw", "box-ty1200", ledger)
+                c.ok(False, "★★ 导出被改坏 → 拒绝", "没抛")
+            except T.TdError as exc:
+                c.ok("sha256" in str(exc) or "改过" in str(exc),
+                     "★★ 导出被改坏 → 拒绝，消息说清 sha 对不上", str(exc)[:120])
+
+            res = T.ingest_exports(out, base, "root", "pw", "box-ty1200", ledger)
+            c.ok(res["skipped"] == 1 and res["failed"] == 1,
+                 "★★ --all-exports：好的一份 skipped、坏的一份 failed（互不拖累）",
+                 str({k: res.get(k) for k in ("ok", "skipped", "failed")}))
+        finally:
+            srv.shutdown(); srv.server_close()
+    return c.report()
+
+
 TESTS = (test_ts_rule, test_bucket_rows_rejects_seqid_break, test_rest_sql_against_fake_adapter,
          test_ingest_flow_on_fake_adapter, test_ts_mode_and_loud_errors,
          test_duplicate_guards_and_pending_resume, test_cli_and_password_file,
          test_start_stop_scripts, test_common_shell_logic, test_export,
-         test_export_all_and_check, test_health_inspection, test_ingest_all)
+         test_export_all_and_check, test_health_inspection, test_ingest_all,
+         test_ingest_from_export)
 
 
 def main() -> int:

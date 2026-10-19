@@ -41,6 +41,7 @@ import argparse
 import base64
 import csv
 import datetime
+import gzip
 import hashlib
 import json
 import math
@@ -646,6 +647,167 @@ def ingest_all(data_dir, base: str, user: str, password: str, box_id: str, ledge
             "ledger": str(Path(ledger).resolve())}
 
 
+def ingest_export(export_file, base: str, user: str, password: str, box_id: str, ledger,
+                  force: bool = False) -> dict:
+    """把一个**导出快照**（ndjson.gz + meta.json）灌进库。
+
+    ★ 与 `ingest()` 的唯一区别是"数据从哪来"：这里读导出文件，主键直接用行里的 `ts`。
+      这样**库与导出是同一份快照**；从桶入库会在导出之后又长几行，对账永远差一截（实测 6 个假红）。
+    ★ 幂等：同一份文件字节已灌过 → skipped；每晚重新导出后字节变了 → DROP 子表重灌。
+    ★ 来源切换：台账里同 key 记着另一个来源时，只允许 meta.source_bucket 与 key 对得上的切换
+      （= 同一个测试的桶 → 它的快照），否则拒绝（防"换成别的小桶还报成功"）。
+    """
+    t0 = time.time()
+    p = Path(export_file).resolve()
+    if not p.is_file():
+        raise TdError(f"导出文件不存在：{p}")
+    if not p.name.endswith(".ndjson.gz"):
+        raise TdError(f"导出文件名必须形如 <…>.ndjson.gz：{p.name}")
+    meta_p = p.with_name(p.name[:-len(".ndjson.gz")] + ".meta.json")
+    if not meta_p.is_file():
+        raise TdError(f"导出缺少 meta：{meta_p}（没有它就不知道这份快照是谁的）")
+    try:
+        meta = json.loads(meta_p.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise TdError(f"meta 读不出来（{meta_p}）：{type(exc).__name__}: {exc}") from exc
+    if not isinstance(meta, dict):
+        raise TdError(f"meta 不是对象：{meta_p}")
+
+    channel = str(meta.get("channel") or "")
+    testid = str(meta.get("testid") or "")
+    if not channel or not testid:
+        raise TdError(f"meta 缺 channel/testid：{meta_p}")
+    if str(meta.get("box_id") or "") != str(box_id):
+        raise TdError(f"meta 的 box_id={meta.get('box_id')!r} 与 --box-id={box_id!r} 不一致 —— "
+                      f"换盒标识会把同一份数据灌成另一张子表，拒绝")
+    parts = channel.split("-")
+    if len(parts) != 4:
+        raise TdError(f"meta.channel 不是四段：{channel!r}")
+    try:
+        nums = tuple(int(x) for x in parts)
+    except ValueError as exc:
+        raise TdError(f"meta.channel 的四段不全是整数：{channel!r}") from exc
+    key = ledger_key(box_id, channel, testid)
+    sub = subtable_name(box_id, *nums, testid)
+
+    try:
+        raw = p.read_bytes()
+    except OSError as exc:
+        raise TdError(f"导出文件读不出来（{p}）：{type(exc).__name__}: {exc}") from exc
+    file_hash = hashlib.sha256(raw).hexdigest()
+    if meta.get("sha256") and meta["sha256"] != file_hash:
+        raise TdError(f"导出文件被改过：sha256 {file_hash[:12]}… ≠ meta {str(meta['sha256'])[:12]}…")
+    try:
+        text = gzip.decompress(raw).decode("utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise TdError(f"导出文件解不开（{p}）：{type(exc).__name__}: {exc}") from exc
+    rows = []
+    for i, line in enumerate(text.splitlines(), start=1):
+        if not line.strip():
+            continue
+        try:
+            r = json.loads(line)
+        except ValueError as exc:
+            raise TdError(f"第 {i} 行不是 JSON：{line[:80]!r}") from exc
+        if not isinstance(r, dict):
+            raise TdError(f"第 {i} 行不是对象：{line[:80]!r}")
+        r["CPU"] = r.get("cpu")          # 桶里的列名是 CPU；导出里叫 cpu（_insert_sql 用前者）
+        rows.append(r)
+    if meta.get("rows") is not None and int(meta["rows"]) != len(rows):
+        raise TdError(f"导出行数对不上：meta {meta['rows']} ≠ 文件 {len(rows)}")
+    if not rows:
+        raise TdError(f"导出文件没有数据行：{p}")
+    try:
+        ts = [int(float(r["ts"])) for r in rows]
+    except (KeyError, TypeError, ValueError) as exc:
+        raise TdError(f"导出行里 ts 读不出来（{type(exc).__name__}: {exc}）") from exc
+
+    led = ledger_load(ledger)
+    entry = led.get(key) if isinstance(led.get(key), dict) else None
+    reingest = False
+    if force:
+        pass
+    elif entry and entry.get("file_hash") == file_hash:
+        if entry.get("state") == STATE_PENDING:
+            reingest = True
+        else:
+            return {"key": key, "rows": entry.get("rows", 0), "batches": 0, "skipped": True,
+                    "elapsed_s": round(time.time() - t0, 3), "subtable": sub}
+    elif entry:
+        src = Path(str(meta.get("source_bucket") or ""))
+        same = (src.name == f"testid={testid}" and src.parent.name == f"channel={channel}")
+        if not same:
+            raise TdError(f"台账里 {key} 记的来源是 {entry.get('bucket')!r}，而这份导出的 "
+                          f"source_bucket={str(src)!r} 对不上 —— 无法确认是同一个测试，"
+                          f"拒绝（确认要重灌请加 --force）")
+        reingest = True                  # 同一个测试：桶 → 它的导出快照，允许切换并重灌
+
+    if not force:
+        others = [k for k, e in led.items()
+                  if k != key and isinstance(e, dict) and e.get("file_hash") == file_hash]
+        if others:
+            raise TdError(f"这份导出的字节（sha256 {file_hash[:12]}…）在台账里已经以 "
+                          f"{'、'.join(others)} 记着 —— 同内容两张子表没有意义，拒绝")
+
+    if not reingest:
+        existing = table_rows(base, user, password, sub)
+        if existing and not force:
+            raise TdError(f"库里 `{DB}`.`{sub}` 已经有 {existing} 行，而台账里没有 {key} 这份记录 ——"
+                          f"拒绝重灌，免得库里两份。确认要重灌请加 --force。")
+
+    ensure_schema(base, user, password, db=DB)
+    led[key] = _ledger_entry(box_id, channel, testid, p, file_hash, len(rows), sub,
+                             "export", state=STATE_PENDING)
+    ledger_save(ledger, led)
+    if force or reingest:
+        rest_sql(base, f"DROP TABLE IF EXISTS `{DB}`.`{sub}`", user, password)
+
+    tags = (box_id, *nums, testid)
+    batches = 0
+    try:
+        for start in range(0, len(rows), BATCH_ROWS):
+            rest_sql(base, _insert_sql(DB, sub, tags, rows, ts, start,
+                                       min(start + BATCH_ROWS, len(rows))), user, password)
+            batches += 1
+        db_count = table_rows(base, user, password, sub)
+    except TdError as exc:
+        raise TdError(f"{exc} —— 这份导出在台账里已记 pending：**直接重跑**会先 DROP 再重灌") from exc
+    if db_count != len(rows):
+        raise TdError(f"入库行数对不上：发出去 {len(rows)} 行，库里 COUNT(*)={db_count}"
+                      f"（差 {len(rows) - db_count}）—— 停下查重复键，别当成功")
+    led[key] = _ledger_entry(box_id, channel, testid, p, file_hash, len(rows), sub,
+                             "export", state=STATE_DONE, batches=batches, db_count=db_count)
+    ledger_save(ledger, led)
+    return {"key": key, "rows": len(rows), "batches": batches, "skipped": False,
+            "elapsed_s": round(time.time() - t0, 3), "db_count": db_count, "subtable": sub}
+
+
+def ingest_exports(out_dir, base: str, user: str, password: str, box_id: str, ledger,
+                   force: bool = False) -> dict:
+    """把导出目录下所有 `*.ndjson.gz` 逐个灌进库；单份失败只记它自己。"""
+    files = sorted(Path(out_dir).glob("*.ndjson.gz"))
+    if not files:
+        raise TdError(f"{out_dir} 下一个 *.ndjson.gz 都没有：先跑 td_export.py")
+    results, errors = [], []
+    n_skip = 0
+    for f in files:
+        try:
+            stat = ingest_export(f, base, user, password, box_id, ledger, force=force)
+        except TdError as exc:
+            errors.append({"file": str(f), "error": str(exc)})
+            continue
+        except Exception as exc:                     # noqa: BLE001 —— 与 ingest_all 同一原则
+            errors.append({"file": str(f), "error": f"{type(exc).__name__}: {exc}"})
+            continue
+        stat["file"] = str(f)
+        results.append(stat)
+        if stat.get("skipped"):
+            n_skip += 1
+    return {"mode": "exports", "ok": len(results) - n_skip, "skipped": n_skip,
+            "failed": len(errors), "results": results, "errors": errors,
+            "ledger": str(Path(ledger).resolve())}
+
+
 def main(argv=None) -> int:
     """命令行入口：灌一个桶，最后打印**一行 JSON**（成功/跳过都是这一行）。
 
@@ -656,7 +818,10 @@ def main(argv=None) -> int:
     g = ap.add_mutually_exclusive_group(required=True)
     g.add_argument("--bucket", help="桶目录（…/channel=<全名>/testid=<号>）")
     g.add_argument("--all", action="store_true", help="灌 --data-dir 下所有桶（单桶失败不中断）")
+    g.add_argument("--export", help="导出快照（…ndjson.gz；读快照，不读桶）")
+    g.add_argument("--all-exports", action="store_true", help="灌 --out 下所有导出快照")
     ap.add_argument("--data-dir", default="data", help="--all 的数据根目录")
+    ap.add_argument("--out", default=None, help="--all-exports 的导出目录")
     ap.add_argument("--base", default="http://127.0.0.1:6041", help="taosAdapter 地址")
     ap.add_argument("--user", default="root")
     ap.add_argument("--password", default=None,
@@ -683,6 +848,29 @@ def main(argv=None) -> int:
         ap.error("--password 或 --password-file 必须给一个（命令行里的口令会进 ps/历史）")
 
     ledger = Path(a.ledger).resolve()        # ★ 相对路径先落地成绝对，别跟着 cwd 漂
+    if a.export:
+        try:
+            stat = ingest_export(a.export, a.base, a.user, pw, a.box_id, ledger, force=a.force)
+        except TdError as exc:
+            print(f"入库失败：{exc}", file=sys.stderr)
+            return 1
+        stat["ledger"] = str(ledger)
+        stat["file"] = str(Path(a.export).resolve())
+        print(json.dumps(stat, ensure_ascii=False))
+        return 0
+    if a.all_exports:
+        if not a.out:
+            ap.error("--all-exports 需要 --out <导出目录>")
+        try:
+            res = ingest_exports(a.out, a.base, a.user, pw, a.box_id, ledger, force=a.force)
+        except TdError as exc:
+            print(f"入库失败：{exc}", file=sys.stderr)
+            return 1
+        print(json.dumps({k: res[k] for k in ("mode", "ok", "skipped", "failed", "ledger")},
+                         ensure_ascii=False))
+        for e in res["errors"]:
+            print(f"  ❌ {e['file']}：{e['error']}", file=sys.stderr)
+        return 1 if res["failed"] else 0
     if a.all:
         try:
             res = ingest_all(a.data_dir, a.base, a.user, pw, a.box_id, ledger,
