@@ -818,8 +818,64 @@ def test_dataset_page() -> int:
     c.ok('id="ch-main"' in body2 and 'id="ch-dcir"' in body2,
          "★ 两个图表容器（ch-main / ch-dcir）都在")
     c.ok("src=\"/assets/echarts.min.js\"" in body2, "★ echarts 仍走本地那份（不依赖外网）")
-    c.ok("echarts.init(document.getElementById('ch-main'), ECH_THEME, {renderer:'svg'})" in body2,
-         "★ echarts 那段脚本原样保留（连主题跟随系统那行都没动）")
+    c.ok("const mainOption =" in body2 and "echarts.connect(charts)" in body2,
+         "★ 图表脚本是联动版（两图 connect，不再各自 setOption）")
+    c.ok("type:'inside'" in body2 and "type:'slider'" in body2,
+         "★ 缩放配置在（Ctrl+滚轮 + 滑块）")
+    # ---- ④b 图表交互控件（2026-10-20 合并同事交付）----
+    c.ok(body2.count('data-series="') == 3,
+         "★ 三条图例开关（放电比容量 / 库仑效率 / DCIR）", str(body2.count('data-series="')))
+    c.ok('data-series="DCIR"' in body2 and 'aria-pressed="true"' in body2,
+         "★ 图例默认全选（aria-pressed=true）")
+    c.ok('id="chart-reset"' in body2 and "恢复全部循环" in body2,
+         "★ 「恢复全部循环」按钮在")
+    c.ok(body2.count('data-download="') == 2, "★ 两张图各有「下载 PNG」按钮")
+    c.ok("保存当前显示范围与曲线" in body2,
+         "★ 页脚改成新的 PNG 说明（不再让人去找右上角图标）")
+    c.ok("maxCycle === minCycle ? maxCycle+1 : maxCycle" in body2,
+         "★ 单圈时 x 轴上限 +1（否则只剩一个刻度点）")
+
+    # 三种降级：无内阻 / 空工步 / 无目录 —— 都要有**看得见的文案**，不许空白
+    import csv as _csv
+    tmp_root = Path("_ui_ai_chart_fixture")
+    shutil.rmtree(tmp_root, ignore_errors=True)
+    src = DATA / f"channel={rec247['channel']}" / f"testid={rec247['testid']}"
+
+    def _bucket(tid: int, mode: str) -> dict:
+        d = tmp_root / f"testid={tid}"
+        d.mkdir(parents=True)
+        for n in ("detail.csv", "steps.csv"):
+            if (src / n).exists():
+                shutil.copy2(src / n, d / n)
+        sp = d / "steps.csv"
+        with sp.open(encoding="utf-8-sig", newline="") as fh:
+            rd = _csv.DictReader(fh)
+            cols = rd.fieldnames or []
+            rows = list(rd)
+        if mode == "no_dcir":
+            for r in rows:
+                r["dcir"] = "0"          # 0 会被图表层过滤掉 ⇒ 等价于"没有有效内阻"
+        elif mode == "empty":
+            rows = []
+        with sp.open("w", encoding="utf-8", newline="") as fh:
+            wr = _csv.DictWriter(fh, fieldnames=cols)
+            wr.writeheader()
+            wr.writerows(rows)
+        return dict(rec247, testid=str(tid), dir=str(d.resolve()))
+
+    nod = console.render_dataset(tmp_root, _bucket(9998, "no_dcir")).decode("utf-8")
+    nod = nod[nod.index("<body"):]
+    c.ok('data-download="1" disabled' in nod,
+         "★ 无内阻时 DCIR 的 PNG 按钮禁用（不是点了没反应）")
+    c.ok("暂无有效内阻数据" in nod, "★ 无内阻时给出说明文案")
+    emp = console.render_dataset(tmp_root, _bucket(9997, "empty")).decode("utf-8")
+    emp = emp[emp.index("<body"):]
+    c.ok("暂无有效逐圈数据" in emp, "★ 空工步 → 明确说画不了图（不是空白）")
+    miss = console.render_dataset(tmp_root, dict(
+        rec247, testid="9996", dir=str((tmp_root / "nope").resolve()))).decode("utf-8")
+    miss = miss[miss.index("<body"):]
+    c.ok("本地数据目录不存在" in miss, "★ 无目录 → 明确说没有图表")
+    shutil.rmtree(tmp_root, ignore_errors=True)
     # ---- ⑤ 样式跟着新外壳来：该有的有、不该有的一律没有 ----
     c.ok("#0f1720" not in html and "#0f1720" not in html2, "★ 没有黑底（用户明确要求）")
     c.ok(html.count("#0b2d45") == 1,

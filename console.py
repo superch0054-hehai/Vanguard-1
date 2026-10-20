@@ -738,7 +738,7 @@ def render_dataset(root: Path, rec: dict) -> bytes:
                 "animation": False,
             }
             chart_html = f"""
-<h2>图表　<span class="muted">（可悬停看数值、拖动下方滑块缩放）</span></h2>"""
+<h2>图表　<span class="muted">（两图联动 · 支持框选与触摸）</span></h2>"""
             if ce_bad is not None:
                 chart_html += (
                     "<div class='banner warn'>"
@@ -764,24 +764,166 @@ def render_dataset(root: Path, rec: dict) -> bytes:
                     "库仑效率，不要引用比容量的绝对数值。</span>"
                     "</div>")
             chart_html += f"""
-<div id="ch-main" style="height:470px"></div>
-<div id="ch-dcir" style="height:250px;margin-top:14px"></div>
+
+<div class="chart-panel">
+ <div id="chart-controls" hidden>
+  <div class="chart-toolbar" role="group" aria-label="图表缩放控制">
+   <button id="chart-select" type="button" aria-pressed="false">框选缩放</button>
+   <button id="chart-reset" type="button">恢复全部循环</button>
+   <span id="chart-range" class="muted"></span>
+  </div>
+  <div class="chart-toolbar" role="group" aria-label="显示或隐藏曲线">
+   <button type="button" data-chart="0" data-series="放电比容量" aria-pressed="true"><span class="chart-dot" style="background:#d04b42"></span>放电比容量</button>
+   <button type="button" data-chart="0" data-series="库仑效率" aria-pressed="true"><span class="chart-dot" style="background:#1674bf"></span>库仑效率</button>
+   <button type="button" data-chart="1" data-series="DCIR" aria-pressed="true"><span class="chart-dot" style="background:#28875b"></span>DCIR</button>
+  </div>
+ </div>
+ <p id="chart-status" class="muted" role="status" aria-live="polite">正在加载本地图表资源…</p>
+ <noscript><p class="chart-empty">请启用 JavaScript 查看交互图表，也可下载下方 CSV / SVG。</p></noscript>
+ <div class="chart-title"><strong>容量与效率</strong><div class="chart-toolbar"><button type="button" data-download="0">下载 PNG</button></div></div>
+ <div id="ch-main" class="chart-canvas" role="img" aria-label="放电比容量与库仑效率趋势"></div>
+ <div class="chart-title"><strong>内阻趋势</strong><div class="chart-toolbar"><button type="button" data-download="1" {'disabled' if not dcir else ''}>下载 PNG</button></div></div>
+ <div id="ch-dcir" class="chart-canvas" role="img" aria-label="DCIR 内阻趋势"></div>
+ <p id="dcir-empty" class="chart-empty" hidden>暂无有效内阻数据。容量与效率图仍可正常查看。</p>
+</div>
 <script src="{ECHARTS_ROUTE}"></script>
 <script>
-// 图表主题跟着页面走 —— 页面支持暗色，图表也得跟着切，否则暗色页面上会贴两块白方块
-var ECH_DARK = window.matchMedia('(prefers-color-scheme: dark)').matches;
-var ECH_THEME = ECH_DARK ? 'dark' : null;
-echarts.init(document.getElementById('ch-main'), ECH_THEME, {{renderer:'svg'}})
-       .setOption({json.dumps(opt_main, ensure_ascii=False)});
-echarts.init(document.getElementById('ch-dcir'), ECH_THEME, {{renderer:'svg'}})
-       .setOption({json.dumps(opt_dcir, ensure_ascii=False)});
+// Local-only chart interactions; all plotted values come from the existing options.
+(function () {{
+  const status = document.getElementById('chart-status');
+  const controls = document.getElementById('chart-controls');
+  const nodes = ['ch-main', 'ch-dcir'].map(id => document.getElementById(id));
+  if (!window.echarts) {{
+    nodes.forEach(n => {{ n.textContent = '图表资源加载失败，请刷新页面；仍可下载下方 CSV / SVG。'; }});
+    status.textContent = '图表未加载';
+    return;
+  }}
+  const mainOption = {json.dumps(opt_main, ensure_ascii=False)};
+  const dcirOption = {json.dumps(opt_dcir, ensure_ascii=False)};
+  const charts = nodes.map(n => echarts.init(n, null, {{renderer:'svg'}}));
+  const colors = ['#d04b42', '#1674bf', '#28875b'];
+  const units = {{'放电比容量':'mAh/g', '库仑效率':'%', 'DCIR':'mΩ'}};
+  const fmt = value => value == null || !Number.isFinite(Number(value)) ? '—' : Number(value).toLocaleString('zh-CN', {{maximumFractionDigits:3}});
+  const safe = text => String(text).replace(/[&<>"']/g, c => ({{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}}[c]));
+  const darkMode = matchMedia('(prefers-color-scheme: dark)');
+  const options = [mainOption, dcirOption];
+  const minCycle = mainOption.series[0].data[0][0];
+  const maxCycle = mainOption.series[0].data.slice(-1)[0][0];
+  const hasDcir = dcirOption.series[0].data.length > 0;
+  function decorate(option, index) {{
+    option.color = index ? [colors[2]] : colors.slice(0,2);
+    option.aria = {{enabled:true, decal:{{show:false}}}};
+    option.tooltip = {{
+      trigger:'axis', confine:true, backgroundColor:darkMode.matches?'#202c38':'#fff',
+      textStyle:{{color:darkMode.matches?'#eef2f7':'#1b2430',fontSize:12}},
+      axisPointer:{{type:'line',snap:true}},
+      formatter:params => {{
+        const rows = Array.isArray(params) ? params : [params];
+        return '循环 '+safe(fmt(rows[0]?.value?.[0]))+rows.map(p => '<br>'+p.marker+safe(p.seriesName)+'：<b>'+safe(fmt(p.value?.[1]))+'</b> '+safe(units[p.seriesName]||'')).join('');
+      }}
+    }};
+    option.legend = {{show:false}};
+    option.toolbox = {{show:true,right:10,top:0,feature:{{dataZoom:{{yAxisIndex:'none',title:{{zoom:'框选缩放',back:'撤销缩放'}}}}}}}};
+    option.dataZoom = [
+      {{type:'inside',xAxisIndex:0,filterMode:'none',zoomOnMouseWheel:'ctrl',moveOnMouseWheel:false,preventDefaultMouseMove:false}},
+      {{type:'slider',xAxisIndex:0,filterMode:'none',height:22,bottom:12,showDetail:true,brushSelect:false}}
+    ];
+    option.xAxis.min = minCycle;
+    option.xAxis.max = maxCycle === minCycle ? maxCycle+1 : maxCycle;
+    option.series.forEach((s,i) => {{
+      s.connectNulls = false;
+      s.lineStyle = {{width:2,color:colors[index?2:i]}};
+      s.itemStyle = {{color:colors[index?2:i]}};
+      s.symbolSize = 5;
+      s.showSymbol = s.data.length <= 60;
+      s.emphasis = {{focus:'series'}};
+    }});
+  }}
+  options.forEach(decorate);
+  function layout() {{
+    const narrow = nodes[0].clientWidth < 600;
+    options.forEach((o,i) => {{
+      o.textStyle = {{color:darkMode.matches?'#c8d5e2':'#44556a'}};
+      o.grid = {{left:narrow?54:78,right:narrow?54:80,top:52,bottom:86}};
+      const axes = Array.isArray(o.yAxis)?o.yAxis:[o.yAxis];
+      axes.forEach((a,j) => {{
+        a.name = narrow ? (i?'DCIR (mΩ)':j?'效率 (%)':'比容量 (mAh/g)') : (i?'DCIR (mΩ)':j?'库仑效率 (%)':'放电比容量 (mAh/g)');
+        a.nameLocation = 'end'; a.nameGap = 20;
+        a.nameTextStyle = {{fontSize:11,align:j?'right':'left'}};
+        a.axisLabel = {{fontSize:11,formatter:v=>Math.abs(v)>=10000?Number(v).toExponential(1):fmt(v)}};
+        a.splitLine = {{lineStyle:{{color:darkMode.matches?'#2c3b49':'#e8edf3'}}}};
+      }});
+      o.xAxis.axisLabel = {{fontSize:11,hideOverlap:true}};
+      charts[i].setOption(o);
+      charts[i].resize();
+      charts[i].dispatchAction({{type:'hideTip'}});
+    }});
+  }}
+  layout();
+  echarts.connect(charts);
+  if (!hasDcir) {{
+    nodes[1].hidden = true;
+    document.getElementById('dcir-empty').hidden = false;
+  }}
+  controls.hidden = false;
+  const range = document.getElementById('chart-range');
+  function updateRange() {{
+    const z = charts[0].getOption().dataZoom[0];
+    const lo = z.startValue ?? Math.ceil(minCycle+(maxCycle-minCycle)*(z.start||0)/100);
+    const hi = z.endValue ?? Math.floor(minCycle+(maxCycle-minCycle)*(z.end??100)/100);
+    range.textContent = '当前范围：第 '+fmt(lo)+'–'+fmt(hi)+' 圈';
+  }}
+  charts.forEach(c=>c.on('datazoom',updateRange));
+  updateRange();
+  document.getElementById('chart-reset').onclick = () => {{
+    charts.forEach(c=>c.dispatchAction({{type:'dataZoom',start:0,end:100}}));
+    status.textContent = '已恢复全部循环；图例选择保持不变。';
+    updateRange();
+  }};
+  let selecting = false;
+  const selectButton = document.getElementById('chart-select');
+  selectButton.onclick = () => {{
+    selecting = !selecting;
+    charts.forEach(c=>c.dispatchAction({{type:'takeGlobalCursor',key:'dataZoomSelect',dataZoomSelectActive:selecting}}));
+    selectButton.setAttribute('aria-pressed',String(selecting));
+    status.textContent = selecting?'在任一图表内拖动框选循环范围；再次点击可退出。':'已退出框选。';
+  }};
+  // ECharts needs the zoom feature model even with its default toolbar hidden.
+  charts.forEach(c=>c.setOption({{toolbox:{{show:true,right:10,top:0,feature:{{dataZoom:{{yAxisIndex:'none',title:{{zoom:'框选缩放',back:'撤销缩放'}}}}}}}}}}));
+  document.querySelectorAll('[data-series]').forEach(button => {{
+    const index = Number(button.dataset.chart);
+    button.disabled = index === 1 && !hasDcir;
+    button.onclick = () => {{
+      const selected = button.getAttribute('aria-pressed') !== 'true';
+      charts[index].dispatchAction({{type:selected?'legendSelect':'legendUnSelect',name:button.dataset.series}});
+      button.setAttribute('aria-pressed',String(selected));
+      const visible = [...document.querySelectorAll('[data-series]')].some(b=>Number(b.dataset.chart)===index && b.getAttribute('aria-pressed')==='true');
+      status.textContent = visible?'已更新显示曲线。':'当前图的曲线已全部隐藏，点击图例可重新显示。';
+    }};
+  }});
+  document.querySelectorAll('[data-download]').forEach(button=>button.onclick=()=>{{
+    const index=Number(button.dataset.download);
+    const link=document.createElement('a');
+    link.download=(index?'内阻趋势':'容量与效率')+'.png';
+    link.href=charts[index].getDataURL({{type:'png',pixelRatio:2,backgroundColor:darkMode.matches?'#171e27':'#fff'}});
+    link.click();
+  }});
+  new ResizeObserver(()=>{{ charts.forEach(c=>c.resize()); layout(); }}).observe(nodes[0].parentElement);
+  darkMode.addEventListener('change',layout);
+  status.textContent='图表已就绪。悬停或轻触查看数值；Ctrl + 滚轮缩放，滑块拖动范围。';
+}})();
+
 </script>
 <p class="muted">⚠️ DCIR 那一栏的「单位存疑」：协议标称 mΩ，但实测值在 10⁶ 量级、
 按 mΩ 算相当于上万欧姆，明显不合理。详见数据目录里 README 的字段字典。</p>
 """
         else:
-            chart_html = '<h2>图表</h2><p class="muted">这个数据集算不出有效的逐圈数据，画不了图。</p>'
+            chart_html = '<h2>图表</h2><p class="panel muted" role="status">暂无有效逐圈数据。请确认本地数据集包含完整的充放电工步；可在下方检查和下载数据文件。</p>'
 
+    if not ddir:
+        chart_html = '<h2>图表</h2><p class="panel muted" role="status">本地数据目录不存在，暂无可显示的图表。</p>'
+
+    steps_html = '<div class="dataset-table-scroll" tabindex="0" aria-label="工步明细，可横向滚动">' + steps_html + '</div>'
     band = soh.get("cycle_range") or ["—", "—"]
     body = f"""
 <h1>数据集详情</h1>
@@ -816,7 +958,7 @@ echarts.init(document.getElementById('ch-dcir'), ECH_THEME, {{renderer:'svg'}})
   <a class="btn" href="/export?channel={esc(rec.get('channel'))}&testid={esc(rec.get('testid'))}&what=svg">下载图片（SVG，报告用）</a>
   <a class="btn ghost" href="/export?channel={esc(rec.get('channel'))}&testid={esc(rec.get('testid'))}&what=csv">下载逐圈数据（CSV）</a>
 </p>
-<p class="muted">想存 PNG：把鼠标移到图右上角，点那个 <b>⬇</b> 图标（图表自带的另存为图片）。
+<p class="muted">想存 PNG：点击图表标题旁的 <b>下载 PNG</b> 按钮（保存当前显示范围与曲线）。
 SVG 是矢量图，放大不失真，推荐嵌进 Word 报告；CSV 是本页那些逐圈指标，
 可以直接拿去当报告附表。两张图都用和本页同一套口径算的，<b>不会出现"网页和文件对不上"</b>。</p>
 

@@ -651,6 +651,22 @@ a.btn.ghost{background:transparent;color:var(--accent)}
   a.btn{color:#0b1a24}
   a.btn.ghost{color:var(--accent);background:transparent}
 }
+
+/* ---- 数据集详情页 · 图表交互（2026-10-20 从 console 内联搬入） ---- */
+.chart-panel {background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:18px;margin-top:12px;min-width:0}
+.chart-toolbar {display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:6px 0 14px}
+.chart-toolbar button {font-size:13px;padding:7px 12px;background:var(--panel);color:var(--fg);border-color:var(--line)}
+.chart-toolbar button:focus-visible {outline:3px solid var(--accent);outline-offset:3px}
+.chart-toolbar button[aria-pressed="true"] {border-color:var(--accent);background:var(--tint)}
+.chart-toolbar button[data-series][aria-pressed="false"] {opacity:.55;text-decoration:line-through}
+.chart-dot {display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:6px}
+.chart-title {display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.chart-title strong {font-size:15px}
+.chart-canvas {height:390px;width:100%;min-width:0;overflow:hidden}
+#ch-dcir {height:280px}
+.chart-empty {padding:32px;text-align:center;border:1px dashed var(--line);border-radius:8px;color:var(--mut)}
+@media(max-width:600px) {.chart-panel {padding:10px 4px} .chart-canvas {height:350px} .chart-title,.chart-toolbar {padding-left:8px;padding-right:8px}}
+.dataset-table-scroll {overflow-x:auto;max-width:100%} .dataset-table-scroll table {min-width:680px}
 """
 
 # 报告页 /reports 专属样式：一张产物表 + 两个文字入口。
