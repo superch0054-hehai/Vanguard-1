@@ -83,7 +83,7 @@ start_console() {
     KEY="${CONSOLE_TLS_KEY:-$DIR/console.key}"
     TLS_ARGS=()
     if [ -s "$CERT" ] && [ -s "$KEY" ]; then
-        TLS_ARGS=(--tls-cert "$CERT" --tls-key "$KEY")
+        TLS_ARGS=(--tls-cert "$CERT" --tls-key "$KEY" --http-port "${CONSOLE_HTTP_PORT:-8091}")
     fi
     setsid nohup "$PY" console.py \
         --data-dir "$DATADIR" \
