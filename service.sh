@@ -71,7 +71,9 @@ start_console() {
         return 0
     fi
     echo "启动网页控制台…"
-    echo "  访问地址  : http://$(hostname -I 2>/dev/null | awk '{print $1}'):$CONSOLE_PORT"
+    _scheme="http"
+    if [ -s "${CONSOLE_TLS_CERT:-$DIR/console.crt}" ] && [ -s "${CONSOLE_TLS_KEY:-$DIR/console.key}" ]; then _scheme="https"; fi
+    echo "  访问地址  : $_scheme://$(hostname -I 2>/dev/null | awk '{print $1}'):$CONSOLE_PORT"
     cd "$DIR"
     # ★ 2026-10-09 修：默认原来是 $DIR/../batterylab-data = /home/admin/batterylab-data，
     #   那是**另一个 9/29 之后就没动过的旧目录**；真正的共享目录是
