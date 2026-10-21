@@ -1169,7 +1169,8 @@ function aiRecDraw(){
   if (reduce) setTimeout(aiRecDraw, 120);
 }
 function aiRecStop(){
-  if (!aiREC) return;
+  /* 没在录音（例如授权失败后）→「结束」等价于关闭录音条，不能点了没反应 */
+  if (!aiREC){ aiRecClose(); return; }
   var r = aiREC; aiREC = null;
   clearTimeout(r.timer); cancelAnimationFrame(r.raf);
   try { r.proc.disconnect(); r.src.disconnect(); } catch (e) {}

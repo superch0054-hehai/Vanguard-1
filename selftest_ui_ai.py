@@ -2556,6 +2556,8 @@ def test_home_voice_input() -> int:
          _apply.group(0)[:200] if _apply else "缺 aiRecApply")
     c.ok(js.count("aiRecApply(x.j.text)") == 1,
          "★★ aiRecApply 只在识别**成功**那一条路上调用（失败不动输入框）", "")
+    c.ok("if (!aiREC){ aiRecClose(); return; }" in js,
+         "★ 没在录音时点「结束」= 关闭录音条（授权失败后不会点了没反应）", "")
 
     # 运行时：Node + 桩 DOM 真跑
     if not shutil.which("node"):
