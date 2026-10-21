@@ -1080,12 +1080,12 @@ function aiRecHint(){
   if (aiRecSupported()){ b.hidden = false; h.hidden = true; }
   else { b.hidden = true; h.hidden = false; }
 }
-/* ★ 只填，不发送；已有文字时**追加**（不覆盖用户已经打好的半句）。 */
+/* ★ 只填，不发送；识别结果**替换**输入框 —— 连说几次不会叠成一串乱句。 */
 function aiRecApply(text){
   var el = document.getElementById('aigq'), t = String(text || '').trim();
   if (!el || !t) return;
   var old = String(el.value || '').replace(/\\s+$/, '');
-  el.value = old ? old + ' ' + t : t;
+  el.value = t;
   try { el.focus(); } catch (e) {}
 }
 /* 16 位 PCM 单声道 WAV（44 字节头 + 采样数据） */
@@ -1121,7 +1121,7 @@ function aiRecStart(){
   var sheet = document.getElementById('airec'), msg = document.getElementById('airecmsg');
   if (sheet){ sheet.hidden = false; }
   if (msg){ msg.textContent = '正在申请麦克风…'; }
-  navigator.mediaDevices.getUserMedia({audio:{channelCount:1,echoCancellation:true,noiseSuppression:true}})
+  navigator.mediaDevices.getUserMedia({audio:{channelCount:1,echoCancellation:true,noiseSuppression:true,autoGainControl:false}})
   .then(function(stream){
     var Ctx = window.AudioContext || window.webkitAudioContext, ctx = new Ctx();
     var src = ctx.createMediaStreamSource(stream);

@@ -2377,7 +2377,7 @@ const out = {};
     cancel_bound: typeof h.els.aireccancel.onclick === 'function',
   };
 }
-{ /* ⑧ ★★ 铁律：aiRecApply 只填输入框、绝不触发 aiAsk；已有文字时追加而不是覆盖 */
+{ /* ⑧ ★★ 铁律：aiRecApply 只填输入框、绝不触发 aiAsk；结果替换输入框（不叠加） */
   const h = boot([], {secure: true});
   let asked = 0;
   h.ctx.aiAsk = function(){ asked += 1; };     /* 只要它被调，计数就会涨 */
@@ -2581,8 +2581,8 @@ def test_home_voice_input() -> int:
     c.ok(_a1["value"] == "你好" and _a1["asked"] == 0,
          "★★ aiRecApply(\"你好\") 写进输入框，且**没有调用 aiAsk**（不自动发送）",
          json.dumps(_a1, ensure_ascii=False))
-    c.ok(_a2["value"] == "前面已经打的字 你好" and _a2["asked"] == 0,
-         "★★ 已有文字时**追加**（不覆盖用户已经打好的半句）",
+    c.ok(_a2["value"] == "你好" and _a2["asked"] == 0,
+         "★★ 识别结果**替换**输入框（连说多次不会叠成一串）",
          json.dumps(_a2, ensure_ascii=False))
     c.ok(_a3["value"] == "保持原样" and _a3["asked"] == 0,
          "★ 空白识别结果不写进输入框（框里原来的字不动）",

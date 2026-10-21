@@ -13,8 +13,8 @@ import time
 import wave
 from pathlib import Path
 
-DEFAULT_PROMPT = ("以下是电池实验室的对话，可能提到通道十杠一、十杠二、电芯、"
-                  "库伦效率、比容量、SOH。")
+DEFAULT_PROMPT = ("以下是电池实验室的对话，可能提到：通道十杠一、十杠二，电芯，"
+                  "生成分析报告，SOH，库伦效率，容量保持率，比容量。")
 
 # ★ 盒子没有 python3-venv（ensurepip 不可用）：依赖用 pip --target 装在
 #   同目录 .asr_pkgs/，这里把它加进 sys.path —— 这样系统 python3 也能直接跑。
