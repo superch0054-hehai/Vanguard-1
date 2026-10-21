@@ -156,6 +156,100 @@ def get_full(url: str) -> tuple[int, dict, str]:
         return e.code, dict(e.headers), e.read().decode("utf-8", "replace")
 
 
+# ---------------------------------------------------------------------------
+# ⑩ 语音输入（/ai/asr）用的夹具
+#    ★ 这一段**不碰** `_console_test_data`：它自带临时目录与自己的控制台进程 ——
+#      识别脚本/解释器/超时都是**进程级环境变量**，一个进程没法同时扮演
+#      "正常的" 和 "没安装的" 两种身份。
+# ---------------------------------------------------------------------------
+
+def wav_bytes(seconds: float = 0.2, rate: int = 16000, ch: int = 1,
+              width: int = 2) -> bytes:
+    """程序生成一段静音 WAV（不依赖任何素材文件）。"""
+    import io
+    import wave
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as w:
+        w.setnchannels(ch)
+        w.setsampwidth(width)
+        w.setframerate(rate)
+        w.writeframes(b"\x00\x00" * int(rate * seconds) * ch)
+    return buf.getvalue()
+
+
+def wav_frames(seconds: float = 0.2, rate: int = 16000) -> int:
+    return int(rate * seconds)
+
+
+def post_json(url: str, body: bytes, ctype: str = "audio/wav",
+              timeout: float = 30) -> tuple[int, dict]:
+    """POST 一段字节 → (状态码, JSON)。
+
+    ★ 连不上 / 对端直接断开也回 `(0, …)`：让断言变红，而不是把整个套件崩掉
+      —— 「服务端抛裸异常、连接被断开」也是一种失败，必须被记成失败。
+    """
+    req = urllib.request.Request(url, data=body, method="POST",
+                                 headers={"Content-Type": ctype})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            raw = r.read().decode("utf-8", "replace")
+            return r.status, json.loads(raw)
+    except urllib.error.HTTPError as e:
+        raw = e.read().decode("utf-8", "replace")
+        try:
+            return e.code, json.loads(raw)
+        except json.JSONDecodeError:
+            return e.code, {"raw": raw}
+    except Exception as exc:
+        return 0, {"raw": f"{type(exc).__name__}: {exc}"}
+
+
+def post_header_only(port: int, declared: int = 0, ctype: str = "audio/wav") -> int:
+    """只发请求头，正文一个字节都不发 → 返回状态码。
+
+    ★ 两处用法（都靠"服务端在读 body 之前就判断"）：
+      ⑤ 声明一个超大 Content-Length → 必须立刻 413（否则这里会一直等）；
+      ② 声明 0 字节 + 错误的 Content-Type → 必须 415（没有正文，也就没有
+         "服务端没读完 body 就关连接"带来的 RST 干扰，结果稳定）。
+    """
+    with socket.create_connection(("127.0.0.1", port), timeout=20) as s:
+        s.sendall((f"POST /ai/asr HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n"
+                   f"Content-Type: {ctype}\r\nContent-Length: {declared}\r\n"
+                   "Connection: close\r\n\r\n").encode("ascii"))
+        data = b""
+        while True:
+            chunk = s.recv(4096)
+            if not chunk:
+                break
+            data += chunk
+    m = re.match(rb"HTTP/1\.[01] (\d{3})", data)
+    return int(m.group(1)) if m else 0
+
+
+def start_console(port: int, data: Path, share: Path,
+                  env_extra: dict) -> subprocess.Popen:
+    """起一个带指定环境变量的控制台（⑩ 段要切换"正常/没安装/会超时"）。"""
+    env = dict(os.environ)
+    env.update({k: str(v) for k, v in env_extra.items()})
+    return subprocess.Popen(
+        [sys.executable, "console.py", "--data-dir", str(data),
+         "--share-dir", str(share), "--port", str(port)],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env)
+
+
+def wait_up(base: str, proc: subprocess.Popen) -> bool:
+    for _ in range(80):
+        if proc.poll() is not None:
+            return False
+        try:
+            if get(base + "/health")[0] == 200:
+                return True
+        except Exception:
+            pass
+        time.sleep(0.15)
+    return False
+
+
 class Checker:
     def __init__(self) -> None:
         self.passed, self.failed = 0, []
@@ -173,6 +267,143 @@ class Checker:
         for f in self.failed:
             print("  -", f)
         return 1 if self.failed else 0
+
+
+def test_asr_route(c: Checker) -> None:
+    """⑩ `POST /ai/asr`：WAV 校验 / 串行 / 超时 / 临时文件清理。
+
+    覆盖计划里的 ①~⑨。每条断言都有"删掉对应校验就红"的反证做过
+    （415 与 503 两条在 Task 2 交付时逐条实跑过，见交付说明）。
+    """
+    import tempfile
+    root = Path(tempfile.mkdtemp(prefix="asr_selftest_"))
+    # 把控制台进程的临时目录指到我们看得见的地方（TMPDIR/TEMP/TMP 三个都设，
+    # 各平台先读哪个都落在这里）—— 这样"临时 WAV 有没有清掉"才验得了。
+    tmpfiles = root / "tmpfiles"
+    tmpfiles.mkdir()
+    data, share, model = root / "data", root / "share", root / "model"
+    for d in (data, share, model):
+        d.mkdir()
+    marker = root / "child_frames.txt"
+
+    # 假识别脚本：读 --wav、把帧数写进 marker、打印一行 JSON（契约 = stdout 最后一行）
+    ok_script = root / "fake_asr_ok.py"
+    ok_script.write_text(
+        "import json, sys, wave\n"
+        "a = sys.argv[1:]\n"
+        "wav = a[a.index('--wav') + 1]\n"
+        "with wave.open(wav, 'rb') as w:\n"
+        "    frames = w.getnframes()\n"
+        f"open({str(marker)!r}, 'w', encoding='utf-8').write(str(frames))\n"
+        "print(json.dumps({'text': '你好', 'elapsed_s': 0.01}, ensure_ascii=False))\n",
+        encoding="utf-8")
+    fail_script = root / "fake_asr_fail.py"
+    fail_script.write_text(
+        "import sys\n"
+        "sys.stderr.write('模拟识别进程失败\\n')\n"
+        "sys.exit(2)\n", encoding="utf-8")
+    slow_script = root / "fake_asr_slow.py"
+    slow_script.write_text(
+        "import json, time\n"
+        "time.sleep(3)\n"
+        "print(json.dumps({'text': '慢'}, ensure_ascii=False))\n", encoding="utf-8")
+
+    base_env = {
+        "ASR_PYTHON": sys.executable,
+        "ASR_SCRIPT": str(ok_script),
+        "ASR_MODEL": str(model),
+        "TMPDIR": str(tmpfiles), "TEMP": str(tmpfiles), "TMP": str(tmpfiles),
+    }
+    procs: list[subprocess.Popen] = []
+    try:
+        # ---- 正常的那一个：① ② ③ ④ ⑤ ⑧ ----
+        port = free_port()
+        base = f"http://127.0.0.1:{port}"
+        p = start_console(port, data, share, base_env)
+        procs.append(p)
+        up = wait_up(base, p)
+        c.ok(up, "⑩ 带语音识别配置的控制台起来了", base)
+        if not up:
+            return
+
+        wav = wav_bytes()
+        c.ok(not list(tmpfiles.glob("*.wav")), "⑧a 请求前：临时目录里没有 WAV")
+        code, j = post_json(base + "/ai/asr", wav)
+        c.ok(code == 200, "① 合法 WAV → 200", str(j))
+        c.ok(j.get("text") == "你好", "① 文字原样带回来（读的是脚本 stdout 最后一行）", str(j))
+        got = marker.read_text(encoding="utf-8") if marker.exists() else "（没写）"
+        c.ok(got == str(wav_frames()),
+             "① ★ 子进程收到的就是请求体本身（0.2 秒 × 16000 = 3200 帧）", got)
+        c.ok(not list(tmpfiles.glob("*.wav")),
+             "⑧b ★ 成功之后临时 WAV 已删",
+             str([x.name for x in tmpfiles.glob("*.wav")]))
+
+        # ② 类型：只发头（不送正文）—— 服务端必须在读 body 之前就拒绝
+        c.ok(post_header_only(port, 0, "text/plain") == 415,
+             "② Content-Type: text/plain → 415")
+        code, j = post_json(base + "/ai/asr", wav, ctype="text/plain; charset=utf-8")
+        c.ok(code == 415 and "audio/wav" in str(j.get("error") or ""),
+             "② 带参数的 Content-Type 也认，并说清只收 audio/wav", str(j))
+
+        code, j = post_json(base + "/ai/asr", wav_bytes(rate=44100))
+        c.ok(code == 422, "③ 44.1 kHz → 422", str(j))
+        c.ok("16000" in str(j.get("error") or ""), "③ 原因指向采样率", str(j))
+
+        code, j = post_json(base + "/ai/asr", wav_bytes(ch=2))
+        c.ok(code == 422, "④ 立体声 → 422", str(j))
+        c.ok("单声道" in str(j.get("error") or ""), "④ 原因指向声道", str(j))
+
+        code, j = post_json(base + "/ai/asr", b"not a wav at all")
+        c.ok(code == 422 and "WAV" in str(j.get("error") or ""),
+             "④b 根本不是 WAV → 422（用 wave 真解析，不猜魔数）", str(j))
+
+        st = post_header_only(port, console.ASR_MAX_BYTES + 1)
+        c.ok(st == 413, "⑤ 声明 4,000,001 字节 → 413（没读 body 就拒绝）", str(st))
+
+        # ---- ⑥ 识别进程失败 → 502（另起一个进程：脚本换掉） ----
+        port2 = free_port()
+        base2 = f"http://127.0.0.1:{port2}"
+        p2 = start_console(port2, data, share, dict(base_env, ASR_SCRIPT=str(fail_script)))
+        procs.append(p2)
+        c.ok(wait_up(base2, p2), "⑥ 第二个控制台（识别脚本必失败）起来了", base2)
+        code, j = post_json(base2 + "/ai/asr", wav)
+        c.ok(code == 502, "⑥ 识别进程退出码非 0 → 502", str(j))
+        c.ok("模拟识别进程失败" in str(j.get("error") or ""),
+             "⑥ 把 stderr 最后一行带给用户（不是裸 traceback）", str(j))
+
+        # ---- ⑦ 解释器不存在 → 503（"还没安装好"） ----
+        port3 = free_port()
+        base3 = f"http://127.0.0.1:{port3}"
+        p3 = start_console(port3, data, share,
+                           dict(base_env, ASR_PYTHON=str(root / "nope_python")))
+        procs.append(p3)
+        c.ok(wait_up(base3, p3), "⑦ 第三个控制台（解释器不存在）起来了", base3)
+        code, j = post_json(base3 + "/ai/asr", wav)
+        c.ok(code == 503, "⑦ ASR_PYTHON 不存在 → 503", str(j))
+        c.ok("还没安装" in str(j.get("error") or ""), "⑦ 说的是「还没安装好」", str(j))
+
+        # ---- ⑨ 超时 → 504（脚本睡 3 秒、ASR_TIMEOUT=1） ----
+        port4 = free_port()
+        base4 = f"http://127.0.0.1:{port4}"
+        p4 = start_console(port4, data, share,
+                           dict(base_env, ASR_SCRIPT=str(slow_script), ASR_TIMEOUT="1"))
+        procs.append(p4)
+        c.ok(wait_up(base4, p4), "⑨ 第四个控制台（识别必超时）起来了", base4)
+        code, j = post_json(base4 + "/ai/asr", wav, timeout=60)
+        c.ok(code == 504, "⑨ 识别超过 ASR_TIMEOUT → 504", str(j))
+        c.ok("超时" in str(j.get("error") or ""), "⑨ 原因说的是超时", str(j))
+
+        # ---- ⑧ 兜底：失败/超时那几条路也不许把临时文件留下 ----
+        left = [x.name for x in tmpfiles.glob("*.wav")]
+        c.ok(not left, "⑧c ★ 失败/超时之后也没有残留的临时 WAV（finally 删）", str(left))
+    finally:
+        for p in procs:
+            p.terminate()
+            try:
+                p.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                p.kill()
+        shutil.rmtree(root, ignore_errors=True)
 
 
 def main() -> int:
@@ -440,6 +671,12 @@ def main() -> int:
                 _live.wait(timeout=10)
             except subprocess.TimeoutExpired:
                 _live.kill()
+
+        print()
+        print(BAR)
+        print("⑩ 语音输入：POST /ai/asr（WAV 校验 / 超时 / 临时文件清理）")
+        print(BAR)
+        test_asr_route(c)
 
         print()
         print(BAR)

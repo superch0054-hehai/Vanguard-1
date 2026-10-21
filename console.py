@@ -32,6 +32,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import threading
 import time
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -972,6 +973,96 @@ SVG 是矢量图，放大不失真，推荐嵌进 Word 报告；CSV 是本页那
 
 
 # ---------------------------------------------------------------------------
+# 语音输入（POST /ai/asr）—— 识别全程在盒子本地，声音不出网
+#
+#   浏览器把 16k / 单声道 / PCM16 的 WAV 原样 POST 上来；这里只做四件事：
+#     ① 先校验（类型 → 长度 → WAV 参数）—— 不合格的**连临时文件都不落**；
+#     ② 加一把进程内的锁：同一时刻只跑一个识别（盒子是 4 核小机器，
+#        两个 Whisper 一起跑只会两个都慢）；等不到就明确说「忙」；
+#     ③ 落临时文件 → 子进程跑 asr_once.py → 解析它 stdout 的**最后一行** JSON；
+#     ④ 临时文件无论成功/失败/超时都删掉。
+#   ★ 失败一律给「人话原因 + 明确状态码」，不许裸 traceback 回给浏览器。
+# ---------------------------------------------------------------------------
+ASR_MAX_BYTES = 4_000_000       # 60 秒 16k/16bit 单声道约 1.9 MB，留双倍余量
+ASR_MAX_SECONDS = 60.0          # 与前端那个 60 秒上限一致（两处要一起改）
+ASR_LOCK = threading.Lock()
+ASR_WAIT_S = 10                 # 等锁上限：等不到就回 503「忙」，别让请求挂住
+
+
+def _asr_paths() -> tuple[Path, Path, Path]:
+    """识别用的三个路径（python / 脚本 / 模型），**全部可用环境变量覆盖**。
+
+    ★ 默认 python 就是本进程的 `sys.executable`：盒子上缺 python3-venv，
+      依赖装在 `~/batterylab/.asr_pkgs/`、由 asr_once.py 自己加 sys.path，
+      所以**没有 venv**，用系统 python3 直接跑（2026-10-20 实测）。
+    """
+    home = Path.home()
+    return (Path(os.environ.get("ASR_PYTHON") or sys.executable),
+            Path(os.environ.get("ASR_SCRIPT") or home / "batterylab" / "asr_once.py"),
+            Path(os.environ.get("ASR_MODEL")
+                 or home / "batterylab" / "asr" / "whisper-base-int8-ov"))
+
+
+def _asr_check_wav(body: bytes) -> str:
+    """合法返回空串，不合法返回人话原因（用 `wave` 真解析，不靠 RIFF 魔数猜）。"""
+    import io
+    import wave
+    try:
+        with wave.open(io.BytesIO(body), "rb") as w:
+            if w.getnchannels() != 1:
+                return "只支持单声道录音"
+            if w.getsampwidth() != 2:
+                return "只支持 16 位 PCM 录音"
+            if w.getframerate() != 16000:
+                return "采样率必须是 16000"
+            if w.getnframes() / float(w.getframerate()) > ASR_MAX_SECONDS:
+                return "录音太长了（最多 60 秒）"
+    except Exception:
+        return "这不是一个能读的 WAV 文件"
+    return ""
+
+
+def _asr_transcribe(body: bytes) -> dict:
+    """跑一次识别；成功返回 {"text","elapsed_s"}，失败抛 RuntimeError(消息, 状态码)。
+
+    ★ 子进程的输出契约（与 asr_once.py 约定）：stdout **最后一行**是一行 JSON。
+      前面多打几行日志不影响；读不出来就当失败（502），别猜。
+    """
+    py, script, model = _asr_paths()
+    for p, what in ((py, "ASR_PYTHON"), (script, "ASR_SCRIPT"), (model, "ASR_MODEL")):
+        if not p.exists():
+            raise RuntimeError(f"语音识别还没安装好（缺 {what}）", 503)
+    import tempfile
+    fd, path = tempfile.mkstemp(suffix=".wav")
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(body)
+        # ★ OMP_NUM_THREADS=2：别让一个识别把盒子的核全占了（采集/页面还要跑）
+        env = dict(os.environ, OMP_NUM_THREADS="2")
+        try:
+            r = subprocess.run([str(py), str(script), "--wav", path, "--model", str(model)],
+                               capture_output=True, text=True,
+                               timeout=float(os.environ.get("ASR_TIMEOUT", "60")), env=env)
+        except subprocess.TimeoutExpired:
+            raise RuntimeError("语音识别超时，请重试", 504) from None
+        if r.returncode != 0:
+            tail = (r.stderr or "").strip().splitlines()[-1:] or ["识别进程失败"]
+            raise RuntimeError(f"没听清，请再说一遍（{tail[0][:120]}）", 502)
+        lines = [ln for ln in (r.stdout or "").splitlines() if ln.strip()]
+        try:
+            got = json.loads(lines[-1])
+            return {"text": str(got.get("text") or "").strip(),
+                    "elapsed_s": got.get("elapsed_s")}
+        except Exception:
+            raise RuntimeError("识别结果读不出来", 502) from None
+    finally:
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+
+
+# ---------------------------------------------------------------------------
 # HTTP
 # ---------------------------------------------------------------------------
 
@@ -1185,6 +1276,42 @@ class Handler(BaseHTTPRequestHandler):
         self._send(json.dumps(obj, ensure_ascii=False, indent=2).encode("utf-8"),
                    code, "application/json; charset=utf-8")
 
+    def _serve_asr(self):
+        """POST /ai/asr：一段 WAV → 文字（**只读动作**：不写数据、不动设备）。
+
+        状态码是契约（前端只认这几种）：415 不是 audio/wav｜413 太长｜422 WAV 不合规｜
+        503 没安装/忙｜504 超时｜502 识别进程失败｜200 {"text","elapsed_s"}。
+        """
+        ctype = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+        if ctype != "audio/wav":
+            self._json({"error": "只收 audio/wav"}, 415)
+            return
+        try:
+            n = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            n = -1
+        # ★ 先看**声明的**长度再读 body：超限时一个字节都不读
+        #   （先读进来再拒绝，等于白扛一份几十 MB 的内存）
+        if n < 0 or n > ASR_MAX_BYTES:
+            self._json({"error": "录音太长了（最多约 60 秒）"}, 413)
+            return
+        body = self.rfile.read(n)
+        why = _asr_check_wav(body)
+        if why:
+            self._json({"error": why}, 422)
+            return
+        if not ASR_LOCK.acquire(timeout=ASR_WAIT_S):
+            self._json({"error": "语音识别忙，请稍后再试"}, 503)
+            return
+        try:
+            self._json(_asr_transcribe(body), 200)
+        except RuntimeError as exc:
+            # RuntimeError(消息, 状态码) —— 两个参数是我们自己的约定，缺了就按 502
+            msg, code = exc.args if len(exc.args) == 2 else (str(exc), 502)
+            self._json({"error": msg}, code)
+        finally:
+            ASR_LOCK.release()
+
     def _serve_ai_figure(self, name: str):
         """只发图目录底下的 .svg（白名单 / 防穿越全在 ui_ai.figure_rel 里）。
 
@@ -1353,6 +1480,10 @@ class Handler(BaseHTTPRequestHandler):
             #   的规矩都在 report_cancel() 里，这里只转发。
             ok, msg = report_cancel(self.data_dir, self.share_dir)
             self._json({"ok": ok, "msg": msg})
+            return
+        if u0.path == "/ai/asr":
+            # ★ 语音输入：一段 WAV → 文字。放在 /mcp 之前 —— 它不碰任何数据/动作。
+            self._serve_asr()
             return
         if u0.path == "/mcp":
             self._mcp()
@@ -1855,6 +1986,10 @@ def main() -> int:
     p.add_argument("--host", default="127.0.0.1",
                    help="监听地址。默认只允许本机；要让同网段访问用 0.0.0.0")
     p.add_argument("--port", type=int, default=DEFAULT_PORT)
+    p.add_argument("--tls-cert", default=os.environ.get("CONSOLE_TLS_CERT", ""),
+                   help="HTTPS 证书路径（与 --tls-key 同时给才启用）")
+    p.add_argument("--tls-key", default=os.environ.get("CONSOLE_TLS_KEY", ""),
+                   help="HTTPS 私钥路径")
     args = p.parse_args()
 
     root = Path(args.data_dir).expanduser()
@@ -1867,10 +2002,19 @@ def main() -> int:
     Handler.share_dir = share
 
     srv = ThreadingHTTPServer((args.host, args.port), Handler)
+    scheme = "http"
+    if args.tls_cert and args.tls_key:
+        import ssl
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.load_cert_chain(args.tls_cert, args.tls_key)
+        srv.socket = ctx.wrap_socket(srv.socket, server_side=True)
+        scheme = "https"
+    elif args.tls_cert or args.tls_key:
+        print("⚠️  --tls-cert 与 --tls-key 必须同时给；本次仍按 HTTP 启动")
     print(f"BatteryLab 数据控制台 v{VERSION}")
     print(f"  数据目录  {root}")
     print(f"  共享目录  {share or '（未配置，不能刷新）'}")
-    print(f"  监听      http://{args.host}:{args.port}")
+    print(f"  监听      {scheme}://{args.host}:{args.port}")
     print("  Ctrl+C 停止")
     try:
         srv.serve_forever()

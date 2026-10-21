@@ -30,3 +30,8 @@ __pycache__/
 .DS_Store
 # 头脑风暴演示（brainstorm 可视化伴侣的临时会话目录）
 .superpowers/
+
+# 语音识别的一次性产物（模型/轮子/测试音频，不进仓库）
+_asr_bundle/
+_asr_sample.wav
+_tls_test/
