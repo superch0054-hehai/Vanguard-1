@@ -2208,7 +2208,8 @@ function thenable(value) {
   return t;
 }
 
-function boot(frames) {
+function boot(frames, opts) {
+  opts = opts || {};
   const els = {};
   const marks = [];          /* 每喂一块之前，先记下框里当时的样子 */
   const qmarks = [];         /* 同上，记的是**输入框**里的值 */
@@ -2239,6 +2240,17 @@ function boot(frames) {
   els.aigq = makeEl('aigq'); els.aigq.value = '10-2 的容量保持率是多少';
   els.aiquick = makeEl('aiquick');
   els.aiconfirm = makeEl('aiconfirm');   /* 待确认条（服务端渲染的空壳） */      /* 服务端渲染的"快捷操作"整块（聊天时收起） */
+  els.aisend = makeEl('aisend');
+  /* ---- 语音输入那一组元素（与 render_ai_home 的 body 同形；hidden 是服务端渲染的初值） ---- */
+  els.aimic = makeEl('aimic'); els.aimic.hidden = true;
+  els.aimichint = makeEl('aimichint'); els.aimichint.hidden = true;
+  els.aimichint.textContent = '语音输入需要 HTTPS 或在本机打开';
+  els.airec = makeEl('airec'); els.airec.hidden = true;
+  els.airectime = makeEl('airectime'); els.airectime.textContent = '0.0 秒';
+  els.aiwave = makeEl('aiwave');
+  els.airecmsg = makeEl('airecmsg');
+  els.airecstop = makeEl('airecstop');
+  els.aireccancel = makeEl('aireccancel');
   const store = {};
   const win = {
     localStorage: {
@@ -2246,11 +2258,15 @@ function boot(frames) {
       setItem: (k, v) => { store[k] = String(v); },
       removeItem: (k) => { delete store[k]; },
     },
-    matchMedia: () => ({ matches: false }),
+    matchMedia: (q) => ({ matches: !!(opts.reduceMotion && String(q).indexOf('reduced-motion') >= 0) }),
+    isSecureContext: !!opts.secure,
+    AudioContext: function () {},
+    devicePixelRatio: 1,
   };
+  const nav = { mediaDevices: { getUserMedia: () => thenable({}) } };
   const doc = { getElementById: (id) => els[id] || null, body: {}, createElement: (t) => makeEl('', t) };
   const sandbox = {
-    window: win, document: doc, console: console,
+    window: win, document: doc, console: console, navigator: nav,
     TextDecoder: TextDecoder, JSON: JSON, Date: Date, Math: Math, encodeURIComponent: encodeURIComponent,
     setInterval: () => 0, clearInterval: () => {}, setTimeout: () => 0, clearTimeout: () => {},
     fetch: (url) => {
@@ -2341,6 +2357,50 @@ const out = {};
   var _w0 = h.els.aiconfirm._writes;
   h.ctx.aiConfirmRender({ ch_a: '10-1', ch_b: '10-2', ch_c: '10-3', ch_d: '10-4' }, true);
   out.confirm_same_again = { before: _w0, after: h.els.aiconfirm._writes };
+}
+{ /* ⑥ 语音输入：非安全上下文（HTTP 且不是本机）→ 不支持、话筒藏、提示露出 */
+  const h = boot([], {secure: false});
+  out.rec_nonsecure = {
+    supported: h.ctx.aiRecSupported(),
+    mic_hidden: !!h.els.aimic.hidden,
+    hint_hidden: !!h.els.aimichint.hidden,
+  };
+}
+{ /* ⑦ 安全上下文 → 话筒出现、提示藏起来，三个按钮都绑好了 */
+  const h = boot([], {secure: true});
+  out.rec_secure = {
+    supported: h.ctx.aiRecSupported(),
+    mic_hidden: !!h.els.aimic.hidden,
+    hint_hidden: !!h.els.aimichint.hidden,
+    mic_bound: typeof h.els.aimic.onclick === 'function',
+    stop_bound: typeof h.els.airecstop.onclick === 'function',
+    cancel_bound: typeof h.els.aireccancel.onclick === 'function',
+  };
+}
+{ /* ⑧ ★★ 铁律：aiRecApply 只填输入框、绝不触发 aiAsk；已有文字时追加而不是覆盖 */
+  const h = boot([], {secure: true});
+  let asked = 0;
+  h.ctx.aiAsk = function(){ asked += 1; };     /* 只要它被调，计数就会涨 */
+  h.els.aigq.value = '';
+  h.ctx.aiRecApply('你好');
+  out.rec_apply_empty = { value: h.els.aigq.value, asked: asked };
+  h.els.aigq.value = '前面已经打的字';
+  h.ctx.aiRecApply('你好');
+  out.rec_apply_append = { value: h.els.aigq.value, asked: asked };
+  /* 只有空白：不写（别把用户的框变成一串空格） */
+  h.els.aigq.value = '保持原样';
+  h.ctx.aiRecApply('   ');
+  out.rec_apply_blank = { value: h.els.aigq.value, asked: asked };
+  /* 取消：收起录音条、恢复发送按钮，且**不改**输入框 */
+  h.els.airec.hidden = false;
+  h.els.airecmsg.textContent = '正在识别…';
+  h.els.aisend.disabled = true;
+  h.ctx.aiRecCancel();
+  out.rec_cancel = { sheet_hidden: !!h.els.airec.hidden, send_disabled: !!h.els.aisend.disabled,
+                     msg: h.els.airecmsg.textContent, value: h.els.aigq.value };
+  /* ★ 自证：计数器真的记得到（否则上面那三条"没调用 aiAsk"就是摆设，永远绿） */
+  h.ctx.aiAsk();
+  out.rec_ask_probe = asked;
 }
 console.log('RESULT ' + JSON.stringify(out));
 """
@@ -2439,6 +2499,100 @@ def test_home_js_ask_behaviour() -> int:
     c.ok(o["quick_after_new"] == "" and o["msg_after_new"] == "",
          "★ 「开始新对话」把卡片放回来、清掉上一轮回答（回到空状态）",
          "quick=%r msg=%r" % (o["quick_after_new"], o["msg_after_new"]))
+    return c.report()
+
+
+def test_home_voice_input() -> int:
+    """㊳ 首页语音输入：话筒 / 提示 / 录音条 + 「只填输入框、绝不自动发送」这条铁律。
+
+    ★ 结构断言一律在 `<body>` 内取（CSS 里有同名选择器，整页 index 会先命中 <head>）。
+    ★ 运行时断言走 Node 桩（盒子上没 node → 只跳过运行时那几条，结构断言照样跑）。
+      `aiRecApply()` 会不会偷偷发送，静态看代码看不出来 —— 只有把 `aiAsk` 换成计数器
+      真调一遍才钉得住。
+    """
+    c = Checker()
+    print(BAR); print("㊳ 首页语音输入（话筒 / 提示 / 录音条 / 只填不外发）"); print(BAR)
+    home = ui_ai.render_ai_home(DATA, SHARE).decode("utf-8")
+    body = home[home.index("<body"):]
+    js = ui_ai.home_js()
+    css = ui_ai.HOME_CSS
+
+    # ① 话筒在、默认 hidden、排在输入框之前
+    _m = re.search(r"<button id='aimic'[^>]*>", body)
+    c.ok(_m is not None and " hidden" in _m.group(0) and "aria-label='语音输入'" in _m.group(0),
+         "★ 话筒按钮 #aimic 在，且默认 hidden（带 aria-label）",
+         _m.group(0) if _m else "缺 #aimic")
+    c.ok(_m is not None and body.index("<button id='aimic'") < body.index("id='aigq'"),
+         "★ 话筒排在输入框之前（与计划里的位置一致）", "")
+    # ② 非安全上下文那句话（服务端渲染时就带着，默认 hidden；由 aiRecHint() 决定露不露）
+    _h = re.search(r"<span id='aimichint'[^>]*>[^<]*</span>", body)
+    c.ok(_h is not None and "hidden" in _h.group(0) and "HTTPS" in _h.group(0),
+         "★ 录不了音时的提示在（默认 hidden，说人话）", _h.group(0) if _h else "缺 #aimichint")
+    # ③ 录音条结构
+    for _eid in ("airec", "aiwave", "airectime", "airecstop", "aireccancel", "airecmsg"):
+        c.ok(f"id='{_eid}'" in body, f"录音条元素 #{_eid} 在", "")
+    c.ok(("id='aimask'" not in body) or body.index("id='airec'") > body.index("id='aimask'"),
+         "★ 录音条排在选通道浮层之后（首页片段末尾）", "")
+    # 样式只写在 HOME_CSS（页面里不许再有内联 <style>）
+    c.ok("#airec{position:fixed" in css and "bottom:0" in css,
+         "★ 录音条固定在页面底部（样式在 HOME_CSS）", "")
+    c.ok("#aiwave{width:100%;height:64px;display:block" in css,
+         "★ 波纹画布占满宽度、高 64px（样式在 HOME_CSS）", "")
+    c.ok("prefers-reduced-motion:reduce" in css and "#aiwave" in css.split("prefers-reduced-motion:reduce", 1)[1][:120],
+         "★ 减少动态效果时波纹不做过渡/动画（CSS 分支在）", "")
+    # ④ JS 函数齐全 + 三条硬要求
+    for _fn in ("aiRecSupported", "aiRecHint", "aiRecApply", "aiRecWav", "aiRecResample",
+                "aiRecClose", "aiRecStart", "aiRecDraw", "aiRecStop", "aiRecCancel"):
+        c.ok(f"function {_fn}(" in js, f"home_js 里有 {_fn}()", "")
+    c.ok("prefers-reduced-motion: reduce" in js and "reduce ? 0 : requestAnimationFrame" in js,
+         "★ 减少动态效果时不逐帧（JS 分支在）", "")
+    c.ok("}, 60000)" in js and "clearTimeout(r.timer)" in js,
+         "★ 最多录 60 秒自动停（且停止时清掉定时器）", "")
+    c.ok("secs < 0.3" in js and "太短了" in js,
+         "★ 不到 0.3 秒提示「太短了」（不把噪声送去识别）", "")
+    _apply = re.search(r"function aiRecApply\(text\)\{.*?\n\}", js, re.S)
+    c.ok(_apply is not None and "aiAsk" not in _apply.group(0),
+         "★★ aiRecApply 里**没有** aiAsk —— 只填输入框、绝不自动发送",
+         _apply.group(0)[:200] if _apply else "缺 aiRecApply")
+    c.ok(js.count("aiRecApply(x.j.text)") == 1,
+         "★★ aiRecApply 只在识别**成功**那一条路上调用（失败不动输入框）", "")
+
+    # 运行时：Node + 桩 DOM 真跑
+    if not shutil.which("node"):
+        print("  SKIP  本机没有 node —— 跳过语音输入 JS 运行时（上面这些结构断言已跑）")
+        return c.report()
+    try:
+        o = _run_home_js_scenarios()
+    except RuntimeError as exc:
+        c.ok(False, "★ 桩 DOM 里跑 home_js() 的语音输入不崩", str(exc))
+        return c.report()
+    _ns = o["rec_nonsecure"]
+    c.ok(_ns["supported"] is False and _ns["mic_hidden"] is True and _ns["hint_hidden"] is False,
+         "★★ 非安全上下文：aiRecSupported() 为假、话筒藏起来、提示露出来",
+         json.dumps(_ns, ensure_ascii=False))
+    _sec = o["rec_secure"]
+    c.ok(_sec["supported"] is True and _sec["mic_hidden"] is False and _sec["hint_hidden"] is True
+         and _sec["mic_bound"] and _sec["stop_bound"] and _sec["cancel_bound"],
+         "★ 安全上下文：话筒出现、提示藏起来、三个按钮都绑好",
+         json.dumps(_sec, ensure_ascii=False))
+    _a1, _a2, _a3 = o["rec_apply_empty"], o["rec_apply_append"], o["rec_apply_blank"]
+    c.ok(_a1["value"] == "你好" and _a1["asked"] == 0,
+         "★★ aiRecApply(\"你好\") 写进输入框，且**没有调用 aiAsk**（不自动发送）",
+         json.dumps(_a1, ensure_ascii=False))
+    c.ok(_a2["value"] == "前面已经打的字 你好" and _a2["asked"] == 0,
+         "★★ 已有文字时**追加**（不覆盖用户已经打好的半句）",
+         json.dumps(_a2, ensure_ascii=False))
+    c.ok(_a3["value"] == "保持原样" and _a3["asked"] == 0,
+         "★ 空白识别结果不写进输入框（框里原来的字不动）",
+         json.dumps(_a3, ensure_ascii=False))
+    _cn = o["rec_cancel"]
+    c.ok(_cn["sheet_hidden"] is True and _cn["send_disabled"] is False
+         and _cn["msg"] == "" and _cn["value"] == "保持原样",
+         "★ 取消：收起录音条、恢复发送按钮，且**不动输入框**",
+         json.dumps(_cn, ensure_ascii=False))
+    c.ok(o.get("rec_ask_probe") == 1,
+         "★ 自证：桩里的 aiAsk 计数器真能记到（否则「没调用」那三条是永远绿的摆设）",
+         json.dumps(o.get("rec_ask_probe")))
     return c.report()
 
 
@@ -3023,7 +3177,8 @@ if __name__ == "__main__":
           | test_pick_panel() | test_pick_panel_empty() | test_run_start()
           | test_run_page() | test_live_text() | test_no_jargon() | test_entries_and_links() | test_fig_titles_match_report() | test_mcp_actions() | test_mcp_sync() | test_agent_action_confirm() | test_agent_client() | test_ai_ask_route() | test_dataset_page()
           | test_run_page_aimods()
-          | test_run_js_behaviour() | test_home_js_ask_behaviour() | test_aimods_escaping()
+          | test_run_js_behaviour() | test_home_js_ask_behaviour() | test_home_voice_input()
+          | test_aimods_escaping()
           | test_metrics() | test_metrics_newest_dataset() | test_metrics_in_page()
           | test_figures()
           | test_cancel_logic() | test_pid_is_report_task() | test_cancel_e2e()

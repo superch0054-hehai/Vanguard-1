@@ -425,7 +425,34 @@ a.aicard:hover{background:#e2f0fa}
   .aidlg{box-shadow:0 18px 50px rgba(0,0,0,.55)}
   .aifoot button:not(.ghost){color:#0b1a24}
   .aipk select{background:#1c2b3a;border-color:#28323e}
+  .airecbtns .btn{color:#0b1a24}
 }
+/* ---- 语音输入（话筒 + 底部录音条；2026-10-20）----
+   ★ 话筒只在**安全上下文**（HTTPS / 本机）才显示：不满足时 JS 保持 hidden，
+     并露出 #aimichint 那句提示（不假装能录）。
+   ★ #aimic / #airec **都不写 display** —— 写了会盖掉浏览器对 hidden 属性的
+     display:none（录音条就会一直挂在页面底部）。 */
+.aigq #aimic{background:transparent;color:var(--mut);padding:0}
+.aigq #aimic:hover{color:var(--accent);filter:none}
+#aimichint{font-size:12px;color:var(--mut);align-self:center;max-width:14em;line-height:1.4}
+#airec{position:fixed;left:0;right:0;bottom:0;z-index:60;background:var(--panel);
+       border-top:1px solid var(--line);
+       padding:14px 18px calc(14px + env(safe-area-inset-bottom));
+       box-shadow:0 -10px 30px rgba(11,45,69,.12)}
+.airechead{display:flex;align-items:baseline;justify-content:space-between;gap:12px;
+           max-width:760px;margin:0 auto 8px}
+.airechead b{font-size:14px;color:var(--ink)}
+#airectime{font-size:12.5px;color:var(--mut)}
+#aiwave{width:100%;height:64px;display:block;max-width:760px;margin:0 auto;
+        border-radius:8px;background:var(--tint)}
+#airecmsg{max-width:760px;margin:8px auto 0;font-size:12.5px;text-align:center;
+          min-height:1.2em}
+.airecbtns{display:flex;justify-content:flex-end;gap:8px;max-width:760px;margin:8px auto 0}
+.airecbtns .btn{border:0;border-radius:9px;padding:8px 18px;font:inherit;font-size:13.5px;
+                font-weight:600;cursor:pointer;background:var(--accent);color:#fff}
+.airecbtns .btn.ghost{background:transparent;color:var(--mut);border:1px solid var(--line)}
+/* 减少动态效果：波纹不再逐帧刷新（JS 里同样降到每 120ms 画一次） */
+@media (prefers-reduced-motion:reduce){ #aiwave{transition:none;animation:none} }
 """
 
 # 分析进度页 /ai/run 专属样式。
@@ -1030,6 +1057,154 @@ function aiFallback(q, got, why){
     })
     .catch(function(){ if (box) box.textContent = "问不了，稍后再试"; say(why || ""); });
 }
+/* ── 语音输入（2026-10-20）─────────────────────────────────────────────────
+   浏览器采 16k 单声道 PCM → 就地编码 WAV → POST /ai/asr → 盒子本地识别 → 填进输入框。
+   ★★ 铁律：**只填输入框，绝不自动发送** —— aiRecApply() 不许调用 aiAsk()。
+      说一句话就替用户按回车，等于替人做决定；发不发由人自己点。
+   ★ 非安全上下文（HTTP 且不是本机）拿不到麦克风：话筒保持 hidden，露出那句提示。
+   ★ 识别失败只写提示，**不动输入框里原有的字**。
+   ───────────────────────────────────────────────────────────────────────── */
+var aiREC = null;
+function aiRecSupported(){
+  return !!(window.isSecureContext && navigator.mediaDevices && navigator.mediaDevices.getUserMedia
+            && (window.AudioContext || window.webkitAudioContext));
+}
+function aiRecHint(){
+  var b = document.getElementById('aimic'), h = document.getElementById('aimichint');
+  var s = document.getElementById('airecstop'), c = document.getElementById('aireccancel');
+  /* 绑一次就够（onclick 在，就不再换 —— 免得把正在用的处理器换掉） */
+  if (b && !b.onclick) b.onclick = function(){ aiRecStart(); };
+  if (s && !s.onclick) s.onclick = function(){ aiRecStop(); };
+  if (c && !c.onclick) c.onclick = function(){ aiRecCancel(); };
+  if (!b || !h) return;
+  if (aiRecSupported()){ b.hidden = false; h.hidden = true; }
+  else { b.hidden = true; h.hidden = false; }
+}
+/* ★ 只填，不发送；已有文字时**追加**（不覆盖用户已经打好的半句）。 */
+function aiRecApply(text){
+  var el = document.getElementById('aigq'), t = String(text || '').trim();
+  if (!el || !t) return;
+  var old = String(el.value || '').replace(/\\s+$/, '');
+  el.value = old ? old + ' ' + t : t;
+  try { el.focus(); } catch (e) {}
+}
+/* 16 位 PCM 单声道 WAV（44 字节头 + 采样数据） */
+function aiRecWav(samples, rate){
+  var n = samples.length, buf = new ArrayBuffer(44 + n * 2), v = new DataView(buf);
+  function w(o, s){ for (var i=0;i<s.length;i++) v.setUint8(o+i, s.charCodeAt(i)); }
+  w(0,'RIFF'); v.setUint32(4, 36+n*2, true); w(8,'WAVE'); w(12,'fmt ');
+  v.setUint32(16,16,true); v.setUint16(20,1,true); v.setUint16(22,1,true);
+  v.setUint32(24,rate,true); v.setUint32(28,rate*2,true);
+  v.setUint16(32,2,true); v.setUint16(34,16,true); w(36,'data'); v.setUint32(40,n*2,true);
+  for (var i=0;i<n;i++){ var s=Math.max(-1,Math.min(1,samples[i]));
+    v.setInt16(44+i*2, s<0 ? s*0x8000 : s*0x7fff, true); }
+  return new Blob([buf], {type:'audio/wav'});
+}
+/* 重采样到 16k（按块取平均；盒子上的识别模型只吃 16k） */
+function aiRecResample(buf, from, to){
+  if (from === to) return buf;
+  var ratio = from / to, out = new Float32Array(Math.floor(buf.length/ratio));
+  for (var i=0;i<out.length;i++){
+    var a = Math.floor(i*ratio), b = Math.min(buf.length, Math.floor((i+1)*ratio)), sum = 0, n = 0;
+    for (var j=a;j<b;j++){ sum += buf[j]; n++; }
+    out[i] = n ? sum / n : 0;
+  }
+  return out;
+}
+function aiRecClose(){
+  var s = document.getElementById('airec'); if (s) s.hidden = true;
+  var b = document.getElementById('aisend'); if (b) b.disabled = false;
+  var m = document.getElementById('airecmsg'); if (m) m.textContent = '';
+}
+function aiRecStart(){
+  if (!aiRecSupported()) return;
+  var sheet = document.getElementById('airec'), msg = document.getElementById('airecmsg');
+  if (sheet){ sheet.hidden = false; }
+  if (msg){ msg.textContent = '正在申请麦克风…'; }
+  navigator.mediaDevices.getUserMedia({audio:{channelCount:1,echoCancellation:true,noiseSuppression:true}})
+  .then(function(stream){
+    var Ctx = window.AudioContext || window.webkitAudioContext, ctx = new Ctx();
+    var src = ctx.createMediaStreamSource(stream);
+    var an = ctx.createAnalyser(); an.fftSize = 256;
+    var proc = ctx.createScriptProcessor(4096, 1, 1);
+    var buf = [], total = 0, rate = ctx.sampleRate;
+    proc.onaudioprocess = function(e){
+      if (!aiREC) return;
+      var d = e.inputBuffer.getChannelData(0), copy = new Float32Array(d.length);
+      copy.set(d); buf.push(copy); total += d.length;
+    };
+    src.connect(an); src.connect(proc); proc.connect(ctx.destination);
+    aiREC = {stream:stream, ctx:ctx, src:src, an:an, proc:proc, buf:buf, rate:rate,
+             total:function(){return total;}, t0:performance.now(), raf:0,
+             /* ★ 60 秒自动停：录太久既没意义，也让识别超时 */
+             timer:setTimeout(function(){ aiRecStop(); }, 60000)};
+    if (msg) msg.textContent = '说完点「结束」；最多 60 秒。';
+    aiRecDraw();
+    /* 录音期间不让“发送”误触（还在说话，发出去的是半小时前打的字） */
+    var send = document.getElementById('aisend'); if (send) send.disabled = true;
+  }).catch(function(err){
+    if (msg) msg.textContent = (err && err.name === 'NotAllowedError')
+      ? '没有拿到麦克风权限：请在地址栏允许后重试' : '打不开麦克风，请检查设备';
+  });
+}
+function aiRecDraw(){
+  if (!aiREC) return;
+  var c = document.getElementById('aiwave');
+  if (!c){ aiREC.raf = requestAnimationFrame(aiRecDraw); return; }
+  var dpr = window.devicePixelRatio || 1;
+  if (c.width !== c.clientWidth * dpr){ c.width = c.clientWidth * dpr; c.height = 64 * dpr; }
+  var g = c.getContext('2d'), W = c.width, H = c.height;
+  g.clearRect(0,0,W,H);
+  var data = new Uint8Array(aiREC.an.frequencyBinCount); aiREC.an.getByteFrequencyData(data);
+  var bars = 48, bw = W / bars;
+  g.fillStyle = getComputedStyle(document.documentElement).getPropertyValue('--accent') || '#0d71ad';
+  for (var i=0;i<bars;i++){
+    var v = data[Math.floor(i * data.length / bars)] / 255;
+    var h = Math.max(2, v * H * 0.9);
+    g.fillRect(i*bw + bw*0.25, (H-h)/2, bw*0.5, h);
+  }
+  /* ★ 减少动态效果：不逐帧（降到每 120ms 画一次） */
+  var reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  aiREC.raf = reduce ? 0 : requestAnimationFrame(aiRecDraw);
+  if (reduce) setTimeout(aiRecDraw, 120);
+}
+function aiRecStop(){
+  if (!aiREC) return;
+  var r = aiREC; aiREC = null;
+  clearTimeout(r.timer); cancelAnimationFrame(r.raf);
+  try { r.proc.disconnect(); r.src.disconnect(); } catch (e) {}
+  try { r.stream.getTracks().forEach(function(t){ t.stop(); }); } catch (e) {}
+  try { r.ctx.close(); } catch (e) {}
+  var secs = (performance.now() - r.t0) / 1000;
+  var msg = document.getElementById('airecmsg');
+  if (secs < 0.3){ if (msg) msg.textContent = '太短了，请说完再点结束。';
+    var sb = document.getElementById('aisend'); if (sb) sb.disabled = false; return; }
+  var all = new Float32Array(r.total()), off = 0;
+  r.buf.forEach(function(chunk){ all.set(chunk, off); off += chunk.length; });
+  var wav = aiRecWav(aiRecResample(all, r.rate, 16000), 16000);
+  if (msg) msg.textContent = '正在识别…';
+  fetch('/ai/asr', {method:'POST', headers:{'Content-Type':'audio/wav'}, body:wav})
+  .then(function(res){ return res.json().then(function(j){ return {ok:res.ok, j:j}; }); })
+  .then(function(x){
+    if (!x.ok) throw new Error((x.j && x.j.error) || '识别失败');
+    aiRecApply(x.j.text); aiRecClose();          /* ★ 只填输入框，不发送 */
+  }).catch(function(err){
+    /* ★ 失败时**不动输入框里原有的字**，只把原因写在这条提示上 */
+    if (msg) msg.textContent = (err && err.message) || '没听清，请再说一遍';
+    var sb = document.getElementById('aisend'); if (sb) sb.disabled = false;
+  });
+}
+function aiRecCancel(){
+  if (aiREC){
+    var r = aiREC; aiREC = null;
+    clearTimeout(r.timer); cancelAnimationFrame(r.raf);
+    try { r.proc.disconnect(); r.src.disconnect(); } catch (e) {}
+    try { r.stream.getTracks().forEach(function(t){ t.stop(); }); } catch (e) {}
+    try { r.ctx.close(); } catch (e) {}
+  }
+  aiRecClose();
+}
+try { aiRecHint(); } catch (e) {}
 """
 
 
@@ -1050,8 +1225,17 @@ def render_ai_home(root: Path, share_dir) -> bytes:
     body = (
         f"<div class='aihero'><h1>{_esc(BRAND)}</h1>"
         f"<p class='sub'>{_esc(SUB)}</p></div>"
-        f"<div class='aigq'><input id='aigq' type='text' autocomplete='off' "
+        f"<div class='aigq'>"
+        # ★ 语音输入：话筒在输入框**之前**（默认 hidden —— 非安全上下文由 aiRecHint() 保持隐藏）
+        f"<button id='aimic' type='button' title='语音输入' aria-label='语音输入' hidden>"
+        f"<svg viewBox='0 0 24 24' width='18' height='18' fill='none' stroke='currentColor'"
+        f" stroke-width='2' stroke-linecap='round'>"
+        f"<path d='M12 3a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3z'/>"
+        f"<path d='M5 11a7 7 0 0 0 14 0M12 18v3'/></svg></button>"
+        f"<input id='aigq' type='text' autocomplete='off' "
         f"placeholder='请输入您的问题或指令…'>"
+        # ★ 录不了音时**如实说**（不假装麦克风能用）；安全上下文下这句话一直藏着
+        f"<span id='aimichint' class='muted' hidden>语音输入需要 HTTPS 或在本机打开</span>"
         f"<button id='aisend' type='button' title='发送' onclick='aiAsk()'>➤</button></div>"
         f"<div class='aiqtip'>提示：可以输入“生成 SOH 分析报告”、“查看电池数据”…"
         f"　<a href='#' id='ainew' onclick='aiNewChat();return false;'>开始新对话</a></div>"
@@ -1067,6 +1251,16 @@ def render_ai_home(root: Path, share_dir) -> bytes:
         f"<div class='aiside3'>{''.join(_card_body(a, False) for a in smalls)}</div>"
         f"</div></div>"
         f"{_panel}"
+        # ★ 录音条（固定在页面底部）：服务端只放空壳，显示/收起与内容全由 home_js 控制。
+        #   录到的声音**不下发到服务端以外的地方**，转出的文字只填进输入框（不自动发送）。
+        f"<div id='airec' hidden role='dialog' aria-label='语音输入'>"
+        f"<div class='airechead'><b>正在听…</b><span id='airectime'>0.0 秒</span></div>"
+        f"<canvas id='aiwave' height='64'></canvas>"
+        f"<p id='airecmsg' class='muted' role='status' aria-live='polite'></p>"
+        f"<div class='airecbtns'>"
+        f"<button id='aireccancel' type='button' class='btn ghost'>取消</button>"
+        f"<button id='airecstop' type='button' class='btn'>结束</button>"
+        f"</div></div>"
         f"<script>{home_js()}</script>")
     return shell(root, BRAND, "/ai", body, extra_css=HOME_CSS)
 
