@@ -77,10 +77,17 @@ start_console() {
     #   那是**另一个 9/29 之后就没动过的旧目录**；真正的共享目录是
     #   /home/admin/jerry/batterylab-data。控制台指错地方 → "刷新共享数据"一直在往
     #   旧目录写、生成报告也找不到入口脚本（当天实测抓到）。
+    CERT="${CONSOLE_TLS_CERT:-$DIR/console.crt}"
+    KEY="${CONSOLE_TLS_KEY:-$DIR/console.key}"
+    TLS_ARGS=()
+    if [ -s "$CERT" ] && [ -s "$KEY" ]; then
+        TLS_ARGS=(--tls-cert "$CERT" --tls-key "$KEY")
+    fi
     setsid nohup "$PY" console.py \
         --data-dir "$DATADIR" \
         --host "$CONSOLE_HOST" \
         --port "$CONSOLE_PORT" \
+        "${TLS_ARGS[@]}" \
         --share-dir "${SHARE_DIR:-/home/admin/jerry/batterylab-data}" \
         > "$CONSOLE_LOG" 2>&1 < /dev/null &
     echo $! > "$CONSOLE_PIDFILE"
