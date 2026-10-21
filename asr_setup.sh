@@ -10,8 +10,10 @@ set -u
 HERE="$(cd "$(dirname "$0")" && pwd)"
 BUNDLE="$HERE/_asr_bundle"
 PKGS="$HERE/.asr_pkgs"
-MODEL="$HERE/asr/whisper-base-int8-ov"
-MODEL_REPO="OpenVINO/whisper-base-int8-ov"
+MODEL_NAME="${ASR_MODEL_NAME:-whisper-small-int8-ov}"
+MODEL="$HERE/asr/$MODEL_NAME"
+MODEL_REPO="OpenVINO/$MODEL_NAME"
+BUNDLE_MODEL="$BUNDLE/model_$MODEL_NAME"
 
 die(){ echo "❌ $*" >&2; exit 1; }
 say(){ echo "  $*"; }
@@ -20,13 +22,13 @@ fetch(){
   command -v python >/dev/null 2>&1 || command -v python3 >/dev/null 2>&1 \
     || die "需要 python（Windows 上装 Python 后重试）"
   PY=$(command -v python 2>/dev/null || command -v python3)
-  mkdir -p "$BUNDLE/wheels" "$BUNDLE/model"
+  mkdir -p "$BUNDLE/wheels" "$BUNDLE_MODEL"
   say "下载 cp311 manylinux 轮子 → $BUNDLE/wheels"
   "$PY" -m pip download --only-binary=:all: --platform manylinux2014_x86_64 \
       --python-version 311 --implementation cp --abi cp311 --dest "$BUNDLE/wheels" \
       openvino openvino-genai openvino-tokenizers numpy || die "pip download 失败"
-  say "从 ModelScope 取模型 → $BUNDLE/model"
-  "$PY" - "$BUNDLE/model" "$MODEL_REPO" <<'PY' || die "模型下载失败"
+  say "从 ModelScope 取 $MODEL_NAME → $BUNDLE_MODEL"
+  "$PY" - "$BUNDLE_MODEL" "$MODEL_REPO" <<'PY' || die "模型下载失败"
 import json, sys, urllib.request
 from pathlib import Path
 
@@ -58,14 +60,14 @@ PY
 
 install(){
   [ -d "$BUNDLE/wheels" ] || die "缺少 $BUNDLE/wheels（先在 Windows 跑 --fetch 并传上来）"
-  [ -d "$BUNDLE/model" ] || die "缺少 $BUNDLE/model"
+  [ -d "$BUNDLE_MODEL" ] || die "缺少 $BUNDLE_MODEL（先跑 --fetch）"
   # ★ 盒子没有 python3-venv（ensurepip 不可用，也不能 sudo）：
   #   用系统 pip 的 --target 装到独立目录，**不动系统 site-packages**。
   rm -rf "$PKGS"; mkdir -p "$PKGS"
   python3 -m pip install --no-index --no-warn-script-location --find-links "$BUNDLE/wheels" --target "$PKGS" openvino openvino-genai openvino-tokenizers numpy || die "装轮子失败"
   mkdir -p "$(dirname "$MODEL")"
   rm -rf "$MODEL"
-  cp -a "$BUNDLE/model" "$MODEL"
+  cp -a "$BUNDLE_MODEL" "$MODEL"
   say "自检（1 秒静音，只证明管线能跑）"
   OMP_NUM_THREADS=2 python3 "$HERE/asr_once.py" --selftest --model "$MODEL" || die "自检失败：看上面的 JSON error（模型 layout 不兼容就按 spec §4.5 换导出方式）"
 }

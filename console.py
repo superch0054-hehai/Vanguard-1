@@ -1000,7 +1000,7 @@ def _asr_paths() -> tuple[Path, Path, Path]:
     return (Path(os.environ.get("ASR_PYTHON") or sys.executable),
             Path(os.environ.get("ASR_SCRIPT") or home / "batterylab" / "asr_once.py"),
             Path(os.environ.get("ASR_MODEL")
-                 or home / "batterylab" / "asr" / "whisper-base-int8-ov"))
+                 or home / "batterylab" / "asr" / "whisper-small-int8-ov"))
 
 
 def _asr_check_wav(body: bytes) -> str:
@@ -1040,8 +1040,14 @@ def _asr_transcribe(body: bytes) -> dict:
         # ★ OMP_NUM_THREADS=2：别让一个识别把盒子的核全占了（采集/页面还要跑）
         env = dict(os.environ, OMP_NUM_THREADS="2")
         try:
-            r = subprocess.run([str(py), str(script), "--wav", path, "--model", str(model)],
-                               capture_output=True, text=True,
+            cmd = [str(py), str(script), "--wav", path, "--model", str(model)]
+            # ★ 别和 35B 抢 CPU：Linux 上降优先级（Windows 没有 nice，跳过；
+            #   OMP_NUM_THREADS=2 已经限了线程数）。
+            if os.name != "nt":
+                _nice = shutil.which("nice")
+                if _nice:
+                    cmd = [_nice, "-n", "10"] + cmd
+            r = subprocess.run(cmd, capture_output=True, text=True,
                                timeout=float(os.environ.get("ASR_TIMEOUT", "60")), env=env)
         except subprocess.TimeoutExpired:
             raise RuntimeError("语音识别超时，请重试", 504) from None
@@ -1990,6 +1996,10 @@ def main() -> int:
                    help="HTTPS 证书路径（与 --tls-key 同时给才启用）")
     p.add_argument("--tls-key", default=os.environ.get("CONSOLE_TLS_KEY", ""),
                    help="HTTPS 私钥路径")
+    p.add_argument("--http-port", type=int, default=int(os.environ.get("CONSOLE_HTTP_PORT", "0") or 0),
+                   help="额外的 HTTP 端口（0=不开）。给内置浏览器/旧入口用；语音仍需 HTTPS 或本机访问")
+    p.add_argument("--http-host", default=os.environ.get("CONSOLE_HTTP_HOST", "0.0.0.0"),
+                   help="额外 HTTP 端口的监听地址")
     args = p.parse_args()
 
     root = Path(args.data_dir).expanduser()
@@ -2011,6 +2021,12 @@ def main() -> int:
         scheme = "https"
     elif args.tls_cert or args.tls_key:
         print("⚠️  --tls-cert 与 --tls-key 必须同时给；本次仍按 HTTP 启动")
+    if args.http_port and args.http_port != args.port:
+        # ★ 兼容入口：内置浏览器过不了自签证书页、旧书签也还是 http://。
+        #   它**没有语音**（非安全上下文）；语音走 HTTPS 端口，或 SSH 隧道到本机的这个端口。
+        http_srv = ThreadingHTTPServer((args.http_host, args.http_port), Handler)
+        threading.Thread(target=http_srv.serve_forever, daemon=True).start()
+        print(f"  兼容入口  http://{args.http_host}:{args.http_port}（无语音）")
     print(f"BatteryLab 数据控制台 v{VERSION}")
     print(f"  数据目录  {root}")
     print(f"  共享目录  {share or '（未配置，不能刷新）'}")
