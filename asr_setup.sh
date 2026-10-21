@@ -9,7 +9,7 @@
 set -u
 HERE="$(cd "$(dirname "$0")" && pwd)"
 BUNDLE="$HERE/_asr_bundle"
-VENV="$HERE/.venv_asr"
+PKGS="$HERE/.asr_pkgs"
 MODEL="$HERE/asr/whisper-base-int8-ov"
 MODEL_REPO="OpenVINO/whisper-base-int8-ov"
 
@@ -59,21 +59,20 @@ PY
 install(){
   [ -d "$BUNDLE/wheels" ] || die "缺少 $BUNDLE/wheels（先在 Windows 跑 --fetch 并传上来）"
   [ -d "$BUNDLE/model" ] || die "缺少 $BUNDLE/model"
-  python3 -m venv "$VENV" || die "建 venv 失败"
-  "$VENV/bin/python" -m pip install --no-index --find-links "$BUNDLE/wheels" \
-      openvino openvino-genai openvino-tokenizers numpy || die "装轮子失败"
+  # ★ 盒子没有 python3-venv（ensurepip 不可用，也不能 sudo）：
+  #   用系统 pip 的 --target 装到独立目录，**不动系统 site-packages**。
+  rm -rf "$PKGS"; mkdir -p "$PKGS"
+  python3 -m pip install --no-index --no-warn-script-location --find-links "$BUNDLE/wheels" --target "$PKGS" openvino openvino-genai openvino-tokenizers numpy || die "装轮子失败"
   mkdir -p "$(dirname "$MODEL")"
   rm -rf "$MODEL"
   cp -a "$BUNDLE/model" "$MODEL"
   say "自检（1 秒静音，只证明管线能跑）"
-  OMP_NUM_THREADS=2 "$VENV/bin/python" "$HERE/asr_once.py" --selftest --model "$MODEL" \
-      || die "自检失败：看上面的 JSON error（模型 layout 不兼容就按 spec §4.5 换导出方式）"
+  OMP_NUM_THREADS=2 python3 "$HERE/asr_once.py" --selftest --model "$MODEL" || die "自检失败：看上面的 JSON error（模型 layout 不兼容就按 spec §4.5 换导出方式）"
 }
 
 check(){
-  [ -x "$VENV/bin/python" ] || die "venv 不存在：$VENV"
-  "$VENV/bin/python" -c "import openvino_genai as g; print('openvino_genai', getattr(g,'__version__','?'))" \
-      || die "openvino_genai 导入失败"
+  [ -d "$PKGS" ] || die "依赖目录不存在：$PKGS（先跑 --install）"
+  PYTHONPATH="$PKGS" python3 -c "import openvino_genai as g; print('openvino_genai', getattr(g,'__version__','?'))" || die "openvino_genai 导入失败"
   [ -d "$MODEL" ] || die "模型目录不存在：$MODEL"
   find "$MODEL" -maxdepth 1 -name 'openvino_*' | grep -q . || die "模型目录里没有 openvino_* 文件"
   [ -f "$HERE/asr_once.py" ] || die "缺 asr_once.py"

@@ -13,6 +13,15 @@ import time
 import wave
 from pathlib import Path
 
+DEFAULT_PROMPT = ("以下是电池实验室的对话，可能提到通道十杠一、十杠二、电芯、"
+                  "库伦效率、比容量、SOH。")
+
+# ★ 盒子没有 python3-venv（ensurepip 不可用）：依赖用 pip --target 装在
+#   同目录 .asr_pkgs/，这里把它加进 sys.path —— 这样系统 python3 也能直接跑。
+_PKGS = Path(__file__).resolve().parent / ".asr_pkgs"
+if _PKGS.is_dir() and str(_PKGS) not in sys.path:
+    sys.path.insert(0, str(_PKGS))
+
 
 def read_wav(path) -> list:
     """16k / 单声道 / PCM16 → [-1,1] 的 float32（numpy 数组）。"""
@@ -41,6 +50,8 @@ def main(argv=None) -> int:
     ap.add_argument("--model", required=True, help="OpenVINO IR 模型目录")
     ap.add_argument("--lang", default="zh", help="语言（默认 zh）")
     ap.add_argument("--selftest", action="store_true", help="用 1 秒静音验证加载+推理")
+    ap.add_argument("--prompt", default=DEFAULT_PROMPT,
+                    help="热词提示（实测能显著改善「十杠一/电芯」这类术语）")
     a = ap.parse_args(argv)
     if not a.selftest and not a.wav:
         ap.error("--wav 或 --selftest 必须给一个")
@@ -64,10 +75,24 @@ def main(argv=None) -> int:
         pipe = make_pipe(model)
         load_s = time.time() - t0
         t1 = time.time()
+        # ★ 这份 IR 的 generation_config.json 里 lang_to_id 的键是 `<|zh|>` 形式
+        #   （直接传 "zh" 会报 "'language' zh must be provided in ... lang_to_id"）。
+        token = a.lang if a.lang.startswith("<|") else f"<|{a.lang}|>"
         try:
-            res = pipe.generate(raw, language=a.lang)
-        except TypeError:                          # 老版本没有 language kwarg
-            res = pipe.generate(raw)
+            res = pipe.generate(raw, language=token, initial_prompt=a.prompt)
+        except TypeError:                          # 老版本没有 initial_prompt / language
+            try:
+                res = pipe.generate(raw, language=token)
+            except TypeError:
+                res = pipe.generate(raw)
+        except RuntimeError as exc:                # 语言不在表里 → 让模型自己判
+            if "lang_to_id" in str(exc) or "language" in str(exc):
+                try:
+                    res = pipe.generate(raw, initial_prompt=a.prompt)
+                except TypeError:
+                    res = pipe.generate(raw)
+            else:
+                raise
         infer_s = time.time() - t1
         text = str(res).strip()
     except Exception as exc:                       # noqa: BLE001
