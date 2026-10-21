@@ -49,7 +49,7 @@ done
 keep=""
 RUNTIME_PY="probe.py figures.py report_pack.py report_build.py make_share.py
 collector.py console.py ui_ai.py agent_client.py mcp_actions.py mcp_sync.py agent_evals.py control.py neware_client.py reconcile.py validate.py
-export_review.py dump_raw.py td_ingest.py td_export.py td_health.py"
+export_review.py dump_raw.py td_ingest.py td_export.py td_health.py asr_once.py"
 TESTS="selftest.py selftest_cli.py selftest_collector.py selftest_console.py
 selftest_control.py selftest_export.py selftest_figures.py selftest_make_share.py
 selftest_reconcile.py selftest_report.py selftest_service.py selftest_ui_ai.py
@@ -70,7 +70,7 @@ ENTRY="换通道出报告.sh"
 #   td_common.sh 是它们共用的"认进程"判据（唯一出处），三个必须一起到盒子。
 # ★ 2026-10-20：td_backup.sh 是 TDengine 备份入口（taosdump 备份 batterylab，
 #   保留最近 4 份），同样必须随部署到盒子 —— 否则"备份没人做、从结果上看不出来"。
-ROOT_SH="service.sh td_start.sh td_stop.sh td_common.sh td_backup.sh"
+ROOT_SH="service.sh td_start.sh td_stop.sh td_common.sh td_backup.sh asr_setup.sh"
 
 die() { echo "❌ $*" >&2; exit 1; }
 step() { echo; echo "── $* ──"; }
