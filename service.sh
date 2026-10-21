@@ -81,6 +81,8 @@ start_console() {
     #   旧目录写、生成报告也找不到入口脚本（当天实测抓到）。
     CERT="${CONSOLE_TLS_CERT:-$DIR/console.crt}"
     KEY="${CONSOLE_TLS_KEY:-$DIR/console.key}"
+    # 语音排查用：默认开着（只留最近 5 段、只在盒子本地）；排查完把这行删掉即可。
+    export ASR_DEBUG_DIR="${ASR_DEBUG_DIR:-$DIR/logs/asr_debug}"
     TLS_ARGS=()
     if [ -s "$CERT" ] && [ -s "$KEY" ]; then
         TLS_ARGS=(--tls-cert "$CERT" --tls-key "$KEY" --http-port "${CONSOLE_HTTP_PORT:-8091}")

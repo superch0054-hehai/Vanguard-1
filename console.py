@@ -1022,6 +1022,44 @@ def _asr_check_wav(body: bytes) -> str:
     return ""
 
 
+def _asr_debug(wav_path: str) -> None:
+    """调试留存：只有设了 `ASR_DEBUG_DIR` 才保存最近 5 段录音 + 音量统计。
+
+    ★ 默认关闭（不设环境变量就什么都不留）；调试完把变量去掉即可。
+      音频只落在盒子本地，供人工试听/对比模型，不写日志、不外发。
+    """
+    root = os.environ.get("ASR_DEBUG_DIR")
+    if not root:
+        return
+    try:
+        import array
+        import wave
+        d = Path(root).expanduser()
+        d.mkdir(parents=True, exist_ok=True)
+        stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+        dst = d / f"asr_{stamp}.wav"
+        shutil.copyfile(wav_path, dst)
+        with wave.open(str(dst), "rb") as w:
+            n, rate, ch, sw = w.getnframes(), w.getframerate(), w.getnchannels(), w.getsampwidth()
+            data = w.readframes(n)
+        stats = {"seconds": round(n / rate, 2), "rate": rate, "channels": ch, "width": sw}
+        if sw == 2 and data:
+            a = array.array("h")
+            a.frombytes(data)
+            peak = max(abs(x) for x in a) / 32768.0
+            rms = (sum(x * x for x in a) / len(a)) ** 0.5 / 32768.0
+            stats.update({"peak": round(peak, 3), "rms": round(rms, 4)})
+        (d / f"asr_{stamp}.json").write_text(
+            json.dumps(stats, ensure_ascii=False), encoding="utf-8")
+        # 只留最近 5 组（wav + json），避免越攒越多
+        wavs = sorted(d.glob("asr_*.wav"))
+        for old in wavs[:-5]:
+            old.unlink(missing_ok=True)
+            old.with_suffix(".json").unlink(missing_ok=True)
+    except Exception:
+        pass          # ★ 调试留存绝不影响识别本身
+
+
 def _asr_transcribe(body: bytes) -> dict:
     """跑一次识别；成功返回 {"text","elapsed_s"}，失败抛 RuntimeError(消息, 状态码)。
 
@@ -1037,6 +1075,7 @@ def _asr_transcribe(body: bytes) -> dict:
     try:
         with os.fdopen(fd, "wb") as fh:
             fh.write(body)
+        _asr_debug(path)
         # ★ OMP_NUM_THREADS=2：别让一个识别把盒子的核全占了（采集/页面还要跑）
         env = dict(os.environ, OMP_NUM_THREADS="2")
         try:
