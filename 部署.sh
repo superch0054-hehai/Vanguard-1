@@ -49,12 +49,14 @@ done
 keep=""
 RUNTIME_PY="probe.py figures.py report_pack.py report_build.py make_share.py
 collector.py console.py ui_ai.py agent_client.py mcp_actions.py mcp_sync.py agent_evals.py control.py neware_client.py reconcile.py validate.py
-export_review.py dump_raw.py td_ingest.py td_export.py td_health.py asr_once.py report_lease.py"
+export_review.py dump_raw.py td_ingest.py td_export.py td_health.py asr_once.py report_lease.py
+battery_grid_web.py"
 TESTS="selftest.py selftest_cli.py selftest_collector.py selftest_console.py selftest_donghua.py
 selftest_control.py selftest_export.py selftest_figures.py selftest_make_share.py
 selftest_reconcile.py selftest_report.py selftest_service.py selftest_ui_ai.py
-selftest_validate.py selftest_tdengine.py"
+selftest_validate.py selftest_tdengine.py selftest_battery_grid_web.py"
 SHARE_TOOLS_PY="probe.py figures.py report_pack.py report_build.py"
+ASSETS="battery_grid_web.html"
 # 报告脚本（render / validate_paragraphs / compose_paragraphs）**只允许存在一处**：
 # `报告任务_脚手架/`（盒子上的 ~/batterylab/报告任务_脚手架）。仓库根与 ~/batterylab 顶层
 # 都不许有副本 —— `selftest_report.test_scaffold_is_single_home()` 强制这条。
@@ -89,7 +91,7 @@ fi
 # ── 1. 收集清单 ─────────────────────────────────────────────────────────────
 step "1. 清点要部署的文件"
 missing=""
-for f in $RUNTIME_PY $TESTS; do [ -f "$f" ] || missing="$missing $f"; done
+for f in $RUNTIME_PY $TESTS $ASSETS; do [ -f "$f" ] || missing="$missing $f"; done
 [ -d "$SCAFFOLD_DIR" ] || die "缺少脚手架目录 $SCAFFOLD_DIR"
 [ -z "$missing" ] || echo "  ⚠️ 本地缺少（跳过）：$missing"
 
@@ -126,7 +128,7 @@ if [ "$CHECK_ONLY" = "1" ]; then
     else printf "  ❌ %-34s 内容不同 %s vs %s\n" "${3:-$1}" "${lmd:0:8}" "${rmd:0:8}"; fail=1
     fi
   }
-  for f in $RUNTIME_PY $TESTS; do [ -f "$f" ] && check_one "$f" "$LAB/$f" "$f"; done
+  for f in $RUNTIME_PY $TESTS $ASSETS; do [ -f "$f" ] && check_one "$f" "$LAB/$f" "$f"; done
   for f in $ROOT_SH; do [ -f "$f" ] && check_one "$f" "$LAB/$f" "$f"; done
   for f in $SHARE_TOOLS_PY; do [ -f "$f" ] && check_one "$f" "$TOOLS/$f" "报告工具/$f"; done
   for f in "$OPS_DIR"/*; do [ -f "$f" ] && check_one "$f" "$LAB/$OPS_DIR/$(basename "$f")" "$OPS_DIR/$(basename "$f")"; done
@@ -177,7 +179,7 @@ fi"
 
 # ── 4. 传文件 ───────────────────────────────────────────────────────────────
 step "4. 传文件到两个位置"
-scp -q $RUNTIME_PY $TESTS "$BOX:$LAB/" || die "传到 ~/batterylab 失败"
+scp -q $RUNTIME_PY $TESTS $ASSETS "$BOX:$LAB/" || die "传到 ~/batterylab 失败"
 echo "  → ~/batterylab/  （$(( $(echo $RUNTIME_PY | wc -w) + $(echo $TESTS | wc -w) )) 个文件）"
 scp -q $ROOT_SH "$BOX:$LAB/" || die "传根目录脚本到 ~/batterylab 失败"
 echo "  → ~/batterylab/  （根目录脚本：$ROOT_SH）"

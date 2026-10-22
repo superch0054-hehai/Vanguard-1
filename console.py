@@ -45,11 +45,13 @@ from figures import (MASS_G, CycleChart, ce_never_healthy, cycles_of, load_steps
                      sp_implausible)
 from make_share import first_cycle_outlier_ratio
 from neware_client import STEPTYPE_NAMES
+import battery_grid_web
 from probe import soh_preview, bucket_finished, RETENTION_BASELINE_CYCLE   # 口径都出自 probe
 import agent_client
 import mcp_actions
 import ui_ai
 
+GRID = None
 VERSION = "1.0"
 DEFAULT_PORT = 8090
 DEFAULT_DATA_DIR = "./data"
@@ -1161,6 +1163,16 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _grid_service(self):
+        """四通道实时看板：只读服务。**token 恒为空** → control_enabled 永远 False。"""
+        global GRID
+        if GRID is None:
+            GRID = battery_grid_web.GridService(
+                os.environ.get("BTS_HOST", "10.201.47.169"),
+                int(os.environ.get("BTS_PORT", "502")),
+                Path(self.data_dir), "")
+        return GRID
+
     def _serve_donghua_form(self, build: bool):
         """东华数据集页的表单：预检（preview）或保存（build），都代理到 8095。"""
         try:
@@ -1463,6 +1475,19 @@ class Handler(BaseHTTPRequestHandler):
             self._send(ui_ai.render_ai_home(self.data_dir, self.share_dir))
         elif path == "/neware/data":
             self._send(render_home(self.data_dir, self.share_dir))
+        elif path in ("/neware/grid", "/neware/grid/"):
+            try:
+                html = Path(__file__).with_name("battery_grid_web.html").read_bytes()
+            except OSError as exc:
+                self._send(f"看板页面缺失：{exc}".encode("utf-8"), 500,
+                           "text/plain; charset=utf-8")
+                return
+            self._send(html, 200, "text/html; charset=utf-8")
+        elif path == "/neware/grid/api/battery-list":
+            self._json(self._grid_service().snapshots())
+        elif path == "/neware/grid/api/config":
+            self._json({"channels": list(battery_grid_web.CHANNEL_LIST),
+                        "controlEnabled": False, "refreshMs": 5000})
         elif path == "/neware/reports":
             # ★ 报告页：列出共享目录里已有的产物（只读，不生成任何东西）。
             self._send(ui_ai.render_reports(self.data_dir, self.share_dir))

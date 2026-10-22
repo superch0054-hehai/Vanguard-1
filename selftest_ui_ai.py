@@ -267,8 +267,8 @@ def test_portal() -> int:
     c.ok("href='/neware/data'" in home, "★ 侧栏第一节指向数据集")
     dh = ui_ai.render_donghua(DATA, SHARE, None, None).decode("utf-8")
     links = re.findall(r"class='famlink[^']*' href='([^']+)'", home)
-    c.ok(links[:3] == ["/neware", "/neware/data", "/neware/reports"],
-         "★ 新威侧栏顺序：智能问答 / 数据集 / 报告库", str(links))
+    c.ok(links[:4] == ["/neware", "/neware/grid", "/neware/data", "/neware/reports"],
+         "★ 新威侧栏顺序：智能问答 / 进行中的测试 / 数据集 / 报告库", str(links))
     rj = ui_ai.render_donghua_reports(DATA, SHARE, [
         {"id": "j1", "dataset_name": "PBSF", "status": "done", "created": "10-22 20:44"}
     ]).decode("utf-8")
@@ -305,6 +305,24 @@ def test_routes() -> int:
              "/ai 真的渲染了 ui_ai 的首页（不是 404 兜底页）")
         code2, home2 = get(base + "/neware/data")
         c.ok(code2 == 200 and "27-188-10-1" in home2, "新威数据页 /neware/data 仍能列出数据集")
+        code3, grid = get(base + "/neware/grid")
+        c.ok(code3 == 200 and "新威电池测试" in grid, "★ /neware/grid 返回四通道看板", str(code3))
+        code4, cfg = get(base + "/neware/grid/api/config")
+        try:
+            _cfg = json.loads(cfg)
+        except Exception:
+            _cfg = {}
+        c.ok(code4 == 200 and _cfg.get("controlEnabled") is False
+             and len(_cfg.get("channels") or []) == 4,
+             "★★ 看板 API 只读（controlEnabled=false、四通道）", cfg[:120])
+        req = urllib.request.Request(
+            base + "/neware/grid/api/channels/27-188-10-1/stop",
+            data=b"{}", headers={"Content-Type": "application/json"}, method="POST")
+        try:
+            r = urllib.request.urlopen(req, timeout=5)
+            c.ok(r.status in (404, 405), "★★ 控制路由不存在（POST 控制被拒）", str(r.status))
+        except urllib.error.HTTPError as e:
+            c.ok(e.code in (404, 405), "★★ 控制路由不存在（POST 控制被拒）", str(e.code))
     finally:
         proc.terminate()
         try:

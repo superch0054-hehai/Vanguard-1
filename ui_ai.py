@@ -63,7 +63,7 @@ ACTIONS = [
     {"id": "data", "title": "电池数据总览",
      "desc": "逐圈曲线、容量与库伦效率", "href": "/neware/data"},
     {"id": "live", "title": "进行中的测试",
-     "desc": "哪些通道在跑、已采多少", "href": "/neware/data#live"},
+     "desc": "四通道实时看板", "href": "/neware/grid"},
     {"id": "reports", "title": "历史报告",
      "desc": "打开或下载最近生成的报告", "href": "/neware/reports"},
 ]
@@ -2009,7 +2009,8 @@ PORTAL_CSS = """
 
 def _family_links(fam: str, active: str) -> str:
     if fam == "neware":
-        items = [("智能问答", "/neware"), ("数据集", "/neware/data"), ("报告库", "/neware/reports")]
+        items = [("智能问答", "/neware"), ("进行中的测试", "/neware/grid"),
+                 ("数据集", "/neware/data"), ("报告库", "/neware/reports")]
     else:
         items = [("数据集", "/donghua"), ("报告库", "/donghua/reports")]
     out = "".join(
