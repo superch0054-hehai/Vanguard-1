@@ -26,7 +26,8 @@ start(){
   [ -f "$APP/app/app.py" ] || die "缺 $APP/app/app.py"
   [ -d "$PYTHONPATH" ] || die "缺依赖目录 $PYTHONPATH（先跑 dh_setup.sh --install）"
   mkdir -p "$APP/run" "$APP/logs"
-  ( cd "$APP" && setsid nohup nice -n 10 python3 app/app.py > "$LOG" 2>&1 < /dev/null & )
+  # ★ setsid --fork：父进程立刻返回，SSH 会话不会被守护进程挂住
+  ( cd "$APP" && setsid --fork nice -n 10 python3 app/app.py >> "$LOG" 2>&1 < /dev/null )
   # ★ setsid/nice 会再 fork 一层，$! 不是真正的 python —— 从进程表里取真正跑 app/app.py、
   #   且工作目录就是这个服务目录的那个 PID（pis 只读，不做批量杀）。
   local i p
