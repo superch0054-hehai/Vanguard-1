@@ -49,8 +49,8 @@ done
 keep=""
 RUNTIME_PY="probe.py figures.py report_pack.py report_build.py make_share.py
 collector.py console.py ui_ai.py agent_client.py mcp_actions.py mcp_sync.py agent_evals.py control.py neware_client.py reconcile.py validate.py
-export_review.py dump_raw.py td_ingest.py td_export.py td_health.py asr_once.py"
-TESTS="selftest.py selftest_cli.py selftest_collector.py selftest_console.py
+export_review.py dump_raw.py td_ingest.py td_export.py td_health.py asr_once.py report_lease.py"
+TESTS="selftest.py selftest_cli.py selftest_collector.py selftest_console.py selftest_donghua.py
 selftest_control.py selftest_export.py selftest_figures.py selftest_make_share.py
 selftest_reconcile.py selftest_report.py selftest_service.py selftest_ui_ai.py
 selftest_validate.py selftest_tdengine.py"
@@ -184,6 +184,9 @@ echo "  → ~/batterylab/  （根目录脚本：$ROOT_SH）"
 scp -q $SHARE_TOOLS_PY "$BOX:$TOOLS/" || die "传到共享目录 报告工具/ 失败"
 echo "  → 共享目录/报告工具/"
 scp -q -r "$SCAFFOLD_DIR/." "$BOX:$LAB/$SCAFFOLD_DIR/" || die "传脚手架失败"
+# ★ 东华工作台：只传代码/样本，不传 cache/jobs/logs（那些是运行产物）
+ssh "$BOX" "mkdir -p '$LAB/donghua_report'" 2>/dev/null
+scp -q -r donghua_report/app donghua_report/datasets donghua_report/samples     donghua_report/requirements.txt donghua_report/config.report-pc.example.json     "$BOX:$LAB/donghua_report/" || die "传东华工作台失败"
 echo "  → ~/batterylab/$SCAFFOLD_DIR/"
 # ★ 2026-10-09：脚手架要**同步**，不是"只拷" —— 本地删掉的文件，盒子上也得消失。
 #   否则会出现"本地删了、盒子上还在"，而且报告打包时还会把旧文件一起拷进任务包

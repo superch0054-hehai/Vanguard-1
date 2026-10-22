@@ -13,11 +13,17 @@ import re
 import sys
 import time
 import urllib.request
+from pathlib import Path
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
+# ★ 35B 报告租约（两个报告族共用同一个文件）
+_ROOT = Path(__file__).resolve().parents[3]
+if str(_ROOT) not in sys.path:
+    sys.path.insert(0, str(_ROOT))
+import report_lease
 import p_blocks
 import l_blocks
 import validate as V
@@ -167,14 +173,25 @@ def run(metrics_path, out_path, mock=False, only=None, emit=None,
         text = None
         errs = []
         for attempt in range(3):
+            lease = None
             try:
+                # ★ 只在真正调 35B 的这几秒里持租约：读完就放，另一份报告能接着写
+                lease = report_lease.acquire(
+                    "donghua", str(out_path),
+                    wait_s=float(os.environ.get("REPORT_LEASE_WAIT_S", "3600")))
                 text = clean(chat_stream(user_prompt(bid, inp, errs if attempt else None),
                                          emit=emit, bid=bid,
                                          model_base=model_base, model=model))
+            except report_lease.LeaseBusy as e:
+                emit({"type": "log", "text": f"35B 报告租约等待失败：{e}"})
+                raise
             except Exception as e:
                 errs = [f"调用失败：{type(e).__name__}"]
                 emit({"type": "log", "text": f"{bid} 调用失败：{type(e).__name__}"})
                 continue
+            finally:
+                if lease is not None:
+                    report_lease.release(lease)
             errs = V.validate(bid, text, inp)
             if not errs:
                 break

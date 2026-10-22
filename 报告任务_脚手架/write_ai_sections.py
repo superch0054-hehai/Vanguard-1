@@ -539,6 +539,22 @@ def main() -> int:
         live_file(pkg).unlink(missing_ok=True)
 
 
+def _leased_call(fn, job="soh"):
+    """报告任务的 35B 租约：同一时刻只允许一份报告写 AI（Agent 不抢）。"""
+    try:
+        import report_lease as L
+    except ImportError:
+        for p in (Path.home() / "batterylab", Path(__file__).resolve().parent.parent):
+            sys.path.insert(0, str(p))
+        import report_lease as L
+    lease = L.acquire("neware", job,
+                      wait_s=float(os.environ.get("REPORT_LEASE_WAIT_S", "3600")))
+    try:
+        return fn()
+    finally:
+        L.release(lease)
+
+
 def _write_sections(pkg: Path, args) -> int:
     only = [x.strip() for x in args.only.split(",")] if args.only else None
     _skip = skipped_blocks(pkg)
@@ -556,8 +572,12 @@ def _write_sections(pkg: Path, args) -> int:
         return 0
 
     try:
-        out = call_model_resilient(prompt, pkg, len(todo))
+        out = _leased_call(lambda: call_model_resilient(prompt, pkg, len(todo)),
+                           job=pkg.name)
     except Exception as e:                       # 模型不可用不该让整条链断掉（保命③）
+        if type(e).__name__ == "LeaseBusy":
+            print(f"❌ 35B 报告租约等待失败：{e}", file=sys.stderr)
+            return 2
         print(f"⚠️ 调模型失败（{type(e).__name__}: {str(e)[:120]}）—— 跳过 AI 撰写，"
               "报告将只有程序段", file=sys.stderr)
         if "404" in str(e) or "Not Found" in str(e):
@@ -601,11 +621,15 @@ def _write_sections(pkg: Path, args) -> int:
         print(f"  ↻ {len(repair)} 段未过自动校验 → 已自动回灌重写：{'、'.join(repair)}")
         try:
             # ★ 回灌重写这次调用也走**同样两条路**（能流式就流式、失败退回一次性）
-            out2 = call_model_resilient(build_prompt(pkg, list(repair), repair), pkg, len(repair))
+            out2 = _leased_call(lambda: call_model_resilient(
+                build_prompt(pkg, list(repair), repair), pkg, len(repair)), job=pkg.name)
             got2 = {k: v for k, v in parse_blocks(out2).items() if k in repair}
             got.update(got2)
             batch.write_text(json.dumps(got, ensure_ascii=False, indent=1), encoding="utf-8")
         except Exception as e:
+            if type(e).__name__ == "LeaseBusy":
+                print(f"❌ 重写时 35B 报告租约等待失败：{e}", file=sys.stderr)
+                return 2
             print(f"⚠️ 重写调用失败：{str(e)[:120]}", file=sys.stderr)
             return 0
     return 0
