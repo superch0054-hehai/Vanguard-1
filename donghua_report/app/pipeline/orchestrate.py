@@ -22,7 +22,7 @@ if HERE not in sys.path:
 # ★ 35B 报告租约（两个报告族共用同一个文件）
 _ROOT = Path(__file__).resolve().parents[3]
 if str(_ROOT) not in sys.path:
-    sys.path.insert(0, str(_ROOT))
+    sys.path.append(str(_ROOT))   # ★ append：别遮住 app/pipeline 里的同名模块（validate）
 import report_lease
 import p_blocks
 import l_blocks

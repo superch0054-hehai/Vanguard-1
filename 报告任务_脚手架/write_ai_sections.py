@@ -545,7 +545,7 @@ def _leased_call(fn, job="soh"):
         import report_lease as L
     except ImportError:
         for p in (Path.home() / "batterylab", Path(__file__).resolve().parent.parent):
-            sys.path.insert(0, str(p))
+            sys.path.append(str(p))          # append：不遮住同名的本地模块
         import report_lease as L
     lease = L.acquire("neware", job,
                       wait_s=float(os.environ.get("REPORT_LEASE_WAIT_S", "3600")))
