@@ -1592,6 +1592,17 @@ class Handler(BaseHTTPRequestHandler):
                 if "=" in kv:
                     k, v = kv.split("=", 1)
                     q0[k] = unquote(v)
+        # ★ 看板控制：平台里**绝不提供**。显式 404，并先把 body 读掉，
+        #   免得客户端只看到连接被重置、误以为服务出了别的问题。
+        if u0.path.startswith("/neware/grid/api/channels/"):
+            try:
+                n = int(self.headers.get("Content-Length") or 0)
+                if n > 0:
+                    self.rfile.read(min(n, 4096))
+            except (ValueError, OSError):
+                pass
+            self._json({"error": "not found"}, 404)
+            return
         if u0.path == "/donghua/preview":
             self._serve_donghua_form(False)
             return
