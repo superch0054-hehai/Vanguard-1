@@ -258,6 +258,8 @@ def test_portal() -> int:
          "★ 门户两张等权卡都在")
     c.ok("href='/neware'" in p and "href='/donghua'" in p,
          "★ 两卡分别进 /neware 与 /donghua")
+    c.ok("class='famtabs'" in p and p.index(">东华<") < p.index(">新威<"),
+         "★ 顶部切换是分段控件（东华在左、新威在右）")
     c.ok("服务在线" in p and "34 个实验目录" in p,
          "★ 东华状态来自 8095（在线 + 实验目录数）")
     home = ui_ai.render_ai_home(DATA, SHARE).decode("utf-8")
