@@ -264,6 +264,16 @@ def test_portal() -> int:
     c.ok("famtab" in home and "famlink" in home, "★ 家族页有顶部切换与侧栏")
     c.ok("href='/neware/data'" in home, "★ 侧栏第一节指向数据集")
     dh = ui_ai.render_donghua(DATA, SHARE, None, None).decode("utf-8")
+    links = re.findall(r"class='famlink[^']*' href='([^']+)'", home)
+    c.ok(links[:3] == ["/neware", "/neware/data", "/neware/reports"],
+         "★ 新威侧栏顺序：智能问答 / 数据集 / 报告库", str(links))
+    rj = ui_ai.render_donghua_reports(DATA, SHARE, [
+        {"id": "j1", "dataset_name": "PBSF", "status": "done", "created": "10-22 20:44"}
+    ]).decode("utf-8")
+    c.ok("打开报告" in rj and "/api/jobs/j1/report" in rj,
+         "★ 东华报告库列出已完成任务并给出打开入口")
+    ro = ui_ai.render_donghua_reports(DATA, SHARE, None).decode("utf-8")
+    c.ok("表征服务未启动" in ro, "★ 8095 离线时东华报告库给人话")
     c.ok("表征服务未启动" in dh and "dh_service.sh start" in dh,
          "★ 8095 离线时给出人话与启动命令")
     cat = {"summary": {"scanned_at": "x", "files": 1, "roots": 1},

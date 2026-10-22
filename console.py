@@ -1466,6 +1466,9 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/neware/reports":
             # ★ 报告页：列出共享目录里已有的产物（只读，不生成任何东西）。
             self._send(ui_ai.render_reports(self.data_dir, self.share_dir))
+        elif path == "/donghua/reports":
+            jobs = _donghua_json("/api/jobs")
+            self._send(ui_ai.render_donghua_reports(self.data_dir, self.share_dir, jobs))
         elif path == "/donghua":
             cat = _donghua_json("/api/catalog")
             ds = _donghua_json("/api/datasets")

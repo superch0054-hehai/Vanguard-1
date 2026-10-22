@@ -355,8 +355,8 @@ def _mtime(p: Path) -> str:
 # ============================================================================
 HOME_CSS = """
 /* ---- 首页 /ai ---- */
-.aihero{text-align:center;padding:34px 0 6px}
-.aihero h1{margin:0 0 6px;font-size:30px;letter-spacing:.5px;color:var(--ink)}
+.aihero{text-align:center;padding:20px 0 4px}
+.aihero h1{margin:0 0 6px;font-size:26px;letter-spacing:.4px;color:var(--ink)}
 .aihero .sub{color:var(--mut);margin:0}
 .aigq{display:flex;gap:8px;max-width:760px;margin:18px auto 0}
 .aigq input{flex:1;border:1px solid #dceaf5;background:#fff;border-radius:999px;
@@ -1965,7 +1965,7 @@ FAMILY_CSS = """
         font-size:13px;color:var(--mut);text-decoration:none;border:1px solid transparent}
 .famtab:hover{color:var(--accent);background:var(--tint)}
 .famtab.on{color:#fff;background:var(--accent);border-color:var(--accent)}
-.famwrap{display:grid;grid-template-columns:188px minmax(0,1fr);gap:20px;
+.famwrap{display:grid;grid-template-columns:208px minmax(0,1fr);gap:20px;
          max-width:1100px;margin:10px auto 0;padding:0 24px 40px}
 .famside{position:sticky;top:78px;align-self:start;background:var(--panel);
          border:1px solid var(--line);border-radius:14px;padding:14px}
@@ -2005,9 +2005,9 @@ PORTAL_CSS = """
 
 def _family_links(fam: str, active: str) -> str:
     if fam == "neware":
-        items = [("数据集", "/neware/data"), ("报告库", "/neware/reports"), ("智能问答", "/neware")]
+        items = [("智能问答", "/neware"), ("数据集", "/neware/data"), ("报告库", "/neware/reports")]
     else:
-        items = [("数据集", "/donghua")]
+        items = [("数据集", "/donghua"), ("报告库", "/donghua/reports")]
     out = "".join(
         f"<a class='famlink{' on' if active == href else ''}' href='{href}'>{label}</a>"
         for label, href in items)
@@ -2155,3 +2155,42 @@ def render_donghua(root: Path, share, catalog=None, datasets=None,
 """
     return shell(root, "东华 · 数据集 · " + BRAND, "/donghua", body,
                  extra_css=HOME_CSS + DH_CSS)
+
+DH_RPT_CSS = """
+/* ---- 东华报告库 ---- */
+.dhrep .btn.sm{padding:6px 10px;font-size:12px;margin:0 6px 0 0}
+.dhrep .muted{font-size:11.5px}
+"""
+
+
+def render_donghua_reports(root: Path, share, jobs=None) -> bytes:
+    """东华报告库：列 8095 的任务；运行台/完整回放仍在新标签打开工作台。"""
+    head = ("<div class='aihero'><h1>报告库</h1>"
+            "<p class='sub'>东华表征报告 · 运行台与完整回放仍在工作台里</p></div>")
+    act = (f"<p class='portact'><a class='btn' href='{DONGHUA_URL}' target='_blank' "
+           "rel='noopener'>打开工作台 ↗</a></p>")
+    if jobs is None:
+        body = head + ("<div class='banner warn'><b>东华表征服务未启动（8095）。</b>"
+                       "在盒子上运行 <code>bash dh_service.sh start</code> 后刷新本页。</div>")
+        return shell(root, "报告库 · " + BRAND, "/donghua/reports", body + act,
+                     extra_css=HOME_CSS)
+    rows = []
+    for j in jobs or []:
+        jid = str(j.get("id") or "")
+        done = j.get("status") == "done"
+        open_btn = (f"<a class='btn ghost sm' href='{DONGHUA_URL}/api/jobs/{_esc(jid)}/report' "
+                    "target='_blank' rel='noopener'>打开报告</a>" if done else
+                    "<span class='muted'>—</span>")
+        rows.append(
+            f"<tr><td><b>{_esc(j.get('dataset_name') or j.get('dataset_id') or '—')}</b>"
+            f"<br><span class='muted'>{_esc(jid)}</span></td>"
+            f"<td>{_esc(j.get('created') or '—')}</td>"
+            f"<td>{_esc(j.get('status') or '—')}</td>"
+            f"<td>{open_btn}</td></tr>")
+    body = head + act + ("<div class='banner info'>PDF 本期未启用；"
+                         "需要 PDF 的场合请先用浏览器打印。</div>") + f"""
+<table class='dhrep'><tr><th>报告</th><th>创建时间</th><th>状态</th><th>操作</th></tr>
+{''.join(rows) or "<tr><td colspan='4' class='muted'>还没有报告。</td></tr>"}</table>
+"""
+    return shell(root, "报告库 · " + BRAND, "/donghua/reports", body,
+                 extra_css=HOME_CSS + DH_RPT_CSS)
