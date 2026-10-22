@@ -286,8 +286,9 @@ def top_bar(root: Path, active: str) -> str:
     back = "" if active in ("/portal", "/neware", "/donghua") else "<a class='aiback' href='/'>← 返回</a>"
     _nw = active in ("/neware", "/ai", "/reports", "/dataset") or active.startswith("/neware/")
     _dh = active.startswith("/donghua")
-    famtabs = (f"<a class='famtab{' on' if _nw else ''}' href='/neware'>新威</a>"
-               f"<a class='famtab{' on' if _dh else ''}' href='/donghua'>东华</a>")
+    famtabs = (f"<span class='famtabs'>"
+               f"<a class='famtab{' on' if _dh else ''}' href='/donghua'>东华</a>"
+               f"<a class='famtab{' on' if _nw else ''}' href='/neware'>新威</a></span>")
     return (f"<div class='aitop'><div class='aiside'>{back}"
             f"<a class='aibrand' href='/' title='回到平台首页'>"
             f"<span class='seal' role='img' aria-label='河海大学校徽'></span>"
@@ -1961,10 +1962,13 @@ DONGHUA_URL = "http://10.201.9.180:8095"
 
 FAMILY_CSS = """
 /* ---- 家族外壳：顶部切换 + 左侧栏 ---- */
-.famtab{display:inline-block;margin-left:14px;padding:5px 12px;border-radius:999px;
-        font-size:13px;color:var(--mut);text-decoration:none;border:1px solid transparent}
+.famtabs{display:inline-flex;gap:4px;background:#edf5fb;border:1px solid var(--line);
+         border-radius:999px;padding:3px;margin-left:8px;vertical-align:middle}
+.famtab{display:inline-block;padding:5px 16px;border-radius:999px;font-size:12.5px;
+        color:var(--mut);text-decoration:none;border:1px solid transparent;line-height:1.6}
 .famtab:hover{color:var(--accent);background:var(--tint)}
-.famtab.on{color:#fff;background:var(--accent);border-color:var(--accent)}
+.famtab.on{background:var(--accent);color:#fff;border-color:var(--accent);font-weight:600}
+@media (prefers-color-scheme:dark){.famtab.on{color:#0b1a24}}
 .famwrap{display:grid;grid-template-columns:208px minmax(0,1fr);gap:20px;
          max-width:1100px;margin:10px auto 0;padding:0 24px 40px}
 .famside{position:sticky;top:78px;align-self:start;background:var(--panel);
@@ -1981,7 +1985,7 @@ FAMILY_CSS = """
   .famside{position:static;display:flex;flex-wrap:wrap;gap:6px;padding:8px}
   .famname{display:none}
   .famlink{padding:7px 11px;margin:0}
-  .famtab{margin-left:8px;padding:4px 9px}
+  .famtabs{margin-left:2px} .famtab{padding:4px 10px}
 }
 """
 
