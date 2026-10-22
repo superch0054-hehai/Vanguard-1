@@ -266,6 +266,15 @@ def test_portal() -> int:
     dh = ui_ai.render_donghua(DATA, SHARE, None, None).decode("utf-8")
     c.ok("表征服务未启动" in dh and "dh_service.sh start" in dh,
          "★ 8095 离线时给出人话与启动命令")
+    cat = {"summary": {"scanned_at": "x", "files": 1, "roots": 1},
+           "roots": [{"type": "CV", "root": "CV/a", "files": 1, "bytes": 10}]}
+    pv = {"roles": [{"key": "cv:STD", "label": "CV STD", "rel": "CV/a/1.dat"}],
+          "missing": [], "readiness": {"ready": True, "remaining_s": 0, "reasons": []}}
+    dh2 = ui_ai.render_donghua(DATA, SHARE, cat, [], form={"cv": "CV/a"},
+                               preview=pv).decode("utf-8")
+    c.ok("action='/donghua/preview'" in dh2 and "action='/donghua/build'" in dh2,
+         "★ 数据集页有「预检」与「保存」两个表单")
+    c.ok("可保存数据集" in dh2, "★ 预检通过且已稳定时出现可保存提示")
     return c.report()
 
 

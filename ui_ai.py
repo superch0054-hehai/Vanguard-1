@@ -2055,35 +2055,103 @@ def render_portal(root: Path, share, donghua=None) -> bytes:
     return shell(root, "平台首页 · " + BRAND, "/portal", body, extra_css=PORTAL_CSS)
 
 
-def render_donghua(root: Path, share, catalog=None, datasets=None) -> bytes:
-    """东华数据集页：实验目录 + 已有数据集 + 打开工作台。catalog=None 表示 8095 没连上。"""
+DH_CSS = """
+/* ---- 东华数据集页表单/预检 ---- */
+.dhform{display:grid;grid-template-columns:1fr 1fr;gap:10px 16px;max-width:860px;margin:8px 0 18px}
+.dhform label{display:flex;flex-direction:column;gap:4px;font-size:12.5px;color:var(--mut)}
+.dhform input,.dhform select{padding:8px 10px;border:1px solid var(--line);border-radius:8px;
+                             background:var(--panel);color:var(--fg);font:inherit;font-size:13px}
+.dhform .wide{grid-column:1 / -1}
+@media(max-width:720px){.dhform{grid-template-columns:1fr}}
+"""
+
+
+def render_donghua(root: Path, share, catalog=None, datasets=None,
+                   form=None, preview=None, error="") -> bytes:
+    """东华数据集页：实验目录 + 新建（预检 30 角色 + 45 秒门）+ 已有数据集。"""
+    form = form or {}
     head = ("<div class='aihero'><h1>东华 · 数据集</h1>"
             "<p class='sub'>CV / EIS / LSV · STD vs 1% PBSF · 30 个角色</p></div>")
     act = (f"<p class='portact'><a class='btn' href='{DONGHUA_URL}' target='_blank' "
            "rel='noopener'>打开工作台（运行台 / 报告库）↗</a></p>")
+    err = (f"<div class='banner warn'><b>{_esc(error)}</b></div>" if error else "")
     if catalog is None:
-        body = head + ("<div class='banner warn'><b>东华表征服务未启动（8095）。</b>"
-                       "在盒子上运行 <code>bash dh_service.sh start</code> 后刷新本页。</div>")
-        return shell(root, "东华 · 数据集 · " + BRAND, "/donghua", body + act, extra_css=HOME_CSS)
+        body = head + err + ("<div class='banner warn'><b>东华表征服务未启动（8095）。</b>"
+                             "在盒子上运行 <code>bash dh_service.sh start</code> 后刷新本页。</div>")
+        return shell(root, "东华 · 数据集 · " + BRAND, "/donghua", body + act,
+                     extra_css=HOME_CSS + DH_CSS)
 
     s = catalog.get("summary") or {}
     roots = catalog.get("roots") or []
-    rows = "".join(
-        f"<tr><td>{_esc(r.get('type'))}</td><td><code>{_esc(r.get('root'))}</code></td>"
-        f"<td>{int(r.get('files') or 0)}</td><td>{_dh_size(r.get('bytes'))}</td></tr>"
-        for r in roots)
+
+    def opts(kind, name):
+        cur = str(form.get(name) or "")
+        rows = [r for r in roots if r.get("type") == kind]
+        body = "".join(
+            f"<option value='{_esc(r.get('root'))}'"
+            f"{' selected' if r.get('root') == cur else ''}>{_esc(r.get('root'))}</option>"
+            for r in rows)
+        return "<option value=''>— 请选择 —</option>" + body
+
+    form_html = f"""
+<h2>新建数据集</h2>
+<form method='post' action='/donghua/preview' class='dhform'>
+ <label>名称（可空）<input name='name' value='{_esc(form.get('name') or '')}' placeholder='PBSF 对比报告'></label>
+ <label>硬碳质量 mg（可空）<input name='hc_mg' value='{_esc(form.get('hc_mg') or '')}' inputmode='decimal'></label>
+ <label>CV 目录<select name='cv'>{opts('CV', 'cv')}</select></label>
+ <label>EIS 目录<select name='eis'>{opts('EIS', 'eis')}</select></label>
+ <label>LSV 目录<select name='lsv'>{opts('LSV', 'lsv')}</select></label>
+ <label>面积 cm²（默认 1.0）<input name='area_cm2' value='{_esc(form.get('area_cm2') or '')}' inputmode='decimal'></label>
+ <div class='wide'><button class='btn' type='submit'>预检 30 个角色</button></div>
+</form>
+"""
+
+    pv = ""
+    if preview:
+        roles = preview.get("roles") or []
+        missing = preview.get("missing") or []
+        rd = preview.get("readiness") or {}
+        ready = bool(rd.get("ready")) and not missing
+        if missing:
+            note = "缺 " + str(len(missing)) + " 个角色：" + "、".join(
+                str(m.get("label")) for m in missing[:6]) + ("…" if len(missing) > 6 else "")
+            cls = "warn"
+        elif ready:
+            note = "30/30 已匹配，文件已稳定，可保存数据集。"
+            cls = ""
+        else:
+            note = f"30/30 已匹配；实验还在稳定期，约 {int(rd.get('remaining_s') or 0)} 秒后再预检一次。"
+            cls = ""
+        rows = "".join(
+            f"<tr><td><code>{_esc(r.get('key'))}</code></td><td>{_esc(r.get('label'))}</td>"
+            f"<td>{'✓' if r.get('rel') else '✗'}</td>"
+            f"<td class='muted'>{_esc(r.get('rel') or '')}</td></tr>" for r in roles)
+        hidden = "".join(
+            f"<input type='hidden' name='{k}' value='{_esc(form.get(k) or '')}'>"
+            for k in ("name", "hc_mg", "cv", "eis", "lsv", "area_cm2"))
+        btn = (f"<form method='post' action='/donghua/build'>{hidden}"
+               f"<button class='btn' type='submit'{'' if ready else ' disabled'}>保存数据集</button></form>")
+        pv = f"""
+<div class='banner {cls}'><b>{_esc(note)}</b></div>
+<table><tr><th>角色</th><th>说明</th><th>匹配</th><th>文件</th></tr>{rows}</table>
+<p>{btn}</p>
+"""
+
     ds_rows = "".join(
         f"<tr><td><b>{_esc(x.get('name'))}</b><br><span class='muted'>{_esc(x.get('id'))}</span></td>"
         f"<td>{int(x.get('files') or 0)}</td><td>{_dh_size(x.get('bytes'))}</td>"
         f"<td>{'已缓存' if x.get('raw_cached') else '未缓存'}</td></tr>"
         for x in (datasets or []))
-    body = head + act + f"""
+    body = head + act + err + form_html + pv + f"""
 <p class='muted'>目录扫描于 {_esc(s.get('scanned_at') or '—')} · {int(s.get('files') or 0)} 个文件
  / {int(s.get('roots') or 0)} 个实验目录</p>
 <h2>实验目录</h2>
-<table><tr><th>类型</th><th>目录</th><th>文件</th><th>大小</th></tr>{rows}</table>
+<table><tr><th>类型</th><th>目录</th><th>文件</th><th>大小</th></tr>
+{''.join(f"<tr><td>{_esc(r.get('type'))}</td><td><code>{_esc(r.get('root'))}</code></td>"
+         f"<td>{int(r.get('files') or 0)}</td><td>{_dh_size(r.get('bytes'))}</td></tr>" for r in roots)}</table>
 <h2>已有数据集</h2>
 <table><tr><th>数据集</th><th>文件</th><th>大小</th><th>原始缓存</th></tr>
 {ds_rows or "<tr><td colspan='4' class='muted'>还没有数据集</td></tr>"}</table>
 """
-    return shell(root, "东华 · 数据集 · " + BRAND, "/donghua", body, extra_css=HOME_CSS)
+    return shell(root, "东华 · 数据集 · " + BRAND, "/donghua", body,
+                 extra_css=HOME_CSS + DH_CSS)

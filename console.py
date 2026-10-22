@@ -37,6 +37,7 @@ import time
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+import urllib.error
 import urllib.request
 from urllib.parse import quote, unquote, urlparse
 
@@ -449,6 +450,26 @@ def _donghua_json(path: str):
             return json.loads(r.read().decode("utf-8"))
     except Exception:
         return None
+
+
+def _donghua_post(path: str, payload: dict):
+    """POST 到本地东华服务；返回 (json, 错误人话)。HTTPError 的 detail 原样带出。"""
+    try:
+        data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        req = urllib.request.Request("http://127.0.0.1:8095" + path, data=data,
+                                     headers={"Content-Type": "application/json"},
+                                     method="POST")
+        with urllib.request.urlopen(req, timeout=120) as r:
+            return json.loads(r.read().decode("utf-8")), ""
+    except urllib.error.HTTPError as e:
+        detail = ""
+        try:
+            detail = json.loads(e.read().decode("utf-8")).get("detail") or ""
+        except Exception:
+            pass
+        return None, str(detail or f"东华服务返回 HTTP {e.code}")
+    except Exception as e:
+        return None, f"东华表征服务未启动（{type(e).__name__}）"
 
 
 def render_home(root: Path, share_dir: Path | None, msg: str = "") -> bytes:
@@ -1140,6 +1161,37 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _serve_donghua_form(self, build: bool):
+        """东华数据集页的表单：预检（preview）或保存（build），都代理到 8095。"""
+        try:
+            n = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            n = 0
+        raw = self.rfile.read(max(0, n)).decode("utf-8", "replace")
+        f = {k: v[-1] for k, v in parse_qs(raw).items()}
+        payload = {"name": f.get("name") or None,
+                   "cv_root": f.get("cv") or "",
+                   "eis_root": f.get("eis") or "",
+                   "lsv_root": f.get("lsv") or ""}
+        for k in ("hc_mg", "area_cm2"):
+            if f.get(k):
+                try:
+                    payload[k] = float(f[k])
+                except ValueError:
+                    pass
+        if build:
+            _res, err = _donghua_post("/api/datasets/build", payload)
+            if not err:
+                self._redirect("/donghua")
+                return
+            preview = None
+        else:
+            preview, err = _donghua_post("/api/datasets/preview", payload)
+        cat = _donghua_json("/api/catalog")
+        ds = _donghua_json("/api/datasets")
+        self._send(ui_ai.render_donghua(self.data_dir, self.share_dir, cat, ds,
+                                        form=f, preview=preview, error=err or ""))
+
     def _redirect(self, loc: str):
         self._send(b"", 302, "text/plain; charset=utf-8", {"Location": loc})
 
@@ -1512,6 +1564,12 @@ class Handler(BaseHTTPRequestHandler):
                 if "=" in kv:
                     k, v = kv.split("=", 1)
                     q0[k] = unquote(v)
+        if u0.path == "/donghua/preview":
+            self._serve_donghua_form(False)
+            return
+        if u0.path == "/donghua/build":
+            self._serve_donghua_form(True)
+            return
         if u0.path == "/ai/run":
             # ★ 首页浮层确认后走这里：与 /report/start 同一个 report_start()，
             #   校验与"一次只准一个"的规矩完全共用（不另起一套）。
