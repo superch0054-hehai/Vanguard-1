@@ -44,3 +44,6 @@ donghua_report/jobs/
 donghua_report/logs/
 donghua_report/run/
 donghua_report/**/*.dat
+
+# 东华就绪快照
+dh_state/

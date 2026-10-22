@@ -54,27 +54,42 @@ class Catalog:
         os.replace(tmp, self.path)
 
     def _scan(self):
-        inbox = self.cfg.get("box_inbox") or "/home/admin/dh-lab/inbox"
-        remote = ("find " + shlex.quote(inbox) +
-                  " -type f \\( -name '*.dat' -o -name '*.dhsln' \\)"
-                  " -printf '%P\\t%s\\n'")
-        r = subprocess.run(_ssh_args(self.cfg) + [remote],
-                           capture_output=True, timeout=120)
-        if r.returncode != 0:
-            msg = r.stderr.decode("utf-8", "replace").strip()
-            raise RuntimeError(f"扫描盒子目录失败：{msg}")
+        inbox_s = self.cfg.get("box_inbox") or "/home/admin/dh-lab/inbox"
+        inbox = Path(inbox_s)
         files = []
-        for line in r.stdout.decode("utf-8", "replace").splitlines():
-            if not line.strip():
-                continue
-            rel, _, size = line.rpartition("\t")
-            if not rel:
-                continue
-            rel = rel.replace("\\", "/")
-            files.append({"rel": rel, "size": int(size or 0),
-                          "type": rel.split("/")[0]})
+        if inbox.is_dir():
+            # ★ 服务就在盒子上：直接本地只读扫描（不写、不移动原始文件）。
+            for fp in inbox.rglob("*"):
+                if not fp.is_file() or fp.suffix not in (".dat", ".dhsln"):
+                    continue
+                try:
+                    st = fp.stat()
+                except OSError:
+                    continue
+                rel = fp.relative_to(inbox).as_posix()
+                files.append({"rel": rel, "size": st.st_size,
+                              "mtime": round(st.st_mtime, 3),
+                              "type": rel.split("/")[0]})
+        else:
+            sep = chr(92)                      # 反斜杠：避免和 Python 转义打架
+            fmt = "%P" + sep + "t%s" + sep + "t%T@" + sep + "n"
+            remote = ("find " + shlex.quote(inbox_s) + " -type f " +
+                      sep + "( -name '*.dat' -o -name '*.dhsln' " + sep + ") " +
+                      "-printf " + shlex.quote(fmt))
+            r = subprocess.run(_ssh_args(self.cfg) + [remote],
+                               capture_output=True, timeout=120)
+            if r.returncode != 0:
+                msg = r.stderr.decode("utf-8", "replace").strip()
+                raise RuntimeError(f"扫描盒子目录失败：{msg}")
+            for ln in r.stdout.decode("utf-8", "replace").splitlines():
+                parts = ln.split(chr(9))
+                if len(parts) < 2 or not parts[0]:
+                    continue
+                rel = parts[0].replace(chr(92), "/")
+                files.append({"rel": rel, "size": int(parts[1] or 0),
+                              "mtime": float(parts[2]) if len(parts) > 2 and parts[2] else 0.0,
+                              "type": rel.split("/")[0]})
         files.sort(key=lambda x: x["rel"])
-
         roots = {}
         for f in files:
             root, date, sample = _root_of(f["rel"])
@@ -95,7 +110,6 @@ class Catalog:
         }
         self._save()
         return self.data
-
     def ensure(self, max_age=3600):
         if not self.data.get("scanned_at"):
             self._scan()

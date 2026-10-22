@@ -32,6 +32,7 @@ import pull as pull_mod
 import catalog as catalog_mod
 import builder as builder_mod
 import precompute_client as precompute_mod
+import readiness
 
 VERSION = "0.1"
 
@@ -49,6 +50,8 @@ def load_config():
         "cache_root": str(BASE / "cache"),
         "jobs_root": str(BASE / "jobs"),
         "dataset_dir": str(BASE / "datasets"),
+        "state_dir": str(BASE.parent / "dh_state"),
+        "stable_s": 45,
         "site_title": "河海大学 · 电池报告工作台",
     }
     p = BASE / "config.json"
@@ -94,6 +97,21 @@ class BuildIn(BaseModel):
 
 def _dump(model):
     return model.model_dump() if hasattr(model, "model_dump") else model.dict()
+
+
+def _roles_files(prof):
+    """dry_run 的返回值有 roles/candidates、没有 files —— 取匹配到的 30 个文件。"""
+    cand = {c["rel"]: c["size"] for c in (prof.get("candidates") or [])}
+    return [{"rel": r["rel"], "size": cand.get(r["rel"], 0)}
+            for r in (prof.get("roles") or []) if r.get("rel")]
+
+
+def _readiness_for(files):
+    """刷新目录 → 用 catalog 的 mtime 补全 → 过就绪门（45 秒 + 临时文件 + .ready）。"""
+    CATALOG.refresh()
+    by = {f["rel"]: f for f in CATALOG.data.get("files", [])}
+    enriched = [dict(f, mtime=by.get(f["rel"], {}).get("mtime", 0.0)) for f in files]
+    return readiness.check(CONFIG, enriched)
 
 
 def public_job(job):
@@ -166,8 +184,10 @@ def refresh_catalog():
 @app.post("/api/datasets/preview")
 def preview_dataset(body: BuildIn):
     try:
-        return builder_mod.build(_dump(body), CATALOG, CONFIG,
+        prof = builder_mod.build(_dump(body), CATALOG, CONFIG,
                                  CONFIG["dataset_dir"], dry_run=True)
+        prof["readiness"] = _readiness_for(_roles_files(prof))
+        return prof
     except Exception as e:
         raise HTTPException(400, str(e))
 
@@ -175,6 +195,12 @@ def preview_dataset(body: BuildIn):
 @app.post("/api/datasets/build")
 def build_dataset(body: BuildIn):
     try:
+        dry = builder_mod.build(_dump(body), CATALOG, CONFIG,
+                                CONFIG["dataset_dir"], dry_run=True)
+        rd = _readiness_for(_roles_files(dry))
+        if not rd["ready"]:
+            detail = "；".join(rd["reasons"]) or "实验还没稳定"
+            raise HTTPException(400, f"实验未就绪（约 {rd['remaining_s']} 秒后再试）：{detail}")
         prof = builder_mod.build(_dump(body), CATALOG, CONFIG,
                                  CONFIG["dataset_dir"], dry_run=False)
         DATASETS.reload()
@@ -232,8 +258,14 @@ def parse_intent(body: IntentIn):
 
 @app.post("/api/jobs")
 def create_job(body: JobIn):
-    if not DATASETS.get(body.dataset_id):
+    prof = DATASETS.get(body.dataset_id)
+    if not prof:
         raise HTTPException(404, "数据集不存在")
+    if not body.mock:
+        rd = _readiness_for(prof.get("files") or [])
+        if not rd["ready"]:
+            detail = "；".join(rd["reasons"]) or "实验还没稳定"
+            raise HTTPException(400, f"实验未就绪（约 {rd['remaining_s']} 秒后再试）：{detail}")
     job = MANAGER.create(body.dataset_id, body.mock)
     MANAGER.start(job)
     return public_job(MANAGER.get(job["id"]))

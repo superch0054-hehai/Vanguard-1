@@ -6,6 +6,7 @@
 import hashlib
 import os
 import shlex
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -48,13 +49,23 @@ def _ssh_args(cfg):
 def _fetch(cfg, remote, dest):
     dest.parent.mkdir(parents=True, exist_ok=True)
     tmp = dest.with_suffix(dest.suffix + ".part")
+    # ★ 服务在盒子上：源文件本地可读就直接复制（只读源、写自己的 cache）。
+    src = Path(remote)
+    if src.is_file():
+        try:
+            shutil.copyfile(src, tmp)
+            os.replace(tmp, dest)
+            return
+        except OSError as exc:
+            tmp.unlink(missing_ok=True)
+            raise RuntimeError("本地复制失败：" + str(remote) + "：" + str(exc)) from exc
     cmd = _ssh_args(cfg) + ["cat -- " + shlex.quote(remote)]
     with open(tmp, "wb") as fh:
         r = subprocess.run(cmd, stdout=fh, stderr=subprocess.PIPE)
     if r.returncode != 0:
         tmp.unlink(missing_ok=True)
         msg = r.stderr.decode("utf-8", "replace").strip()
-        raise RuntimeError(f"拉取失败：{remote}\n{msg}")
+        raise RuntimeError("拉取失败：" + str(remote) + "：" + msg)
     os.replace(tmp, dest)
 
 

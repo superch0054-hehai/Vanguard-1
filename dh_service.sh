@@ -26,8 +26,17 @@ start(){
   [ -f "$APP/app/app.py" ] || die "缺 $APP/app/app.py"
   [ -d "$PYTHONPATH" ] || die "缺依赖目录 $PYTHONPATH（先跑 dh_setup.sh --install）"
   mkdir -p "$APP/run" "$APP/logs"
-  ( cd "$APP" && setsid nohup nice -n 10 python3 app/app.py > "$LOG" 2>&1 < /dev/null & echo $! > "$PIDFILE" )
-  local i
+  ( cd "$APP" && setsid nohup nice -n 10 python3 app/app.py > "$LOG" 2>&1 < /dev/null & )
+  # ★ setsid/nice 会再 fork 一层，$! 不是真正的 python —— 从进程表里取真正跑 app/app.py、
+  #   且工作目录就是这个服务目录的那个 PID（pis 只读，不做批量杀）。
+  local i p
+  for i in $(seq 1 20); do
+    p=$(ps -eo pid=,args= | awk '/[a]pp\/app.py/ {print $1; exit}')
+    [ -n "$p" ] && [ "$(readlink -f "/proc/$p/cwd" 2>/dev/null)" = "$(readlink -f "$APP")" ] && break
+    p=""
+    sleep 0.5
+  done
+  [ -n "$p" ] && echo "$p" > "$PIDFILE"
   for i in $(seq 1 30); do
     if python3 - "$PORT" <<'PY'
 import socket, sys
