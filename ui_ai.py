@@ -2011,8 +2011,6 @@ def _family_links(fam: str, active: str) -> str:
     out = "".join(
         f"<a class='famlink{' on' if active == href else ''}' href='{href}'>{label}</a>"
         for label, href in items)
-    out += (f"<a class='famlink{' on' if active == f'/{fam}/style' else ''}' "
-            f"href='/{fam}/style'>样式预览（临时）</a>")
     if fam == "donghua":
         out += (f"<a class='famlink' href='{DONGHUA_URL}' target='_blank' rel='noopener'>"
                 "打开工作台 ↗</a>")
@@ -2157,88 +2155,3 @@ def render_donghua(root: Path, share, catalog=None, datasets=None,
 """
     return shell(root, "东华 · 数据集 · " + BRAND, "/donghua", body,
                  extra_css=HOME_CSS + DH_CSS)
-
-# ============================================================================
-# ⑩ 样式预览（临时假页，2026-10-22）—— 统一页面风格时的对照物
-# ============================================================================
-STYLE_CSS = """
-.sp-hero{padding:18px 0 6px}
-.sp-hero h1{font-size:26px;margin:0 0 6px;color:var(--ink)}
-.sp-hero .sub{color:var(--mut);margin:0}
-.sp-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:10px 0 4px}
-.sp-card{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:16px}
-.sp-card b{font-size:15px;color:var(--ink)}
-.sp-card p{color:var(--mut);font-size:13px;line-height:1.7;margin:8px 0 0}
-.sp-tabs{display:inline-flex;background:var(--line);border-radius:10px;padding:3px;gap:3px}
-.sp-tabs a,.sp-tabs span{padding:6px 14px;border-radius:8px;font-size:13px;color:var(--mut);
-                          text-decoration:none;cursor:default}
-.sp-tabs .on{background:var(--panel);color:var(--ink);font-weight:600}
-.sp-empty{padding:26px;text-align:center;border:1px dashed var(--line);border-radius:10px;
-           color:var(--mut);font-size:13px}
-.sp-bad{background:#fdecea;border-left:4px solid #d93025;color:#7a1c15;padding:10px 14px;
-        border-radius:8px;font-size:13px;margin:8px 0}
-.sp-row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
-.sp-form{display:grid;grid-template-columns:1fr 1fr;gap:10px 16px;max-width:760px}
-.sp-form label{display:flex;flex-direction:column;gap:4px;font-size:12.5px;color:var(--mut)}
-.sp-form input,.sp-form select,.sp-form textarea{padding:8px 10px;border:1px solid var(--line);
-        border-radius:8px;background:var(--panel);color:var(--fg);font:inherit;font-size:13px}
-.sp-form .err{border-color:#d93025}
-.sp-form .tip{color:#d93025;font-size:12px}
-.hr{height:1px;background:var(--line);margin:22px 0;border:0}
-@media(max-width:720px){.sp-grid,.sp-form{grid-template-columns:1fr}}
-"""
-
-
-def render_style_preview(root: Path, share, family: str = "neware") -> bytes:
-    """临时假页：只用于统一视觉时对照组件，不含任何业务数据。"""
-    fam = "donghua" if family == "donghua" else "neware"
-    active = f"/{fam}/style"
-    body = f"""
-<div class='sp-hero'><h1>样式预览</h1>
-<p class='sub'>假数据 · 临时页面，仅用于统一门户 / 家族页的视觉；不接后端、不影响业务。</p></div>
-
-<h2>标题与正文</h2>
-<p>正文用来检查行高、字号与颜色。<span class='muted'>次要说明文字应该更浅、更小。</span></p>
-
-<h2>按钮</h2>
-<div class='sp-row'>
- <button class='btn' type='button'>主按钮</button>
- <button class='btn ghost' type='button'>次按钮</button>
- <button class='btn' type='button' disabled>禁用</button>
-</div>
-
-<h2>卡片</h2>
-<div class='sp-grid'>
- <div class='sp-card'><b>等权卡 A</b><p>门户/家族首页可以用这种卡：标题、说明、一行状态。</p></div>
- <div class='sp-card'><b>等权卡 B</b><p>两张卡的高度、内边距、边框应完全一致。</p></div>
-</div>
-
-<h2>表单</h2>
-<form class='sp-form' onsubmit='return false'>
- <label>名称<input value='PBSF 对比报告'></label>
- <label>目录<select><option>EIS/PBSF/2026.9.29</option><option>EIS/STD/2026.9.28</option></select></label>
- <label>数值<input value='6.78'></label>
- <label>错误态<input class='err' value='--'><span class='tip'>这里写错误原因（假数据）</span></label>
- <div class='sp-row' style='grid-column:1/-1'><button class='btn' type='submit'>提交</button>
- <button class='btn ghost' type='button'>取消</button></div>
-</form>
-
-<h2>状态</h2>
-<div class='banner'>信息：这是普通提示。</div>
-<div class='banner warn'>警告：实验还没稳定，约 45 秒后再试。</div>
-<div class='sp-bad'>错误：东华表征服务未启动（8095）。</div>
-
-<h2>表格</h2>
-<table><tr><th>类型</th><th>目录</th><th>文件</th><th>大小</th></tr>
-<tr><td>CV</td><td><code>CV/2026.9.23</code></td><td>2</td><td>4.8 MB</td></tr>
-<tr><td>EIS</td><td><code>EIS/PBSF/2026.9.29</code></td><td>16</td><td>12.1 MB</td></tr></table>
-
-<h2>分段 / 标签</h2>
-<div class='sp-tabs'><span class='on'>数据集</span><span>报告库</span><span>帮助</span></div>
-
-<h2>空状态</h2>
-<div class='sp-empty'>还没有数据。这里应该告诉人下一步做什么，而不是留白。</div>
-<hr class='hr'>
-<p class='muted'>这一页是临时的；定稿后把组件规则收进共享 CSS，再删掉这个入口。</p>
-"""
-    return shell(root, "样式预览 · " + BRAND, active, body, extra_css=STYLE_CSS)

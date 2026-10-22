@@ -272,11 +272,6 @@ def test_portal() -> int:
           "missing": [], "readiness": {"ready": True, "remaining_s": 0, "reasons": []}}
     dh2 = ui_ai.render_donghua(DATA, SHARE, cat, [], form={"cv": "CV/a"},
                                preview=pv).decode("utf-8")
-    sp = ui_ai.render_style_preview(DATA, SHARE, "neware").decode("utf-8")
-    c.ok("/neware/style" in home and "样式预览" in home,
-         "★ 家族侧栏有「样式预览（临时）」入口")
-    c.ok("样式预览" in sp and "sp-card" in sp and "sp-form" in sp and "sp-empty" in sp,
-         "★ 样式预览页包含卡片/表单/状态/空态组件")
     c.ok("action='/donghua/preview'" in dh2 and "action='/donghua/build'" in dh2,
          "★ 数据集页有「预检」与「保存」两个表单")
     c.ok("可保存数据集" in dh2, "★ 预检通过且已稳定时出现可保存提示")
