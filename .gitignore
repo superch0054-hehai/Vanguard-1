@@ -35,3 +35,12 @@ __pycache__/
 _asr_bundle/
 _asr_sample.wav
 _tls_test/
+
+# 东华工作台：运行产物/依赖/原始数据（不进 git）
+_dh_bundle/
+.dh_pkgs/
+donghua_report/cache/
+donghua_report/jobs/
+donghua_report/logs/
+donghua_report/run/
+donghua_report/**/*.dat

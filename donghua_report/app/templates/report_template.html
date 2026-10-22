@@ -1,0 +1,241 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light">
+<title>钠离子电池醚类电解液 PBSF 添加剂电化学性能测试分析报告</title>
+<style>
+:root{--paper:#fff;--canvas:#E6E9EE;--ink:#1A1A1A;--ink2:#3D4653;--muted:#6B7280;
+--accent:#1E3A8A;--rule:#9AA3AF;--line:#D6DAE1;--tint:#F4F6F9;
+--font-body:"Noto Serif SC","Source Han Serif SC","SimSun",serif;
+--font-head:"Noto Sans SC","Microsoft YaHei","PingFang SC",sans-serif}
+*{box-sizing:border-box}
+html{background:var(--canvas)}
+body{margin:0;color:var(--ink);font-family:var(--font-body);font-size:11.5pt;line-height:1.85}
+.sheet{width:21cm;margin:0 auto;background:var(--paper);padding:2.5cm 2.2cm 2.2cm;
+box-shadow:0 6px 26px rgba(20,28,44,.16);min-height:29.7cm}
+.doc-title{margin:0 0 6px;font-family:var(--font-head);font-size:22pt;font-weight:800;
+line-height:1.35;letter-spacing:-.01em;text-align:center;color:#111827}
+.doc-sub{margin:0;text-align:center;font-family:var(--font-head);font-size:11.5pt;
+color:var(--ink2);font-weight:500}
+.doc-meta{margin:20px auto 0;max-width:38em;border-top:1px solid var(--line);
+border-bottom:1px solid var(--line);padding:10px 0;font-size:10.5pt;color:var(--ink2);
+display:flex;flex-wrap:wrap;gap:4px 22px;justify-content:center}
+h1,h2,h3{font-family:var(--font-head);color:#111827;letter-spacing:0}
+h1{font-size:17pt;font-weight:800;margin:2.1em 0 .8em;padding-bottom:6px;
+border-bottom:2px solid var(--accent)}
+h1.first{margin-top:1.2em}
+h2{font-size:13.5pt;font-weight:700;margin:1.6em 0 .55em;color:var(--accent)}
+h3{font-size:11.8pt;font-weight:700;margin:1.25em 0 .4em;color:var(--ink2)}
+p{margin:0 0 .65em;text-indent:2em;text-align:justify}
+ul{margin:.25em 0 .9em;padding-left:2em}
+li{margin:.22em 0;text-align:justify}
+li::marker{color:var(--accent)}
+.note{margin:1em 0;padding:10px 14px;background:var(--tint);
+border-left:3px solid var(--accent);font-size:10.2pt;line-height:1.75;text-align:justify}
+figure{margin:1.2em 0 1.5em;text-align:center;break-inside:avoid;page-break-inside:avoid}
+figure img{max-width:100%;height:auto;display:block;margin:0 auto}
+figcaption{margin-top:7px;font-family:var(--font-head);font-size:9.8pt;color:var(--ink2);
+text-align:center;line-height:1.55}
+.figrow{display:flex;gap:10px;justify-content:center;align-items:flex-start;
+margin:1.1em 0 1.3em;break-inside:avoid;page-break-inside:avoid}
+.figrow figure{flex:1;margin:0}
+.figrow img{width:100%}
+.tw{margin:1em 0 1.4em;break-inside:avoid;page-break-inside:avoid}
+.tcap{text-indent:0;font-family:var(--font-head);font-size:9.8pt;color:var(--ink2);
+margin:0 0 5px;text-align:center}
+table{width:100%;border-collapse:collapse;font-family:var(--font-head);font-size:9.4pt}
+thead th{background:var(--tint);font-weight:700;color:#111827;padding:6px 5px;
+border-top:1.3pt solid var(--rule);border-bottom:.7pt solid var(--rule);
+text-align:center;line-height:1.4}
+tbody td{padding:3px 5px;border-bottom:.5pt solid #E8EBF0;color:var(--ink2);line-height:1.45}
+tbody tr:last-child td{border-bottom:1.3pt solid var(--rule)}
+td.l{text-align:left;font-weight:600;color:var(--ink)}
+td.c{text-align:center}
+.toc{margin:0 0 1.6em;padding:11px 15px;background:var(--tint);border:1px solid var(--line)}
+.toc h2{margin:0 0 8px;font-size:12pt;color:#111827;border:0;padding:0}
+.toc ul{list-style:none;margin:0;padding:0;font-family:var(--font-head);font-size:9.6pt;line-height:1.5}
+.toc li.l1{margin:3px 0 1px;font-weight:700}
+.toc li.l1 > ul{padding-left:1.5em;margin-top:1px}
+.toc li.l2{font-weight:400}
+.toc li.l2 a{color:var(--ink2)}
+.toc a{color:var(--ink2);text-decoration:none;display:inline-block;padding:1px 0}
+.toc a:hover{color:var(--accent);text-decoration:underline}
+.controls{position:fixed;left:0;right:0;bottom:0;height:52px;display:flex;align-items:center;
+justify-content:center;gap:10px;background:#fff;border-top:1px solid var(--line);
+font-family:var(--font-head);font-size:13px;z-index:20}
+.controls button{border:1px solid #C7CDD6;background:#fff;color:#1A1A1A;border-radius:6px;
+height:32px;min-width:36px;padding:0 10px;cursor:pointer;font:inherit}
+.controls button:hover{background:var(--tint);border-color:var(--accent)}
+.controls input{width:min(200px,20vw);accent-color:var(--accent)}
+.counter{font-size:12.5px;min-width:112px;text-align:center;color:var(--ink2);
+font-variant-numeric:tabular-nums}
+.kbd-label{font-size:11px;color:var(--muted)}
+.hint{color:var(--muted);margin-left:4px;white-space:nowrap}
+body{padding-bottom:72px}
+@media(max-width:820px){.sheet{width:auto;padding:20px 16px}
+.controls input,.hint{display:none}}
+@page{size:A4 portrait;margin:16mm 20mm}
+@media print{
+  html{background:#fff}
+  .controls{display:none!important}
+  .sheet{width:auto;margin:0;padding:0;box-shadow:none;min-height:0}
+  body{font-size:11pt;padding-bottom:0}
+  h1{margin-top:2.2em}
+  h1,h2,h3{break-after:avoid;page-break-after:avoid}
+  figure,.tw,.note,.figrow{break-inside:avoid;page-break-inside:avoid}
+  .toc{break-inside:avoid}
+  a{color:inherit;text-decoration:none}
+}
+</style>
+</head>
+<body>
+<main class="sheet" id="doc">
+<h1 class="doc-title">{{DOC_TITLE}}</h1>
+<p class="doc-sub">{{DOC_SUBTITLE}}</p>
+<div class="doc-meta">{{DOC_META_SPANS}}</div>
+<div class="note"><b>数据口径　</b>{{DOC_NOTE}}</div>
+{{TOC_TREE}}
+
+<h1 id="sec-1" class="first">1　实验目的</h1>
+<h2 id="sec-1-1">1.1　整体目标</h2>
+<!--BLOCK:L11-->
+
+<h2 id="sec-1-2">1.2　验证项</h2>
+<!--BLOCK:L12-->
+<!--BLOCK:P12B-->
+
+<h1 id="sec-2">2　实验方法</h1>
+<h2 id="sec-2-1">2.1　电池体系与样品</h2>
+<!--BLOCK:P21-->
+<!--TABLE:1-->  <!-- 电池体系 -->
+
+<h2 id="sec-2-2">2.2　仪器与测试条件</h2>
+<!--BLOCK:P22-->
+
+<h2 id="sec-2-3">2.3　工步与数据口径</h2>
+<!--BLOCK:P23-->
+<!--TABLE:2-->  <!-- 测试项目与口径 -->
+<!--BLOCK:P23B-->
+
+<h2 id="sec-2-4">2.4　样品数</h2>
+<!--BLOCK:P24-->
+<!--TABLE:3-->  <!-- 样品数 -->
+
+<h1 id="sec-3">3　结果与讨论</h1>
+<h2 id="sec-3-1">3.1　CV：峰电流与峰位</h2>
+<!--BLOCK:L31-->
+<!--FIGURE:1-->  <!-- CV 回线 + Randles-Sevcik -->
+<!--BLOCK:P31-->
+<!--TABLE:4-->  <!-- CV 峰电流与峰位 -->
+<!--BLOCK:L31B-->
+
+<h2 id="sec-3-2">3.2　Randles–Sevcik：K 与 D_app</h2>
+<!--BLOCK:P32-->
+<!--TABLE:5-->  <!-- Randles-Sevcik 拟合 -->
+<!--BLOCK:L32-->
+
+<h2 id="sec-3-3">3.3　EIS：Rs / Rf / Rct / R3</h2>
+<!--BLOCK:P33-->
+<!--FIGURE:2-->  <!-- 四状态 Nyquist -->
+<!--BLOCK:P33B-->
+<!--TABLE:6-->  <!-- EIS 拟合 -->
+<!--BLOCK:L33-->
+
+<h2 id="sec-3-4">3.4　LSV 还原：成膜区</h2>
+<!--BLOCK:P34-->
+<div class="figrow">
+<!--FIGURE:3-->  <!-- 还原 LSV -->
+<!--FIGURE:4-->  <!-- 氧化 LSV -->
+</div>
+<!--BLOCK:L34-->
+
+<h2 id="sec-3-5">3.5　LSV 氧化：阳极边界</h2>
+<!--BLOCK:P35-->
+<!--TABLE:7-->  <!-- LSV 特征值 -->
+<!--BLOCK:L35-->
+
+<h2 id="sec-3-6">3.6　横向对比</h2>
+<!--BLOCK:P36-->
+<!--TABLE:8-->  <!-- 关键指标横向对比 -->
+<!--BLOCK:L36-->
+
+<h1 id="sec-4">4　结论与机制</h1>
+<h2 id="sec-4-1">4.1　核心结论</h2>
+<!--BLOCK:P41-->
+
+<h2 id="sec-4-2">4.2　机制判断</h2>
+<!--BLOCK:L42A-->
+<!--BLOCK:L42B-->
+<!--BLOCK:L42C-->
+<!--BLOCK:P42D-->
+
+<h2 id="sec-4-3">4.3　下一步</h2>
+<!--BLOCK:L43A-->
+<!--BLOCK:L43B-->
+<!--BLOCK:L43C-->
+<!--BLOCK:L43D-->
+
+<h1 id="sec-5">5　总结</h1>
+<h2 id="sec-5-1">5.1　结论与局限</h2>
+<!--BLOCK:P51-->
+<!--BLOCK:L51-->
+
+<h2 id="sec-5-2">5.2　应用判断</h2>
+<!--BLOCK:L52-->
+
+<h1 id="sec-appendix">附录　数据与口径</h1>
+<h2 id="app-1">A.1　数据文件</h2>
+<!--BLOCK:PAPP1-->
+<!--TABLE:A1-->  <!-- 原始文件 -->
+
+<h2 id="app-2">A.2　解码与核验</h2>
+<!--BLOCK:PAPP2-->
+
+<h2 id="app-3">A.3　计算口径</h2>
+<!--BLOCK:PAPP3-->
+</main>
+
+
+<nav class="controls" aria-label="文档导航">
+<button id="prev" aria-label="上一节" title="上一节（← / PageUp）">‹</button>
+<span class="counter" id="counter" aria-live="polite"></span>
+<button id="next" aria-label="下一节" title="下一节（→ / PageDown）">›</button>
+<input id="jump" type="range" min="1" value="1" aria-label="跳转到某一节">
+<button id="print" aria-label="打印" title="打印或存为 PDF（P）">⎙</button>
+<button id="fullscreen" aria-label="全屏" title="全屏（F）">⛶</button>
+<span class="hint">← → 按节跳转 · F 全屏 · P 打印</span>
+</nav>
+
+<script>
+(function(){
+  var secs=[].slice.call(document.querySelectorAll('h1:not(.doc-title)'));
+  var idx=0, counter=document.getElementById('counter'), jump=document.getElementById('jump');
+  jump.max=secs.length;
+  function update(){counter.textContent=(idx+1)+' / '+secs.length; jump.value=idx+1;}
+  function go(i){idx=Math.max(0,Math.min(secs.length-1,i));
+    secs[idx].scrollIntoView({behavior:'smooth',block:'start'}); update();}
+  document.getElementById('prev').onclick=function(){go(idx-1);};
+  document.getElementById('next').onclick=function(){go(idx+1);};
+  jump.oninput=function(e){go(+e.target.value-1);};
+  document.getElementById('print').onclick=function(){window.print();};
+  document.getElementById('fullscreen').onclick=function(){
+    if(!document.fullscreenElement){document.documentElement.requestFullscreen();}
+    else{document.exitFullscreen();}};
+  document.addEventListener('keydown',function(e){
+    if(e.key==='ArrowLeft'||e.key==='PageUp'){go(idx-1);e.preventDefault();}
+    if(e.key==='ArrowRight'||e.key==='PageDown'){go(idx+1);e.preventDefault();}
+    if(e.key==='f'||e.key==='F'){document.getElementById('fullscreen').click();}
+    if(e.key==='p'||e.key==='P'){window.print();}
+  });
+  window.addEventListener('scroll',function(){
+    var y=window.scrollY+140,k=0;
+    secs.forEach(function(s,i){if(s.offsetTop<=y)k=i;});
+    if(k!==idx){idx=k;update();}
+  },{passive:true});
+  update();
+})();
+</script>
+</body>
+</html>

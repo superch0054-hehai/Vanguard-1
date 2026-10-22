@@ -1,0 +1,16 @@
+# 报告 PC（Windows + Docker）用的示例配置。
+# 复制为 config.json 后按实际情况修改。
+{
+  "port": 8095,
+  "host": "0.0.0.0",
+  "box_ssh": "admin@10.201.9.180",
+  "ssh_key": "/root/.ssh/id_box",
+  "box_inbox": "/home/admin/dh-lab/inbox",
+  "box_precompute": "/home/admin/dh-precompute",
+  "model_base": "http://10.201.9.180:12345/v1",
+  "model_name": "Qwen3.6-35B-A3B-W4A8",
+  "cache_root": "/workbench/cache",
+  "jobs_root": "/workbench/jobs",
+  "dataset_dir": "/workbench/datasets",
+  "site_title": "河海大学 · 电池报告工作台"
+}

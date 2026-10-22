@@ -1,0 +1,441 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>河海大学 · 电化学数据报告工作台</title>
+<link rel="icon" href="/static/hdu_seal.png">
+<link rel="stylesheet" href="/static/app.css?v=30">
+</head>
+<body>
+<div class="bg-seal" aria-hidden="true"></div>
+
+<div class="app-shell">
+  <!-- ======================= 固定侧栏 ======================= -->
+  <aside class="sidebar">
+    <a class="brand" href="#/home">
+      <span class="seal-badge"><img class="seal" src="/static/hdu_seal.png" alt="河海大学校徽"></span>
+      <span class="brand-text">
+        <span class="brand-school">河海大学</span>
+        <span class="brand-title">电化学数据报告工作台</span>
+      </span>
+    </a>
+    <div class="side-chip">DH7006B · CV / EIS / LSV</div>
+
+    <section class="side-block">
+      <div class="side-label">当前数据集</div>
+      <div class="side-ds-name" id="dsName">正在读取…</div>
+      <div class="side-ds-desc" id="dsDesc"></div>
+      <div class="side-stats">
+        <div><b id="dsFiles">—</b><span>文件</span></div>
+        <div><b id="dsSize">—</b><span>数据</span></div>
+        <div><b id="dsGroups">—</b><span>实验组</span></div>
+      </div>
+      <div class="group-row" id="dsGroupsRow"></div>
+      <div class="ds-status" id="dsStatus">盒子数据源 — · 原始缓存 — · 预计算 —</div>
+      <div class="integrity" id="integrity"><span class="mini-dot"></span> 点击“数据预检”核对盒子源与缓存</div>
+      <div class="side-row">
+        <button class="btn ghost small" id="btnPreflight">数据预检</button>
+        <a class="side-link" href="#/datasets">更换 / 新建数据集</a>
+      </div>
+    </section>
+
+    <section class="side-actions">
+      <button class="btn primary" id="btnGenerate"><span class="btn-ico">▶</span> 生成报告</button>
+      <button class="btn ghost" id="btnMock">演示模式</button>
+    </section>
+
+    <nav class="side-nav" role="tablist">
+      <div class="side-label">工作区</div>
+      <button class="tab active" data-tab="run" id="tabBtnRun" role="tab">
+        <span>运行过程</span><span class="tab-badge" id="tabBadgeRun">进行中</span>
+      </button>
+      <button class="tab" data-tab="results" id="tabBtnResults" role="tab" disabled>
+        <span>结果概览</span><span class="tab-badge" id="tabBadgeResults">等待</span>
+      </button>
+    </nav>
+
+    <div class="side-pages">
+      <div class="side-label">页面</div>
+      <a class="side-page" href="#/library" data-view="library"><span>报告库</span><span class="side-count" id="historyCount">—</span></a>
+      <a class="side-page" href="#/help" data-view="help"><span>使用说明</span></a>
+    </div>
+
+    <div class="side-footer">
+      <div class="box-status" id="boxStatus" title="盒子模型服务">
+        <span class="dot"></span><span id="boxStatusText">检测中</span>
+      </div>
+    </div>
+  </aside>
+
+  <!-- ======================= 主区 ======================= -->
+  <main class="main">
+    <header class="topbar">
+      <div class="top-left">
+        <div class="top-kicker" id="topKicker">DH7006B · CV / EIS / LSV</div>
+        <h1 class="top-title" id="runTitle">电化学数据报告工作台</h1>
+        <div class="ws-meta" id="wsMeta">DH7006B · 台式电化学工作站</div>
+      </div>
+      <div class="top-actions ws-only">
+        <span class="pill" id="runStatus">准备中</span>
+        <span class="timer" id="runTimer">未开始</span>
+        <button class="btn link" id="btnCopyJob">复制任务号</button>
+        <button class="btn primary top-btn" id="btnTopPdf" disabled>↗ 打开报告</button>
+        <button class="btn gold top-btn" id="btnTopDownload" disabled>↓ 下载 PDF</button>
+      </div>
+    </header>
+
+    <div class="command-bar" id="commandBar">
+      <form class="command-form" id="commandForm">
+        <input id="commandInput" autocomplete="off" placeholder="用一句话生成报告，例如：用 PBSF 数据生成对比报告">
+        <button class="btn primary" type="submit">执行</button>
+      </form>
+      <div class="chips" id="commandChips"></div>
+      <div class="intent-box" id="intentBox" hidden></div>
+    </div>
+
+    <div class="views">
+      <!-- ======================= 工作台 ======================= -->
+      <section class="view" id="view-home">
+        <section class="workspace" id="workspace">
+          <div class="run-empty" id="runEmpty">
+            <div class="empty-kicker">READY · DH7006B</div>
+            <h2>选择数据集，生成一份可复核的报告</h2>
+            <p>解析、计算、出图、撰写、排版、PDF 导出全部自动完成；AI 只写判断，数字全部由程序从原始 .dat 计算。</p>
+            <div class="empty-steps">
+              <div><b>01</b><span>确认数据集</span><small>左侧可预检 / 更换</small></div>
+              <div><b>02</b><span>生成报告</span><small>点左侧“生成报告”</small></div>
+              <div><b>03</b><span>看结果 / PDF</span><small>左侧标签随时切换</small></div>
+            </div>
+            <div class="empty-hint">首次使用建议先点“演示模式”，不调用模型，约一分钟走完全流程。</div>
+          </div>
+
+          <div class="ws-live" id="wsLive" hidden>
+            <!-- ---------------- 运行过程 ---------------- -->
+            <div class="tab-panel" id="tab-run">
+              <div class="pipeline" id="pipeline"></div>
+
+              <div class="run-overview">
+                <div class="ring-box">
+                  <div class="ring" id="ring"><div class="ring-inner"><b id="pctNum">0</b><span>%</span></div></div>
+                  <div class="ring-label" id="stageLabel">等待开始</div>
+                </div>
+                <div class="run-focus">
+                  <div class="current-action" id="currentAction">等待开始…</div>
+                  <div class="counter-grid" id="counterGrid"></div>
+                </div>
+              </div>
+
+              <div class="timeline-card">
+                <div class="panel-head"><span>实时时间线</span><span id="timelineCount">0</span></div>
+                <div class="timeline" id="timeline"></div>
+              </div>
+
+              <div class="live-grid">
+                <div class="live-main">
+                  <div class="panel-head"><span>EIS 实时拟合</span><span id="eisLabel">等待</span></div>
+                  <div class="chart-box">
+                    <div class="eis-chart" id="eisChart"></div>
+                    <div class="chart-empty" id="eisEmpty"><b>等待 EIS 数据</b><span>解析开始后自动绘制</span></div>
+                  </div>
+                  <div class="eis-params" id="eisParams">拟合开始后显示 Rs / Rf / Rct / RMSE</div>
+                </div>
+                <div class="live-side">
+                  <div class="mini-card">
+                    <div class="panel-head"><span>CV 解析</span><span id="cvLabel">等待</span></div>
+                    <div class="chart-box">
+                      <div class="mini-chart" id="cvChart"></div>
+                      <div class="chart-empty" id="cvEmpty"><b>等待 CV 解析</b><span>计算阶段自动绘制</span></div>
+                    </div>
+                  </div>
+                  <div class="mini-card">
+                    <div class="panel-head"><span>LSV 解析</span><span id="lsvLabel">等待</span></div>
+                    <div class="chart-box">
+                      <div class="mini-chart" id="lsvChart"></div>
+                      <div class="chart-empty" id="lsvEmpty"><b>等待 LSV 解析</b><span>计算阶段自动绘制</span></div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="matrix-card">
+                <div class="panel-head"><span>EIS 拟合矩阵</span><span id="eisCount">0 / 16</span></div>
+                <div class="eis-matrix" id="eisMatrix"></div>
+              </div>
+
+              <div class="eis-pick-card" id="eisPickCard">
+                <div class="panel-head"><span>选中角色的 EIS 拟合</span><span id="eisPickLabel">点击矩阵中的 #1 / #2</span></div>
+                <div class="chart-box eis-pick-box">
+                  <div class="eis-pick-chart" id="eisPickChart"></div>
+                  <div class="chart-empty" id="eisPickEmpty"><b>点击矩阵中的 #1 / #2</b><span>查看该角色的 3RQ 拟合</span></div>
+                </div>
+                <div class="eis-params" id="eisPickParams">选择矩阵中的平行样后显示参数</div>
+              </div>
+
+              <div class="live-figs">
+                <div class="panel-head"><span>图表生成（真实中间帧）</span><span><b id="figCount">0 / 4</b> · <span id="figStage">等待计算</span></span></div>
+                <div class="fig-live-grid" id="figLiveGrid"></div>
+              </div>
+
+              <div class="assembly-wrap">
+                <div class="assembly">
+                  <div class="panel-head"><span>报告装配</span><span id="assemblyCount">0 / 37</span></div>
+                  <div class="assembly-grid" id="assemblyGrid"></div>
+                  <div class="assembly-legend">
+                    <span><i class="dot-l"></i> AI 正文</span>
+                    <span><i class="dot-p"></i> 程序内容</span>
+                    <span><i class="dot-t"></i> 9 张表</span>
+                    <span><i class="dot-f"></i> 4 张图</span>
+                  </div>
+                </div>
+                <div class="outline">
+                  <div class="panel-head"><span>报告结构</span><span id="outlineCount">0 / 18</span></div>
+                  <div class="outline-list" id="outlineList"></div>
+                </div>
+              </div>
+
+              <div class="stream">
+                <div class="panel-head">
+                  <span>AI 实时撰写</span>
+                  <span class="stream-block" id="streamBlock">—</span>
+                </div>
+                <pre id="streamText"><span class="cursor">▍</span></pre>
+              </div>
+
+              <div class="panel-head block-head"><span>正文块状态</span><span id="blockCount">0 / 18</span></div>
+              <div class="blocks" id="blocks"></div>
+
+              <details class="logs">
+                <summary>完整运行日志 <span id="logCount">0</span></summary>
+                <pre id="logText"></pre>
+              </details>
+
+              <div class="error-box" id="errorBox" hidden></div>
+            </div>
+
+            <!-- ---------------- 结果概览 ---------------- -->
+            <div class="tab-panel" id="tab-results" hidden>
+              <section class="delivery-card" id="deliveryCard" hidden>
+                <div class="delivery-preview" id="pdfPosterWrap">
+                  <img id="pdfPoster" alt="报告第一页">
+                  <div class="pdf-hint">点击封面打开报告</div>
+                </div>
+                <div class="delivery-main">
+                  <div class="delivery-kicker">REPORT DELIVERY · 报告交付</div>
+                  <div class="delivery-title-row">
+                    <h2>报告已生成</h2>
+                    <span class="delivery-tag">初筛 / 趋势</span>
+                  </div>
+                  <div class="delivery-meta">
+                    <span id="pdfMeta">—</span>
+                    <span id="deliverySamples">CV n=1 · EIS n=2 · LSV n=3</span>
+                    <span id="deliveryDataset"></span>
+                  </div>
+                  <div class="delivery-actions">
+                    <button class="btn primary big" id="btnGoReport">↗ 打开报告 PDF</button>
+                    <button class="btn gold big" id="btnDownloadPdf">↓ 下载 PDF</button>
+                    <a class="btn ghost" id="btnOpenHtml" target="_blank" rel="noopener">网页版报告</a>
+                    <a class="btn ghost" id="btnPackage" download>数据包 ZIP</a>
+                  </div>
+                  <div class="delivery-foot">
+                    <button class="btn link" id="btnGoInline">在页面内预览 PDF</button>
+                    <button class="btn link" id="btnGoHtmlInline">在页面内看网页版</button>
+                  </div>
+                  <div class="pdf-fallback" id="pdfFallback" hidden></div>
+                </div>
+              </section>
+              <iframe id="pdfFrame" title="报告 PDF 预览" hidden></iframe>
+              <iframe id="htmlFrame" title="网页版报告" hidden></iframe>
+
+              <div class="kpi-grid" id="kpiGrid"></div>
+              <div class="quality-grid" id="qualityGrid"></div>
+
+              <div class="panel-head block-head"><span>结果图表</span><span>点击图片放大</span></div>
+              <div class="fig-grid big" id="figGrid">
+                <figure data-fig="fig_cv.png">
+                  <img alt="CV 回线与 Randles–Sevcik">
+                  <figcaption>图 1　CV 回线与峰电流–扫描速率平方根关系</figcaption>
+                </figure>
+                <figure data-fig="fig_eis.png">
+                  <img alt="EIS Nyquist 四状态">
+                  <figcaption>图 2　四个阶段的 Nyquist 谱（曲线：n=2 实测均值；标注：三元 RQ 拟合值）</figcaption>
+                </figure>
+                <figure data-fig="fig_lsv_red.png">
+                  <img alt="LSV 还原">
+                  <figcaption>图 3　还原 LSV（n=3，粗线为中位）</figcaption>
+                </figure>
+                <figure data-fig="fig_lsv_ox.png">
+                  <img alt="LSV 氧化">
+                  <figcaption>图 4　氧化 LSV（n=3 中位曲线）</figcaption>
+                </figure>
+              </div>
+              <p class="fig-note">图 2 标注为三元 RQ 拟合值；运行台、报告表与正文统一按 3RQ。</p>
+
+              <div class="trace-card" id="traceCard"></div>
+              <div class="stage-times" id="stageTimes"></div>
+
+              <details class="rs-details">
+                <summary>报告结构（37 块，只读）</summary>
+                <div class="report-structure" id="reportStructure"></div>
+              </details>
+            </div>
+          </div>
+        </section>
+      </section>
+
+      <!-- ======================= 数据集 ======================= -->
+      <section class="view" id="view-datasets" hidden>
+        <div class="page-head">
+          <div>
+            <div class="eyebrow">数据</div>
+            <h1 class="page-title">数据集</h1>
+            <p class="page-sub">从盒子全量数据里选择实验组，构建一份新的对比数据集。报告结构固定为 STD vs 1% PBSF。</p>
+          </div>
+          <div class="page-actions">
+            <a class="btn ghost" href="#/home">返回工作台</a>
+            <button class="btn ghost" id="btnRefreshCatalog">刷新目录</button>
+          </div>
+        </div>
+
+        <section class="ds-guide card">
+          <div class="ds-guide-top">
+            <div>
+              <div class="eyebrow">引导选择</div>
+              <h2>三步建立一套可比数据集</h2>
+              <p>先选三个目录，再自动匹配 30 个角色，最后检查并保存。缺一个角色都不能保存。</p>
+            </div>
+            <button class="btn ghost" id="btnUseCurrentRoots">使用当前数据集的目录</button>
+          </div>
+          <ol class="guide-steps" id="guideSteps">
+            <li class="active" data-step="1"><b>1</b><div><span>选择三个目录</span><small>CV / EIS / LSV</small></div></li>
+            <li data-step="2"><b>2</b><div><span>自动匹配</span><small>30 个角色</small></div></li>
+            <li data-step="3"><b>3</b><div><span>检查并保存</span><small>缺角色不能保存</small></div></li>
+          </ol>
+          <div class="guide-roles">
+            <div class="guide-role cv"><b>CV</b><span>2 个文件</span><small>每个电解液 1 个，内含 6 档扫描速率</small></div>
+            <div class="guide-role eis"><b>EIS</b><span>16 个文件</span><small>4 状态 × 2 电解液 × 2 平行样</small></div>
+            <div class="guide-role lsv"><b>LSV</b><span>12 个文件</span><small>2 方向 × 2 电解液 × 3 平行样</small></div>
+          </div>
+        </section>
+
+        <div class="ds-layout">
+          <section class="card ds-existing">
+            <h3>已建数据集</h3>
+            <div id="dsList"></div>
+          </section>
+
+          <section class="card ds-builder">
+            <h3>从盒子全量数据新建</h3>
+            <div class="catalog-meta" id="catalogMeta">正在读取目录…</div>
+            <div class="root-grid">
+              <label class="root-card cv">
+                <div class="root-card-head"><span class="root-kind">CV</span><span class="root-req">2 个 .dat</span></div>
+                <select id="selCv"></select>
+                <div class="root-meta" id="cvRootMeta">正在读取…</div>
+                <div class="root-hint">STD / 1% PBSF 各一个，含 6 档速率</div>
+              </label>
+              <label class="root-card eis">
+                <div class="root-card-head"><span class="root-kind">EIS</span><span class="root-req">16 个 .dat</span></div>
+                <select id="selEis"></select>
+                <div class="root-meta" id="eisRootMeta">正在读取…</div>
+                <div class="root-hint">4 状态 × 2 电解液 × 2 平行样</div>
+              </label>
+              <label class="root-card lsv">
+                <div class="root-card-head"><span class="root-kind">LSV</span><span class="root-req">12 个 .dat</span></div>
+                <select id="selLsv"></select>
+                <div class="root-meta" id="lsvRootMeta">正在读取…</div>
+                <div class="root-hint">2 方向 × 2 电解液 × 3 平行样</div>
+              </label>
+            </div>
+            <div class="builder-actions">
+              <button class="btn primary" id="btnPreview">自动匹配并校验</button>
+              <span class="hint">自动按目录名匹配 STD / 1% PBSF、状态与平行样。</span>
+            </div>
+
+            <div id="previewBox" hidden>
+              <div class="completeness" id="completeness"></div>
+              <div class="role-summary" id="roleSummary"></div>
+              <details class="role-details">
+                <summary>查看 30 个角色明细（可手动指定文件）</summary>
+                <div class="role-table" id="roleTable"></div>
+              </details>
+              <div class="form-row">
+                <label>数据集名称<input id="dsNameInput" placeholder="例如：PBSF 对比 2026-10"></label>
+                <label>样品质量 (mg)<input id="dsMass" type="number" step="0.01" value="6.78"></label>
+                <label>面积 (cm²)<input id="dsArea" type="number" step="0.01" value="1.0"></label>
+                <label>报告日期<input id="dsDate" placeholder="2026-10"></label>
+              </div>
+              <button class="btn primary" id="btnSaveDataset">保存数据集</button>
+              <div class="hint" id="saveHint"></div>
+            </div>
+          </section>
+        </div>
+      </section>
+
+      <!-- ======================= 报告库 ======================= -->
+      <section class="view" id="view-library" hidden>
+        <div class="page-head">
+          <div>
+            <div class="eyebrow">历史</div>
+            <h1 class="page-title">报告库</h1>
+            <p class="page-sub">每次生成的报告都留在这里，可预览 PDF、下载或删除。</p>
+          </div>
+          <div class="page-actions">
+            <a class="btn ghost" href="#/home">返回工作台</a>
+            <button class="btn ghost" id="btnRefreshLibrary">刷新</button>
+          </div>
+        </div>
+        <div class="library" id="libraryList"></div>
+      </section>
+
+      <!-- ======================= 使用说明 ======================= -->
+      <section class="view" id="view-help" hidden>
+        <div class="page-head">
+          <div>
+            <div class="eyebrow">使用说明</div>
+            <h1 class="page-title">从数据到报告，三步</h1>
+            <p class="page-sub">不需要懂仪器软件，也不需要会写代码。</p>
+          </div>
+          <div class="page-actions"><a class="btn ghost" href="#/home">返回工作台</a></div>
+        </div>
+        <div class="help-grid">
+          <article class="card help-step">
+            <b>01</b>
+            <h3>确认数据集</h3>
+            <p>左侧显示当前数据集的实验组和文件数。点“数据预检”核对缓存；缺文件会自动从盒子补拉。需要换数据时点左侧“更换 / 新建数据集”。</p>
+          </article>
+          <article class="card help-step">
+            <b>02</b>
+            <h3>生成报告</h3>
+            <p>点左侧“生成报告”，或用顶部指令描述。工作区依次显示：数据拉取 → 解析计算 → 图表 → 正文撰写 → 排版 → PDF 导出。</p>
+          </article>
+          <article class="card help-step">
+            <b>03</b>
+            <h3>预览与下载</h3>
+            <p>左侧标签切换运行过程和结果概览，不需要滚动找按钮。报告生成后，结果页顶部的“报告交付”卡片就是打开、下载、网页版和数据包的统一入口。</p>
+          </article>
+        </div>
+        <section class="card help-faq">
+          <h3>常见问题</h3>
+          <details><summary>为什么第一次生成比较慢？</summary><p>需要从盒子拉取原始文件并做 16 个 EIS 等效电路拟合；每个约 1–3 秒。矩阵会逐个点亮，完成后相同数据走缓存。</p></details>
+          <details><summary>报告里的数字是谁算的？</summary><p>全部由程序从原始 .dat 计算，AI 只负责写判断和解释，每条文字都要通过 8 条校验，不允许出现测试数值。</p></details>
+          <details><summary>PDF 是怎么生成的？</summary><p>报告排版完成后，用 Chromium 无头模式把 HTML 转成 A4 PDF，并用第一页生成封面。容器里找不到 Chromium 时会明确提示，并保留网页版打印。</p></details>
+          <details><summary>EIS 拟合线为什么不和报告表完全一致？</summary><p>报告采用三元 RQ 模型（Rs+RfQf+RctQct+R3Q3）；R3 只作低频第三过程的经验描述，不单独归因。运行台、报告表与正文统一按 3RQ。</p></details>
+          <details><summary>在哪里看历史报告？</summary><p>左侧栏“页面 → 报告库”，徽标是历史任务数。每份报告可打开 PDF、下载、查看详情（把这次运行回放到工作台）或删除。</p></details>
+          <details><summary>数据会被改动吗？</summary><p>不会。工作台只读盒子原始文件，本地缓存可随时删除，不写回盒子或仪器。</p></details>
+        </section>
+      </section>
+    </div>
+  </main>
+</div>
+
+<div class="lightbox" id="lightbox" hidden>
+  <button class="lb-close" id="lbClose" aria-label="关闭">×</button>
+  <img id="lbImg" alt="">
+  <div class="lb-cap" id="lbCap"></div>
+</div>
+
+<script src="/static/echarts.min.js"></script>
+<script src="/static/app.js?v=30"></script>
+</body>
+</html>
