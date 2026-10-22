@@ -122,26 +122,13 @@ def run_pipeline(profile, cache_root, job_dir, emit=None, mock=False,
         emit({"type": "artifact", "kind": "report", "url": "report.html",
               "bytes": out["size"]})
 
+        # ★ 本期明确不做 PDF：盒子没有 Chromium（Firefox 的 --print-to-pdf 实测挂死）。
+        #   不许把"没生成"标成 done —— 阶段记 skipped，日志说人话，HTML 仍可交付。
         emit({"type": "stage", "stage": "pdf", "status": "start"})
-        emit({"type": "log", "text": "生成 PDF：调用 Chromium 排版…"})
-        pdf, pdf_error = R.print_pdf(str(job_dir / "report.html"), str(job_dir))
-        if pdf:
-            out["pdf"] = pdf
-            out["pdf_error"] = None
-            pages = R.pdf_pages(pdf)
-            emit({"type": "artifact", "kind": "pdf", "url": "report.pdf",
-                  "bytes": os.path.getsize(pdf), "pages": pages})
-            preview = R.make_preview(pdf, str(job_dir))
-            if preview:
-                out["preview"] = preview
-                emit({"type": "artifact", "kind": "preview", "url": "report_preview.png",
-                      "bytes": os.path.getsize(preview)})
-            emit({"type": "log", "text": "PDF 已生成"})
-        else:
-            out["pdf"] = None
-            out["pdf_error"] = pdf_error
-            emit({"type": "log", "text": f"PDF 生成失败，HTML 报告仍可用：{pdf_error}"})
-        emit({"type": "stage", "stage": "pdf", "status": "done"})
+        emit({"type": "log", "text": "PDF：本期未启用（盒子无 Chromium）；HTML 报告仍可打开/下载。"})
+        out["pdf"] = None
+        out["pdf_error"] = "本期未启用 PDF"
+        emit({"type": "stage", "stage": "pdf", "status": "skipped"})
         return out
     except Exception as e:
         emit({"type": "error", "message": f"{type(e).__name__}: {e}",
