@@ -61,11 +61,11 @@ ACTIONS = [
      "desc": "读取最新数据 → 计算指标 → 大模型撰写判断 → 校验 → 生成完整报告。约 1~2 分钟，过程可见。",
      "href": "#pick", "primary": True},
     {"id": "data", "title": "电池数据总览",
-     "desc": "逐圈曲线、容量与库伦效率", "href": "/"},
+     "desc": "逐圈曲线、容量与库伦效率", "href": "/neware/data"},
     {"id": "live", "title": "进行中的测试",
-     "desc": "哪些通道在跑、已采多少", "href": "/#live"},
+     "desc": "哪些通道在跑、已采多少", "href": "/neware/data#live"},
     {"id": "reports", "title": "历史报告",
-     "desc": "打开或下载最近生成的报告", "href": "/reports"},
+     "desc": "打开或下载最近生成的报告", "href": "/neware/reports"},
 ]
 
 # 展示名只说人话，但每个都必须对应一件真事。
