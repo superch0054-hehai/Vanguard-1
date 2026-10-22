@@ -248,6 +248,27 @@ def test_modules() -> int:
     return c.report()
 
 
+def test_portal() -> int:
+    """㊴ 平台门户 / 双家族外壳：两张等权卡、切换、侧栏、8095 离线提示。"""
+    c = Checker()
+    print(BAR); print("㊴ 平台门户 / 家族外壳"); print(BAR)
+    p = ui_ai.render_portal(DATA, SHARE, {"online": True, "roots": 34,
+                                          "scanned_at": "2026-10-22 19:00"}).decode("utf-8")
+    c.ok("新威 · 循环与 SOH" in p and "东华 · 电化学表征" in p,
+         "★ 门户两张等权卡都在")
+    c.ok("href='/neware'" in p and "href='/donghua'" in p,
+         "★ 两卡分别进 /neware 与 /donghua")
+    c.ok("服务在线" in p and "34 个实验目录" in p,
+         "★ 东华状态来自 8095（在线 + 实验目录数）")
+    home = ui_ai.render_ai_home(DATA, SHARE).decode("utf-8")
+    c.ok("famtab" in home and "famlink" in home, "★ 家族页有顶部切换与侧栏")
+    c.ok("href='/neware/data'" in home, "★ 侧栏第一节指向数据集")
+    dh = ui_ai.render_donghua(DATA, SHARE, None, None).decode("utf-8")
+    c.ok("表征服务未启动" in dh and "dh_service.sh start" in dh,
+         "★ 8095 离线时给出人话与启动命令")
+    return c.report()
+
+
 def test_routes() -> int:
     c = Checker()
     port = free_port(); base = f"http://127.0.0.1:{port}"
@@ -3174,7 +3195,7 @@ if __name__ == "__main__":
     #   会因为"一个数据集都没有"而假红（盒子上的 glob 顺序恰好排在 selftest_console 后面才没露馅）。
     make_fake_data()
     make_fake_share()
-    rc = (test_shell() | test_modules() | test_routes() | test_home()
+    rc = (test_shell() | test_portal() | test_modules() | test_routes() | test_home()
           | test_chat_contract() | test_actions_for_text() | test_chat_routing() | test_chat_wired()
           | test_pick_panel() | test_pick_panel_empty() | test_run_start()
           | test_run_page() | test_live_text() | test_no_jargon() | test_entries_and_links() | test_fig_titles_match_report() | test_mcp_actions() | test_mcp_sync() | test_agent_action_confirm() | test_agent_client() | test_ai_ask_route() | test_dataset_page()
