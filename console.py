@@ -37,6 +37,7 @@ import time
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+import urllib.request
 from urllib.parse import quote, unquote, urlparse
 
 from figures import (MASS_G, CycleChart, ce_never_healthy, cycles_of, load_steps,
@@ -441,6 +442,15 @@ def live_progress(root: Path) -> list[dict]:
     return out
 
 
+def _donghua_json(path: str):
+    """读本地东华服务（8095）的 JSON；连不上返回 None（页面显示"服务未启动"）。"""
+    try:
+        with urllib.request.urlopen("http://127.0.0.1:8095" + path, timeout=3) as r:
+            return json.loads(r.read().decode("utf-8"))
+    except Exception:
+        return None
+
+
 def render_home(root: Path, share_dir: Path | None, msg: str = "") -> bytes:
     recs = load_manifest(root)
     st = load_status(root)
@@ -567,7 +577,7 @@ def render_home(root: Path, share_dir: Path | None, msg: str = "") -> bytes:
 """
     # ★ 数据页套新外壳（Task 10）：内容一字未动，只换页头/外壳。
     #   旧页头（brand()）与那张「生成报告」卡片都去掉了 —— 报告职责已交给 /ai → /ai/run。
-    return ui_ai.shell(root, "数据 · " + ui_ai.BRAND, "/", body, extra_css=ui_ai.DATA_CSS)
+    return ui_ai.shell(root, "数据 · " + ui_ai.BRAND, "/neware/data", body, extra_css=ui_ai.DATA_CSS)
 
 
 def render_dataset(root: Path, rec: dict) -> bytes:
@@ -968,7 +978,7 @@ SVG 是矢量图，放大不失真，推荐嵌进 Word 报告；CSV 是本页那
 """
     # ★ 套新外壳：旧页头那两行原样搬进正文（h1 = 本页名字，.sub = 原来那句说明）。
     #   外壳页头只放平台名 —— 本页名字留在正文里，页面上才有"这是哪一页"。
-    return ui_ai.shell(root, "数据详情 · " + ui_ai.BRAND, "/", body,
+    return ui_ai.shell(root, "数据详情 · " + ui_ai.BRAND, "/neware/dataset", body,
                        extra_css=ui_ai.DETAIL_CSS)
 
 
@@ -1129,6 +1139,9 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header(k, v)
         self.end_headers()
         self.wfile.write(body)
+
+    def _redirect(self, loc: str):
+        self._send(b"", 302, "text/plain; charset=utf-8", {"Location": loc})
 
     def _serve_echarts(self):
         """提供本地 ECharts 库 —— 这样打开页面的人**不需要外网**。"""
@@ -1388,10 +1401,25 @@ class Handler(BaseHTTPRequestHandler):
                     q[k] = unquote(v)
 
         if path == "/":
+            dong = _donghua_json("/api/health")
+            cat = _donghua_json("/api/catalog") if dong else None
+            _sum = (cat or {}).get("summary") or {}
+            self._send(ui_ai.render_portal(self.data_dir, self.share_dir,
+                       {"online": bool(dong), "roots": _sum.get("roots") or 0,
+                        "scanned_at": _sum.get("scanned_at")}))
+        elif path == "/neware":
+            self._send(ui_ai.render_ai_home(self.data_dir, self.share_dir))
+        elif path == "/neware/data":
             self._send(render_home(self.data_dir, self.share_dir))
-        elif path == "/reports":
+        elif path == "/neware/reports":
             # ★ 报告页：列出共享目录里已有的产物（只读，不生成任何东西）。
             self._send(ui_ai.render_reports(self.data_dir, self.share_dir))
+        elif path == "/donghua":
+            cat = _donghua_json("/api/catalog")
+            ds = _donghua_json("/api/datasets")
+            self._send(ui_ai.render_donghua(self.data_dir, self.share_dir, cat, ds))
+        elif path == "/reports":
+            self._redirect("/neware/reports")
         elif path == ECHARTS_ROUTE:
             self._serve_echarts()
         elif path == "/health":
@@ -1401,10 +1429,12 @@ class Handler(BaseHTTPRequestHandler):
                         "datasets": load_manifest(self.data_dir)})
         elif path == "/export":
             self._export(q)
-        elif path == "/dataset":
+        elif path == "/neware/dataset":
             self._show_dataset(q.get("channel", ""), q.get("testid", ""))
+        elif path == "/dataset":
+            self._redirect("/neware/dataset" + (("?" + u.query) if u.query else ""))
         elif path == "/ai":
-            self._send(ui_ai.render_ai_home(self.data_dir, self.share_dir))
+            self._redirect("/neware")
         elif path == "/ai/chat":
             # ★ 规则版后端（关键词指路）—— 现在的定位是**降级路径**：
             #   agent 不可用（连不上/它自己失败）时，前端退回到这里，行为一字未改。

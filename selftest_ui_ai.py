@@ -198,9 +198,9 @@ def test_shell() -> int:
     c.ok(home.startswith("<!doctype html>"), "整页 HTML（不是片段）")
     c.ok(ui_ai.BRAND in home, f"页头有平台名 {ui_ai.BRAND}")
     c.ok("class='ainav'" not in home, "★ 顶部导航取消了（用户 2026-10-15 拍板）")
-    c.ok("<a class='aibrand' href='/ai'" in home, "★ 平台名/校徽可点回首页")
+    c.ok("<a class='aibrand' href='/'" in home, "★ 平台名/校徽可点回平台首页")
     _sub = ui_ai.render_reports(DATA, SHARE).decode("utf-8")
-    c.ok("<a class='aiback' href='/ai'>← 返回</a>" in _sub, "★ 子页有「← 返回」")
+    c.ok("<a class='aiback' href='/'>← 返回</a>" in _sub, "★ 子页有「← 返回」")
     c.ok("class='aiback'" not in home, "首页自己不要「← 返回」")
     c.ok(home.count("data:image/png;base64,") == 1, "★ 校徽整页只内嵌一份")
     c.ok("个人中心" not in home, "★ 没有假「个人中心」")
@@ -261,8 +261,8 @@ def test_routes() -> int:
         c.ok(ui_ai.BRAND in home, "/ai 页头有平台名")
         c.ok("快捷操作" in home and 'data-action=' in home,
              "/ai 真的渲染了 ui_ai 的首页（不是 404 兜底页）")
-        code2, home2 = get(base + "/")
-        c.ok(code2 == 200 and "27-188-10-1" in home2, "旧的 / 没被弄坏（数据集仍列出来）")
+        code2, home2 = get(base + "/neware/data")
+        c.ok(code2 == 200 and "27-188-10-1" in home2, "新威数据页 /neware/data 仍能列出数据集")
     finally:
         proc.terminate()
         try:
@@ -787,12 +787,12 @@ def test_dataset_page() -> int:
          "★ 整页 HTML，校徽只内嵌一份（不发额外请求）")
     c.ok(f"<title>数据详情 · {ui_ai.BRAND}</title>" in html,
          "★ 标题走新外壳那套（数据详情 · 平台名）")
-    c.ok("<a class='aibrand' href='/ai'" in body, "★ 新页头在（平台名可点回首页）")
+    c.ok("<a class='aibrand' href='/'" in body, "★ 新页头在（平台名可点回平台首页）")
     c.ok("<footer><span>河海大学 · 电池实验室</span>" in body, "★ 新页脚在")
     c.ok(body.count('class="wm"') == 1, "★ 水印在（且只有一份）",
          str(body.count('class="wm"')))
-    c.ok("<a class='aiback' href='/ai'>← 返回</a>" in body,
-         "★ active='/' → 页头出现「← 返回」")
+    c.ok("<a class='aiback' href='/'>← 返回</a>" in body,
+         "★ 家族子页 → 页头出现「← 返回」（回门户）")
     # ---- ② 旧外壳的痕迹一个不留 ----
     c.ok("BatteryLab 数据控制台" not in html, "★ 旧页头那句「BatteryLab 数据控制台」不在了")
     c.ok("BatteryLab 控制台 v" not in html, "★ 旧页脚那句也随旧外壳一起走了")
@@ -3013,7 +3013,7 @@ def test_data_and_reports() -> int:
         if not wait_up(base):
             c.ok(False, "服务起不来"); return c.report()
         print(BAR); print("㉑ 数据页套壳 / 报告页"); print(BAR)
-        code, home = get(base + "/")
+        code, home = get(base + "/neware/data")
         c.ok(code == 200, "数据页 200", str(code))
         c.ok(ui_ai.BRAND in home, "★ 数据页用了新外壳（新品牌名）")
         c.ok("只读界面" in home and "不会对测试机发任何命令" in home,

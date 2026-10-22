@@ -283,11 +283,15 @@ def top_bar(root: Path, active: str) -> str:
         _svc = {"ok": f"服务正常（{_age}更新）",
                 "warn": f"服务更新有点慢（{_age}）",
                 "bad": f"采集程序可能已停（{_age}）"}.get(age_cls, "服务状态未知")
-    back = "" if active == "/ai" else "<a class='aiback' href='/ai'>← 返回</a>"
+    back = "" if active in ("/portal", "/neware", "/donghua") else "<a class='aiback' href='/'>← 返回</a>"
+    _nw = active in ("/neware", "/ai", "/reports", "/dataset") or active.startswith("/neware/")
+    _dh = active.startswith("/donghua")
+    famtabs = (f"<a class='famtab{' on' if _nw else ''}' href='/neware'>新威</a>"
+               f"<a class='famtab{' on' if _dh else ''}' href='/donghua'>东华</a>")
     return (f"<div class='aitop'><div class='aiside'>{back}"
-            f"<a class='aibrand' href='/ai' title='回到首页'>"
+            f"<a class='aibrand' href='/' title='回到平台首页'>"
             f"<span class='seal' role='img' aria-label='河海大学校徽'></span>"
-            f"<b>{_esc(BRAND)}</b></a></div>"
+            f"<b>{_esc(BRAND)}</b></a>{famtabs}</div>"
             f"<div class='aihint'><span class='dot{cls}'></span>"
             f"<span>{_esc(_svc)}</span>"
             f"<span>数据截至 {_esc(human_ts(st.get('updated_at')))}</span></div></div>")
@@ -310,7 +314,17 @@ def shell(root: Path, title: str, active: str, body: str, extra_css: str = "") -
     extra_css：该页专属样式（见 ⑥），拼在外壳样式**之后**再整体渲染；
     首页传 HOME_CSS。默认空串 = 只要外壳样式。
     """
-    css = (SHELL_CSS + extra_css).replace("__SEAL__", _c().seal_uri())
+    fam = ""
+    if active == "/neware" or active == "/ai" or active in ("/reports", "/dataset") or active.startswith("/neware/"):
+        fam = "neware"
+    elif active == "/donghua" or active.startswith("/donghua/"):
+        fam = "donghua"
+    css = (SHELL_CSS + FAMILY_CSS + extra_css).replace("__SEAL__", _c().seal_uri())
+    if fam:
+        body = (f"<div class='famwrap'><aside class='famside'>"
+                f"<div class='famname'>{'新威' if fam == 'neware' else '东华'}</div>"
+                f"{_family_links(fam, active)}</aside>"
+                f"<main class='fammain'>{body}</main></div>")
     return PAGE.format(title=_esc(title), css=css, top=top_bar(root, active),
                        body=body, BRAND=_esc(BRAND)).encode("utf-8")
 
@@ -1263,7 +1277,7 @@ def render_ai_home(root: Path, share_dir) -> bytes:
         f"<button id='airecstop' type='button' class='btn'>结束</button>"
         f"</div></div>"
         f"<script>{home_js()}</script>")
-    return shell(root, BRAND, "/ai", body, extra_css=HOME_CSS)
+    return shell(root, BRAND, "/neware", body, extra_css=HOME_CSS)
 
 
 # ---------------------------------------------------------------------------
@@ -1898,7 +1912,7 @@ def render_ai_run(root: Path, share_dir, query: dict) -> bytes:
         f"<div id='ailink' class='ailink'></div>"
         f"<button type='button' class='aijump' id='aijump' onclick='aiJump()'>↓ 回到最新</button>"
         f"<script>var AIMODS = {_aimods_json()};{run_js()}</script>")
-    return shell(root, "电芯 SOH 分析进度", "/ai", body, extra_css=RUN_CSS)
+    return shell(root, "电芯 SOH 分析进度", "/neware", body, extra_css=RUN_CSS)
 
 
 # ---------------------------------------------------------------------------
@@ -1937,4 +1951,139 @@ def render_reports(root: Path, share_dir) -> bytes:
         body = (f"<h1>历史报告</h1><div class='airunsum'>{_cnt}</div>"
                 "<table><tr><th>文件</th><th>生成时间</th><th></th></tr>"
                 + rows + "</table>")
-    return shell(root, "历史报告", "/reports", body, extra_css=REPORTS_CSS)
+    return shell(root, "历史报告", "/neware/reports", body, extra_css=REPORTS_CSS)
+
+# ============================================================================
+# ⑨ 平台门户 / 家族外壳 / 东华数据集页（2026-10-22 并入）
+# ============================================================================
+DONGHUA_URL = "http://10.201.9.180:8095"
+"""东华工作台原 SPA（运行台/报告库）。端口由 dh_service.sh 管。"""
+
+FAMILY_CSS = """
+/* ---- 家族外壳：顶部切换 + 左侧栏 ---- */
+.famtab{display:inline-block;margin-left:14px;padding:5px 12px;border-radius:999px;
+        font-size:13px;color:var(--mut);text-decoration:none;border:1px solid transparent}
+.famtab:hover{color:var(--accent);background:var(--tint)}
+.famtab.on{color:#fff;background:var(--accent);border-color:var(--accent)}
+.famwrap{display:grid;grid-template-columns:188px minmax(0,1fr);gap:20px;
+         max-width:1100px;margin:10px auto 0;padding:0 24px 40px}
+.famside{position:sticky;top:78px;align-self:start;background:var(--panel);
+         border:1px solid var(--line);border-radius:14px;padding:14px}
+.famname{font-size:13px;font-weight:700;color:var(--ink);letter-spacing:.06em;
+         padding:2px 8px 10px;border-bottom:1px solid var(--line);margin-bottom:8px}
+.famlink{display:block;padding:9px 10px;border-radius:9px;color:var(--fg);
+         text-decoration:none;font-size:14px;margin-top:2px}
+.famlink:hover{background:var(--tint);color:var(--accent)}
+.famlink.on{background:var(--tint);color:var(--accent);font-weight:600}
+.fammain{min-width:0}
+@media(max-width:720px){
+  .famwrap{grid-template-columns:1fr;gap:10px;padding:0 12px 30px}
+  .famside{position:static;display:flex;flex-wrap:wrap;gap:6px;padding:8px}
+  .famname{display:none}
+  .famlink{padding:7px 11px;margin:0}
+  .famtab{margin-left:8px;padding:4px 9px}
+}
+"""
+
+PORTAL_CSS = """
+/* ---- 平台门户 / ---- */
+.porthd{text-align:center;padding:32px 0 4px}
+.porthd h1{font-size:30px;margin:0 0 8px;color:var(--ink)}
+.porthd .sub{color:var(--mut);margin:0}
+.portcards{display:grid;grid-template-columns:1fr 1fr;gap:16px;max-width:920px;margin:28px auto 0}
+.portcard{display:block;background:var(--panel);border:1px solid var(--line);border-radius:16px;
+          padding:26px 26px 22px;text-decoration:none;color:inherit;min-height:172px;
+          transition:border-color .15s ease, transform .15s ease}
+.portcard:hover{border-color:var(--accent);transform:translateY(-2px)}
+.portcard b{display:block;font-size:20px;color:var(--ink)}
+.portcard span{display:block;color:var(--mut);margin:10px 0 20px;line-height:1.8;font-size:13.5px}
+.portcard em{font-style:normal;color:var(--accent);font-size:13px}
+.portact{margin:26px 0 0;text-align:center}
+@media(max-width:720px){.portcards{grid-template-columns:1fr;margin-top:18px}}
+"""
+
+
+def _family_links(fam: str, active: str) -> str:
+    if fam == "neware":
+        items = [("数据集", "/neware/data"), ("报告库", "/neware/reports"), ("智能问答", "/neware")]
+    else:
+        items = [("数据集", "/donghua")]
+    out = "".join(
+        f"<a class='famlink{' on' if active == href else ''}' href='{href}'>{label}</a>"
+        for label, href in items)
+    if fam == "donghua":
+        out += (f"<a class='famlink' href='{DONGHUA_URL}' target='_blank' rel='noopener'>"
+                "打开工作台 ↗</a>")
+    return out
+
+
+def _dh_size(n) -> str:
+    try:
+        n = float(n or 0)
+    except (TypeError, ValueError):
+        return "—"
+    for unit in ("B", "KB", "MB", "GB"):
+        if n < 1024 or unit == "GB":
+            return f"{n:.1f} {unit}" if unit != "B" else f"{int(n)} B"
+        n /= 1024.0
+    return "—"
+
+
+def render_portal(root: Path, share, donghua=None) -> bytes:
+    """平台门户：新威 / 东华两张等权卡。donghua={"online":bool,"roots":int,"scanned_at":str}。"""
+    c = _c()
+    try:
+        n_ds = len(c.load_manifest(root))
+    except Exception:
+        n_ds = 0
+    d = donghua or {}
+    online = bool(d.get("online"))
+    dh_line = (f"服务在线 · {int(d.get('roots') or 0)} 个实验目录"
+               if online else "表征服务未启动")
+    body = f"""
+<div class='porthd'><h1>{_esc(BRAND)}</h1>
+<p class='sub'>两块数据，各走各的路；从这里进。</p></div>
+<div class='portcards'>
+ <a class='portcard' href='/neware'><b>新威 · 循环与 SOH</b>
+  <span>通道循环数据、容量保持率、倍率与 DCIR；单颗电芯详情、SOH 报告、智能问答。</span>
+  <em>{n_ds} 个数据集</em></a>
+ <a class='portcard' href='/donghua'><b>东华 · 电化学表征</b>
+  <span>DH7006B 的 CV / EIS / LSV；STD 与 1% PBSF 对比，30 个角色、37 块报告。</span>
+  <em>{_esc(dh_line)}</em></a>
+</div>
+"""
+    return shell(root, "平台首页 · " + BRAND, "/portal", body, extra_css=PORTAL_CSS)
+
+
+def render_donghua(root: Path, share, catalog=None, datasets=None) -> bytes:
+    """东华数据集页：实验目录 + 已有数据集 + 打开工作台。catalog=None 表示 8095 没连上。"""
+    head = ("<div class='aihero'><h1>东华 · 数据集</h1>"
+            "<p class='sub'>CV / EIS / LSV · STD vs 1% PBSF · 30 个角色</p></div>")
+    act = (f"<p class='portact'><a class='btn' href='{DONGHUA_URL}' target='_blank' "
+           "rel='noopener'>打开工作台（运行台 / 报告库）↗</a></p>")
+    if catalog is None:
+        body = head + ("<div class='banner warn'><b>东华表征服务未启动（8095）。</b>"
+                       "在盒子上运行 <code>bash dh_service.sh start</code> 后刷新本页。</div>")
+        return shell(root, "东华 · 数据集 · " + BRAND, "/donghua", body + act, extra_css=HOME_CSS)
+
+    s = catalog.get("summary") or {}
+    roots = catalog.get("roots") or []
+    rows = "".join(
+        f"<tr><td>{_esc(r.get('type'))}</td><td><code>{_esc(r.get('root'))}</code></td>"
+        f"<td>{int(r.get('files') or 0)}</td><td>{_dh_size(r.get('bytes'))}</td></tr>"
+        for r in roots)
+    ds_rows = "".join(
+        f"<tr><td><b>{_esc(x.get('name'))}</b><br><span class='muted'>{_esc(x.get('id'))}</span></td>"
+        f"<td>{int(x.get('files') or 0)}</td><td>{_dh_size(x.get('bytes'))}</td>"
+        f"<td>{'已缓存' if x.get('raw_cached') else '未缓存'}</td></tr>"
+        for x in (datasets or []))
+    body = head + act + f"""
+<p class='muted'>目录扫描于 {_esc(s.get('scanned_at') or '—')} · {int(s.get('files') or 0)} 个文件
+ / {int(s.get('roots') or 0)} 个实验目录</p>
+<h2>实验目录</h2>
+<table><tr><th>类型</th><th>目录</th><th>文件</th><th>大小</th></tr>{rows}</table>
+<h2>已有数据集</h2>
+<table><tr><th>数据集</th><th>文件</th><th>大小</th><th>原始缓存</th></tr>
+{ds_rows or "<tr><td colspan='4' class='muted'>还没有数据集</td></tr>"}</table>
+"""
+    return shell(root, "东华 · 数据集 · " + BRAND, "/donghua", body, extra_css=HOME_CSS)

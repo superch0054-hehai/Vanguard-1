@@ -436,7 +436,7 @@ def main() -> int:
         if not up:
             return c.report()
 
-        code, home = get(base + "/")
+        code, home = get(base + "/neware/data")
 
         print()
         print(BAR)
