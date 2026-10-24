@@ -25,6 +25,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 import collector as C
+import control_queue as CQ
 import grid_live as G
 from neware_client import NewareError, Transport
 
@@ -53,6 +54,8 @@ class FakeTransport(Transport):
         # ★ 模拟 BTS 长连接半死：命令发得出去，回包是空的。
         self.empty_status = False
         self.empty_inquire = False
+        # 低风险控制的设备回包：默认 ok，可改成 false 测失败路径
+        self.ack = "ok"
         self.calls: list[str] = []
 
     def connect(self) -> None:
@@ -96,6 +99,16 @@ class FakeTransport(Transport):
                     f'<chl devtype="27" devid="188" subdevid="10" chlid="2" '
                     f'testid="{self.testid}" count="{self.uploaded}">'
                     f'{"true" if self.complete else "false"}</chl></list>')
+        elif cmd in ("light", "clearflag"):
+            ch = re.search(r'chlid="(\d+)"', text)
+            chlid = ch.group(1) if ch else "6"
+            body = (f'<cmd>{cmd}_resp</cmd><list count="1">'
+                    f'<{cmd} ip="127.0.0.1" devtype="27" devid="188" subdevid="10" '
+                    f'chlid="{chlid}">{self.ack}</{cmd}></list>')
+        elif cmd == "resetalarm":
+            body = ('<cmd>resetalarm_resp</cmd><list count="1">'
+                    '<resetalarm ip="127.0.0.1" devtype="27" devid="188">'
+                    f'{self.ack}</resetalarm></list>')
         elif cmd == "downloadStepLayer":
             rows = "".join(
                 f'<data startseqid="{i*10}" endseqid="{i*10+9}" stepindex="{i}" '
@@ -890,6 +903,104 @@ def test_live_snapshot_failure(c: Checker) -> None:
          "★★ poll_once 空状态报通讯异常（交给主循环重连）", repr(raised))
 
 
+def test_control_pass(c: Checker) -> None:
+    """低风险控制：collector 用现有连接执行队列；未使能/非法/过期全部拒绝。"""
+    def with_control(enabled: bool):
+        old_enable, old_audit = CQ.ENABLE_FILE, CQ.AUDIT_LOG
+        enable = OUT / "_control_enabled"
+        audit = OUT / "_control.log"
+        CQ.ENABLE_FILE, CQ.AUDIT_LOG = enable, audit
+        if enabled:
+            enable.touch()
+        elif enable.exists():
+            enable.unlink()
+        return old_enable, old_audit
+
+    def restore(old_enable, old_audit):
+        CQ.ENABLE_FILE, CQ.AUDIT_LOG = old_enable, old_audit
+        qdir = OUT / CQ.REQUEST_DIR
+        if qdir.exists():
+            shutil.rmtree(qdir)
+        rdir = OUT / CQ.RESULT_DIR
+        if rdir.exists():
+            shutil.rmtree(rdir)
+
+    # ① 正常执行：点灯
+    old_enable, old_audit = with_control(True)
+    try:
+        fake = FakeTransport()
+        col = make_collector(fake)
+        req = CQ.submit(OUT, {"channel": "27-188-10-6", "action": "light_on",
+                              "confirm": True, "confirmChannel": "27-188-10-6"},
+                        client="127.0.0.9")
+        c.eq(col.control_pass(), 1, "control_pass 消费了 1 条请求")
+        result = CQ.read_result(OUT, req["id"])
+        c.ok(result and result["state"] == "done" and result["ok"] is True,
+             "★ 点灯请求得到设备确认", str(result))
+        c.ok("light" in fake.calls, "用的是现有 NewareClient.light()",
+             str(fake.calls[-3:]))
+        c.ok(not (OUT / CQ.REQUEST_DIR / f"{req['id']}.json").exists(),
+             "执行后请求文件被删掉")
+    finally:
+        restore(old_enable, old_audit)
+
+    # ② 执行端未使能：请求被拒绝，不碰设备
+    old_enable, old_audit = with_control(True)
+    fake = FakeTransport()
+    col = make_collector(fake)
+    req = CQ.submit(OUT, {"channel": "27-188-10-7", "action": "clearflag",
+                          "confirm": True, "confirmChannel": "27-188-10-7"})
+    with_control(False)
+    try:
+        c.eq(col.control_pass(), 1, "未使能轮也处理了队列（写拒绝结果）")
+        result = CQ.read_result(OUT, req["id"])
+        c.ok(result and result["state"] == "refused"
+             and "未使能" in str(result.get("error")),
+             "★ 执行端未使能会拒绝", str(result))
+        c.ok("clearflag" not in fake.calls, "未使能时不发设备命令")
+    finally:
+        restore(old_enable, old_audit)
+
+    # ③ 请求过期：不执行
+    old_enable, old_audit = with_control(True)
+    try:
+        fake = FakeTransport()
+        col = make_collector(fake)
+        req = CQ.submit(OUT, {"channel": "27-188-10-8", "action": "resetalarm",
+                              "confirm": True, "confirmChannel": "27-188-10-8"})
+        p = OUT / CQ.REQUEST_DIR / f"{req['id']}.json"
+        data = json.loads(p.read_text(encoding="utf-8"))
+        data["created_at"] = (datetime.now().astimezone()
+                              - timedelta(seconds=120)).isoformat(timespec="seconds")
+        p.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        col.control_pass()
+        result = CQ.read_result(OUT, req["id"])
+        c.ok(result and result["state"] == "expired",
+             "★ 60 秒未执行的请求会过期", str(result))
+        c.ok("resetalarm" not in fake.calls, "过期请求不碰设备")
+    finally:
+        restore(old_enable, old_audit)
+
+    # ④ 执行端重验通道：console 侧被篡改的请求拒绝
+    old_enable, old_audit = with_control(True)
+    try:
+        fake = FakeTransport()
+        col = make_collector(fake)
+        req = CQ.submit(OUT, {"channel": "27-188-10-6", "action": "light_off",
+                              "confirm": True, "confirmChannel": "27-188-10-6"})
+        p = OUT / CQ.REQUEST_DIR / f"{req['id']}.json"
+        data = json.loads(p.read_text(encoding="utf-8"))
+        data["channel"] = "27-188-10-1"
+        p.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        col.control_pass()
+        result = CQ.read_result(OUT, req["id"])
+        c.ok(result and result["state"] == "refused",
+             "★ collector 重验白名单，不信任 console 写的文件", str(result))
+        c.ok("light" not in fake.calls, "非法通道不发设备命令")
+    finally:
+        restore(old_enable, old_audit)
+
+
 def main() -> int:
     if OUT.exists():
         shutil.rmtree(OUT)
@@ -1034,6 +1145,12 @@ def main() -> int:
     print("⑭ 快照异常自愈（空回包不覆盖好快照；连续两轮断开重连）")
     print(BAR)
     test_live_snapshot_failure(c)
+
+    print()
+    print(BAR)
+    print("⑮ 低风险控制队列（collector 用唯一连接执行）")
+    print(BAR)
+    test_control_pass(c)
 
     print()
     print(BAR)

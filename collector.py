@@ -65,6 +65,7 @@ from neware_client import (
 )
 from probe import soh_preview
 import grid_live
+import control_queue
 
 # ★ 本项目只关心这七颗：10-1~10-4 是实验数据（1/2 长循环、3/4 倍率），10-6/-7/-8 是控制演示通道。
 # ⚠️ 2026-10-03 踩过：手动跑 `--incremental-now` 没带 `--channels`，旧默认是
@@ -1329,6 +1330,116 @@ class Collector:
             log("实时快照已恢复")
         self._last_live_error = message
 
+    # -- 低风险控制队列 -----------------------------------------------------
+
+    def control_pass(self, max_items: int = 5) -> int:
+        """执行控制队列。**只用 self.client**，不新开 BTS 连接。
+
+        与实时快照/状态轮询/数据采集同一个线程串行执行。控制失败不影响采集：
+        每条请求都会得到一个结果文件（done/refused/expired/failed）。
+        """
+        requests = control_queue.pending_requests(self.root)
+        if not requests:
+            return 0
+
+        if self.cfg.dry_run:
+            for req in requests:
+                result = self._control_result(
+                    req, "refused", ok=False, error="dry-run：控制请求不执行")
+                control_queue.finish_request(self.root, req, result)
+                control_queue.audit("refused", req, reason="dry-run")
+            return len(requests)
+
+        # 连接断了就让请求等下一轮重连；超过 60 秒会由过期分支作废。
+        if self.client is None:
+            return 0
+
+        handled = 0
+        for req in requests:
+            if handled >= max_items:
+                break
+
+            if (req.get("_invalid")
+                    or req.get("channel") not in control_queue.CONTROL_CHANNELS
+                    or req.get("action") not in control_queue.CONTROL_ACTIONS):
+                reason = str(req.get("_invalid") or "通道或动作不在白名单")
+                result = self._control_result(req, "refused", ok=False,
+                                              error=reason)
+                control_queue.finish_request(self.root, req, result)
+                control_queue.audit("refused", req, reason=reason)
+                handled += 1
+                continue
+
+            if not control_queue.is_enabled():
+                result = self._control_result(
+                    req, "refused", ok=False, error="控制功能未使能")
+                control_queue.finish_request(self.root, req, result)
+                control_queue.audit("refused", req, reason="not enabled")
+                handled += 1
+                continue
+
+            if control_queue.is_expired(req):
+                result = self._control_result(req, "expired", ok=False,
+                                              error="请求已超过 60 秒，作废")
+                control_queue.finish_request(self.root, req, result)
+                control_queue.audit("expired", req)
+                handled += 1
+                continue
+
+            try:
+                assert self.client is not None
+                ch = parse_channel(str(req["channel"]))
+                action = str(req["action"])
+                if action == "light_on":
+                    resp = self.client.light([ch], on=True)
+                elif action == "light_off":
+                    resp = self.client.light([ch], on=False)
+                elif action == "clearflag":
+                    resp = self.client.clearflag([ch])
+                elif action == "resetalarm":
+                    resp = self.client.resetalarm([ch])
+                else:  # 白名单已挡住；这里防御式兜底
+                    raise control_queue.ControlRequestError(f"未知动作 {action}")
+                ack = NewareClient.parse_ack(resp)
+                ok = bool(ack) and all(row.get("ok") for row in ack)
+                result = self._control_result(
+                    req, "done", ok=ok,
+                    ack=[{"tag": row.get("tag"), "ack": row.get("ack"),
+                          "ok": row.get("ok")} for row in ack],
+                    error=None if ok else "设备回包为 false")
+                control_queue.audit("executed", req, ok=ok)
+            except Exception as exc:  # noqa: BLE001
+                result = self._control_result(
+                    req, "failed", ok=False,
+                    error=f"{type(exc).__name__}: {exc}"[:300])
+                control_queue.audit("failed", req, error=result["error"])
+
+            control_queue.finish_request(self.root, req, result)
+            handled += 1
+
+        control_queue.prune_results(self.root)
+        return handled
+
+    @staticmethod
+    def _control_result(req: dict[str, Any], state: str, *, ok: bool,
+                        ack: list[dict[str, Any]] | None = None,
+                        error: str | None = None) -> dict[str, Any]:
+        return {
+            "id": req.get("id"),
+            "channel": req.get("channel"),
+            "action": req.get("action"),
+            "state": state,
+            "ok": ok,
+            "ack": ack or [],
+            "executed_at": datetime.now().isoformat(timespec="seconds"),
+            "created_at": req.get("created_at"),
+            "expires_after_s": (req.get("expires_after_s")
+                                or control_queue.EXPIRES_AFTER_S),
+            "source": req.get("source"),
+            "client": req.get("client"),
+            "error": error,
+        }
+
     # -- 心跳 -------------------------------------------------------------
 
     def _write_heartbeat(self, statuses: dict[str, str]) -> None:
@@ -1404,6 +1515,8 @@ class Collector:
                         next_live = time.monotonic() + self.cfg.live_interval
                     else:
                         next_live = float("inf")
+                # 低风险控制：排在 live 之后、同一个设备连接串行执行。
+                self.control_pass()
                 if self.cfg.once:
                     log("--once：本轮结束，退出")
                     return 0
