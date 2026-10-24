@@ -50,11 +50,11 @@ keep=""
 RUNTIME_PY="probe.py figures.py report_pack.py report_build.py make_share.py
 collector.py console.py ui_ai.py agent_client.py mcp_actions.py mcp_sync.py agent_evals.py control.py neware_client.py reconcile.py validate.py
 export_review.py dump_raw.py td_ingest.py td_export.py td_health.py asr_once.py report_lease.py
-battery_grid_web.py grid_live.py"
+battery_grid_web.py grid_live.py control_queue.py"
 TESTS="selftest.py selftest_cli.py selftest_collector.py selftest_console.py selftest_donghua.py
 selftest_control.py selftest_export.py selftest_figures.py selftest_make_share.py
 selftest_reconcile.py selftest_report.py selftest_service.py selftest_ui_ai.py
-selftest_validate.py selftest_tdengine.py selftest_battery_grid_web.py"
+selftest_validate.py selftest_tdengine.py selftest_battery_grid_web.py selftest_control_queue.py"
 SHARE_TOOLS_PY="probe.py figures.py report_pack.py report_build.py"
 ASSETS="battery_grid_web.html"
 # 报告脚本（render / validate_paragraphs / compose_paragraphs）**只允许存在一处**：
