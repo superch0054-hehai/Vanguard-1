@@ -40,6 +40,20 @@
     .card-note { color:#dc2626; margin:0 0 12px; font-size:12px }
     .actions { border-top:1px solid #e2e8f0; padding-top:14px; display:flex; justify-content:space-between; align-items:center; gap:10px }
     .updated { color:#64748b; font-size:12px }
+    .ctl { margin-top:26px; border-top:1px solid #dbe3ea; padding-top:18px }
+    .ctl-card { border:1px solid #e2e8f0; border-radius:10px; padding:14px 16px;
+                background:#fff; margin-top:12px }
+    .ctl-row { display:flex; align-items:center; justify-content:space-between;
+               gap:12px; flex-wrap:wrap }
+    .ctl-row h3 { margin:0; font-size:17px; color:#0f172a }
+    .ctl-note { color:#64748b; font-size:12.5px; margin:0 }
+    .ctl-btns { display:flex; gap:8px; flex-wrap:wrap }
+    .ctl-btns button { border:1px solid #2563eb; color:#fff; background:#2563eb;
+                       border-radius:7px; padding:8px 12px; font:inherit; cursor:pointer }
+    .ctl-btns button:disabled { opacity:.5; cursor:not-allowed }
+    .ctl-status { color:#64748b; font-size:12.5px; margin-top:8px; min-height:1.2em }
+    .ctl-disabled { border:1px dashed #cbd5e1; border-radius:10px; padding:14px 16px;
+                    color:#64748b; background:#f8fafc; margin-top:12px }
     .foot { margin-top:24px; color:#64748b; font-size:12px; line-height:1.8 }
     .notice { min-height:21px; color:#b45309; font-size:13px } #notice { margin:18px 0 0; color:#b45309 }
     @media(max-width:1180px) { .grid { grid-template-columns:repeat(2,minmax(0,1fr)) } }
@@ -62,6 +76,11 @@
     </section>
     <div class="section-head"><h2>实时格子</h2><span class="hint" id="last-updated">每 10 秒读取一次采集器快照</span></div>
     <section class="grid" id="cards" aria-label="电池通道列表"></section>
+    <section class="ctl" id="control" aria-label="控制实验通道">
+      <div class="section-head"><h2>控制实验通道</h2>
+        <span class="hint">仅 10-6 / 10-7 / 10-8 · 点灯、清标记、声光复位</span></div>
+      <div id="ctlArea"><div class="ctl-status">正在读取控制配置…</div></div>
+    </section>
     <div class="foot">绿：测试正常运行 · 黄：暂停、停止、完成或实时值缺失 · 红：保护、异常或离线。数据由采集器每 10 秒从设备读取一次并写入快照；本页只读快照，因此刷新页面不会增加设备连接，也不会向设备发送任何命令。SOH 来自相同测试号的已采集摘要，不是实时测量值；暂无摘要时显示 “—”。工步时间来自设备当前工步的相对时间，按“时:分:秒”显示；电压/容量/能量显示协议原值，单位以现场协议配置为准。</div>
   </main>
   <script>
@@ -73,6 +92,119 @@
     const txt = v => v === null || v === undefined || v === "" ? "—" : String(v);
     const value = v => typeof v === "number" ? Number(v.toFixed(4)).toString() : txt(v);
     const labels = { running:"正常运行", warn:"警告 / 已停止", error:"异常", offline:"离线 / 无快照" };
+    const CONTROL_CHANNELS = ["27-188-10-6", "27-188-10-7", "27-188-10-8"];
+    const CONTROL_ACTIONS = [
+      ["light_on", "点灯"], ["light_off", "熄灭"],
+      ["clearflag", "清标记"], ["resetalarm", "声光复位"]
+    ];
+    const ctlBusy = new Map();
+    const ctlText = new Map();
+    const ctlShort = ch => ch.split("-").slice(2).join("-");
+
+    function ctlRender(enabled) {
+      const area = $("ctlArea");
+      area.replaceChildren();
+      if (!enabled) {
+        const box = document.createElement("div");
+        box.className = "ctl-disabled";
+        box.textContent = "控制未启用：需要管理员在盒子上创建 .control_enabled 文件。";
+        area.appendChild(box);
+        return;
+      }
+      CONTROL_CHANNELS.forEach(ch => {
+        const card = document.createElement("div");
+        card.className = "ctl-card";
+        const row = document.createElement("div");
+        row.className = "ctl-row";
+        const left = document.createElement("div");
+        const h = document.createElement("h3");
+        h.textContent = ctlShort(ch);
+        const note = document.createElement("p");
+        note.className = "ctl-note";
+        note.textContent = "低风险演示通道；不提供启动/停止测试。";
+        left.append(h, note);
+        const btns = document.createElement("div");
+        btns.className = "ctl-btns";
+        CONTROL_ACTIONS.forEach(([action, label]) => {
+          const b = document.createElement("button");
+          b.type = "button";
+          b.textContent = label;
+          b.disabled = ctlBusy.get(ch) === action;
+          b.onclick = () => ctlAsk(ch, action, label);
+          btns.appendChild(b);
+        });
+        row.append(left, btns);
+        const status = document.createElement("div");
+        status.className = "ctl-status";
+        status.id = "ctlStatus_" + ch;
+        status.textContent = ctlText.get(ch) || "";
+        card.append(row, status);
+        area.appendChild(card);
+      });
+    }
+
+    function ctlStatus(ch, text) {
+      ctlText.set(ch, text);
+      const el = document.getElementById("ctlStatus_" + ch);
+      if (el) el.textContent = text;
+    }
+
+    async function ctlInit() {
+      try {
+        const r = await fetch("/neware/grid/api/control/config", {cache: "no-store"});
+        const cfg = await r.json();
+        ctlRender(Boolean(cfg.enabled));
+      } catch (e) {
+        ctlRender(false);
+      }
+    }
+
+    async function ctlAsk(ch, action, label) {
+      if (!window.confirm("确认对 " + ctlShort(ch) + " 执行 " + label + "？")) return;
+      ctlBusy.set(ch, action);
+      ctlRender(true);
+      ctlStatus(ch, "已提交，等待采集器执行…");
+      try {
+        const r = await fetch("/neware/grid/api/control", {
+          method: "POST",
+          headers: {"Content-Type": "application/json"},
+          body: JSON.stringify({channel: ch, action: action,
+                                confirm: true, confirmChannel: ch})
+        });
+        const d = await r.json();
+        if (!r.ok || !d.ok) throw new Error(d.error || "提交失败");
+        await ctlPoll(ch, d.id);
+      } catch (e) {
+        ctlStatus(ch, "提交失败：" + e.message);
+      } finally {
+        ctlBusy.delete(ch);
+        ctlRender(true);
+      }
+    }
+
+    async function ctlPoll(ch, id) {
+      for (let i = 0; i < 18; i++) {
+        await new Promise(resolve => setTimeout(resolve, 2000));
+        const r = await fetch("/neware/grid/api/control/result?id=" +
+                              encodeURIComponent(id), {cache: "no-store"});
+        if (!r.ok) continue;
+        const d = await r.json();
+        if (d.state === "queued") {
+          ctlStatus(ch, "已提交，等待采集器执行…");
+          continue;
+        }
+        if (d.state === "done") {
+          ctlStatus(ch, d.ok ? "设备确认成功" : "设备确认失败：" + (d.error || ""));
+          return;
+        }
+        const prefix = {expired: "请求已过期", refused: "请求被拒绝",
+                        failed: "执行失败"}[d.state] || "未完成";
+        ctlStatus(ch, prefix + "：" + (d.error || ""));
+        return;
+      }
+      ctlStatus(ch, "36 秒内没有拿到设备结果；请求会在 60 秒时自动作废。");
+    }
+
     const STEP_LABELS = {
       cc:"恒流充电", dc:"恒流放电", cv:"恒压充电", dv:"恒压放电",
       cccv:"恒流恒压充电", cccd:"恒流恒压放电", pcccv:"电池组恒流恒压",
@@ -156,6 +288,7 @@
     $("refresh").onclick = refresh;
     async function init() {
       render(); await refresh();
+      ctlInit();
       state.timer=setInterval(refresh,REFRESH_MS);
     }
     init();

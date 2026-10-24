@@ -423,6 +423,15 @@ def test_routes() -> int:
         code11, ctlres = get(
             base + "/neware/grid/api/control/result?id=20990101-000000-aaaaaa")
         c.ok(code11 == 404, "★ 结果不存在返回 404，不造状态", str(code11))
+        c.ok("控制实验通道" in grid and "ctlAsk" in grid
+             and "27-188-10-6" in grid and "27-188-10-7" in grid
+             and "27-188-10-8" in grid,
+             "★ 看板底部有 10-6/10-7/10-8 控制区")
+        c.ok("light_on" in grid and "light_off" in grid
+             and "clearflag" in grid and "resetalarm" in grid,
+             "★ 控制区只有四个低风险动作")
+        c.ok("ctlAsk('stop'" not in grid and "ctlAsk('start'" not in grid,
+             "★ 控制区没有 start/stop")
         old_stamp = (datetime.now().astimezone()
                      - timedelta(seconds=120)).isoformat(timespec="seconds")
         grid_live.write_snapshot(DATA, fresh_rows, updated_at=old_stamp)
