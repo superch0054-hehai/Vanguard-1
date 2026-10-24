@@ -332,7 +332,11 @@ def test_portal() -> int:
 def test_routes() -> int:
     c = Checker()
     port = free_port(); base = f"http://127.0.0.1:{port}"
-    proc = start_server(port)
+    # 测试进程固定指向一个不存在的总闸，不依赖盒子当前是否为演示打开控制。
+    disabled_enable = (DATA / "_control_disabled").resolve()
+    if disabled_enable.exists():
+        disabled_enable.unlink()
+    proc = start_server(port, env={"CONTROL_ENABLE_FILE": str(disabled_enable)})
     try:
         if not wait_up(base):
             c.ok(False, "服务起不来"); return c.report()

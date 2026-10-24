@@ -38,7 +38,10 @@ MAX_QUEUE = 20
 MAX_RESULTS = 100
 ID_RE = re.compile(r"\d{8}-\d{6}-[0-9a-f]{6}")
 
-ENABLE_FILE = HERE / ".control_enabled"
+# 默认是 ~/batterylab/.control_enabled；测试可指向一个确定不存在的路径，
+# 避免“盒子上正好为演示打开了总闸”把未使能用例变成假失败。
+ENABLE_FILE = Path(os.environ.get("CONTROL_ENABLE_FILE",
+                                  str(HERE / ".control_enabled")))
 AUDIT_LOG = HERE / "logs" / "control.log"
 
 

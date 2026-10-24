@@ -1179,10 +1179,13 @@ class Handler(BaseHTTPRequestHandler):
         return grid_live.read_snapshots(Path(self.data_dir))
 
     def _serve_control_config(self):
+        statuses = load_status(self.data_dir).get("statuses") or {}
         self._json({
             "enabled": control_queue.is_enabled(),
             "channels": list(control_queue.CONTROL_CHANNELS),
             "actions": list(control_queue.CONTROL_ACTIONS),
+            "channel_status": {ch: statuses.get(ch, "unknown")
+                               for ch in control_queue.CONTROL_CHANNELS},
             "queue_dir": f"data/{control_queue.REQUEST_DIR}",
             "expires_after_s": control_queue.EXPIRES_AFTER_S,
         })

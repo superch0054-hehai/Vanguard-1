@@ -46,6 +46,7 @@
     .ctl-row { display:flex; align-items:center; justify-content:space-between;
                gap:12px; flex-wrap:wrap }
     .ctl-row h3 { margin:0; font-size:17px; color:#0f172a }
+    .ctl-state { margin-left:8px; font-size:11.5px; font-weight:500; color:#64748b }
     .ctl-note { color:#64748b; font-size:12.5px; margin:0 }
     .ctl-btns { display:flex; gap:8px; flex-wrap:wrap }
     .ctl-btns button { border:1px solid #2563eb; color:#fff; background:#2563eb;
@@ -99,6 +100,7 @@
     ];
     const ctlBusy = new Map();
     const ctlText = new Map();
+    let ctlStatusMap = {};
     const ctlShort = ch => ch.split("-").slice(2).join("-");
 
     function ctlRender(enabled) {
@@ -119,9 +121,17 @@
         const left = document.createElement("div");
         const h = document.createElement("h3");
         h.textContent = ctlShort(ch);
+        const st = ctlStatusMap[ch] || "unknown";
+        const state = document.createElement("span");
+        state.className = "ctl-state";
+        state.textContent = st === "working" ? "测试中" :
+                            (st === "stop" ? "已停止" : st);
+        h.appendChild(state);
         const note = document.createElement("p");
         note.className = "ctl-note";
-        note.textContent = "低风险演示通道；不提供启动/停止测试。";
+        note.textContent = st === "working"
+          ? "正在跑测试，点灯/熄灭已禁用；不提供启动/停止测试。"
+          : "低风险演示通道；不提供启动/停止测试。";
         left.append(h, note);
         const btns = document.createElement("div");
         btns.className = "ctl-btns";
@@ -129,7 +139,10 @@
           const b = document.createElement("button");
           b.type = "button";
           b.textContent = label;
-          b.disabled = ctlBusy.get(ch) === action;
+          const lightBlocked = st === "working" &&
+                               (action === "light_on" || action === "light_off");
+          b.disabled = lightBlocked || ctlBusy.get(ch) === action;
+          if (lightBlocked) b.title = "通道正在测试，设备会拒绝点灯";
           b.onclick = () => ctlAsk(ch, action, label);
           btns.appendChild(b);
         });
@@ -153,6 +166,7 @@
       try {
         const r = await fetch("/neware/grid/api/control/config", {cache: "no-store"});
         const cfg = await r.json();
+        ctlStatusMap = cfg.channel_status || {};
         ctlRender(Boolean(cfg.enabled));
       } catch (e) {
         ctlRender(false);
