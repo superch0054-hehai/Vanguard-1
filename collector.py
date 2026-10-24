@@ -1346,8 +1346,8 @@ class Collector:
             for req in requests:
                 result = self._control_result(
                     req, "refused", ok=False, error="dry-run：控制请求不执行")
-                control_queue.finish_request(self.root, req, result)
-                control_queue.audit("refused", req, reason="dry-run")
+                self._control_finish(req, result)
+                self._control_audit("refused", req, reason="dry-run")
             return len(requests)
 
         # 连接断了就让请求等下一轮重连；超过 60 秒会由过期分支作废。
@@ -1365,24 +1365,24 @@ class Collector:
                 reason = str(req.get("_invalid") or "通道或动作不在白名单")
                 result = self._control_result(req, "refused", ok=False,
                                               error=reason)
-                control_queue.finish_request(self.root, req, result)
-                control_queue.audit("refused", req, reason=reason)
+                self._control_finish(req, result)
+                self._control_audit("refused", req, reason=reason)
                 handled += 1
                 continue
 
             if not control_queue.is_enabled():
                 result = self._control_result(
                     req, "refused", ok=False, error="控制功能未使能")
-                control_queue.finish_request(self.root, req, result)
-                control_queue.audit("refused", req, reason="not enabled")
+                self._control_finish(req, result)
+                self._control_audit("refused", req, reason="not enabled")
                 handled += 1
                 continue
 
             if control_queue.is_expired(req):
                 result = self._control_result(req, "expired", ok=False,
                                               error="请求已超过 60 秒，作废")
-                control_queue.finish_request(self.root, req, result)
-                control_queue.audit("expired", req)
+                self._control_finish(req, result)
+                self._control_audit("expired", req)
                 handled += 1
                 continue
 
@@ -1407,18 +1407,33 @@ class Collector:
                     ack=[{"tag": row.get("tag"), "ack": row.get("ack"),
                           "ok": row.get("ok")} for row in ack],
                     error=None if ok else "设备回包为 false")
-                control_queue.audit("executed", req, ok=ok)
+                self._control_audit("executed", req, ok=ok)
             except Exception as exc:  # noqa: BLE001
                 result = self._control_result(
                     req, "failed", ok=False,
                     error=f"{type(exc).__name__}: {exc}"[:300])
-                control_queue.audit("failed", req, error=result["error"])
+                self._control_audit("failed", req, error=result["error"])
 
-            control_queue.finish_request(self.root, req, result)
+            self._control_finish(req, result)
             handled += 1
 
         control_queue.prune_results(self.root)
         return handled
+
+    def _control_finish(self, req: dict[str, Any],
+                        result: dict[str, Any]) -> None:
+        """结果写不进去也只能记日志，绝不让主循环崩、更不允许下一轮重发命令。"""
+        try:
+            control_queue.finish_request(self.root, req, result)
+        except Exception as exc:      # noqa: BLE001
+            log(f"控制结果写入失败（请求 {req.get('id')}）：{exc}", "ERROR")
+
+    @staticmethod
+    def _control_audit(event: str, req: dict[str, Any], **detail: Any) -> None:
+        try:
+            control_queue.audit(event, req, **detail)
+        except Exception as exc:      # noqa: BLE001
+            log(f"控制审计写入失败（{event} / {req.get('id')}）：{exc}", "ERROR")
 
     @staticmethod
     def _control_result(req: dict[str, Any], state: str, *, ok: bool,

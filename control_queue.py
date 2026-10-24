@@ -192,14 +192,16 @@ def write_result(data_dir: Path, result: dict[str, Any]) -> Path:
 
 def finish_request(data_dir: Path, request: dict[str, Any],
                    result: dict[str, Any]) -> None:
-    """先写结果，再删请求；结果可见时请求一定不再会被执行。"""
-    write_result(data_dir, result)
+    """写结果并**保证**删掉请求；结果写失败也不能让设备命令下一轮重发。"""
     rid = str(request.get("id") or result.get("id") or "")
     p = Path(request.get("_path") or Path(data_dir) / REQUEST_DIR / f"{rid}.json")
     try:
-        p.unlink()
-    except FileNotFoundError:
-        pass
+        write_result(data_dir, result)
+    finally:
+        try:
+            p.unlink()
+        except FileNotFoundError:
+            pass
 
 
 def read_result(data_dir: Path, rid: str) -> dict[str, Any] | None:

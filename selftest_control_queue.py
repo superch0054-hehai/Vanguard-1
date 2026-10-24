@@ -111,6 +111,17 @@ class ControlQueueTests(unittest.TestCase):
         self.assertEqual(saved["state"], "done")
         self.assertTrue(saved["ok"])
 
+    def test_finish_removes_request_even_if_result_write_fails(self):
+        req = self.submit()
+        old = cq.write_result
+        cq.write_result = lambda *a, **k: (_ for _ in ()).throw(OSError("disk full"))
+        try:
+            with self.assertRaises(OSError):
+                cq.finish_request(self.root, req, dict(req, state="done", ok=True))
+        finally:
+            cq.write_result = old
+        self.assertFalse((self.root / "control_queue" / f"{req['id']}.json").exists())
+
     def test_status_queued_done_and_missing(self):
         req = self.submit()
         self.assertEqual(cq.status(self.root, req["id"])["state"], "queued")
