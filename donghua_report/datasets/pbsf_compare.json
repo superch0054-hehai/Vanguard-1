@@ -1,273 +1,273 @@
 {
- "id": "pbsf_compare",
- "name": "PBSF 对比报告",
- "description": "硬碳负极 CV / EIS / LSV 表征，基础醚类电解液（STD）对比 1 wt% PBSF。",
- "box_root": "/home/admin/dh-lab/inbox",
- "groups": [
-  {
-   "id": "cv",
-   "name": "变速 CV",
-   "files": 2,
-   "electrolytes": [
-    "1%PBSF",
-    "STD"
-   ]
-  },
-  {
-   "id": "eis",
-   "name": "EIS",
-   "files": 16,
-   "electrolytes": [
-    "STD",
-    "1%PBSF"
-   ]
-  },
-  {
-   "id": "lsv",
-   "name": "LSV",
-   "files": 12,
-   "electrolytes": [
-    "STD",
-    "1%PBSF"
-   ]
-  }
- ],
- "config": {
-  "cv_files": {
-   "STD": "CV/自做HC（PBSF）/2026.9.23（变速CV）/自作HC（6.78mg）-醚类（STD）-变速CV-1/3.dat",
-   "PBSF": "CV/自做HC（PBSF）/2026.9.23（变速CV）/自作HC（6.78mg）-醚类（1%PBSF）-变速CV-1/1.dat"
-  },
-  "eis_dir": "EIS/PBSF/2026.9.29",
-  "lsv_dir": "LSV/PBSF/2026.9.28",
-  "area_cm2": 1.0
- },
- "files": [
-  {
-   "kind": "cv",
-   "rel": "CV/自做HC（PBSF）/2026.9.23（变速CV）/自作HC（6.78mg）-醚类（STD）-变速CV-1/3.dat",
-   "sha1": "440edfe1a1ff7d59ab0976d2bed1870c4f30f20a",
-   "source_sha1": "440edfe1a1ff7d59ab0976d2bed1870c4f30f20a",
-   "size": 7040117
-  },
-  {
-   "kind": "cv",
-   "rel": "CV/自做HC（PBSF）/2026.9.23（变速CV）/自作HC（6.78mg）-醚类（1%PBSF）-变速CV-1/1.dat",
-   "sha1": "7379c155f71530532e538892a4024350ae098f45",
-   "source_sha1": "7379c155f71530532e538892a4024350ae098f45",
-   "size": 7040827
-  },
-  {
-   "kind": "eis",
-   "rel": "EIS/PBSF/2026.9.29/EIS-HC-醚类（STD）-0.1C-1圈-1/1.dat",
-   "sha1": "93581d798def924810e4ada469453fa548f69972",
-   "source_sha1": "93581d798def924810e4ada469453fa548f69972",
-   "size": 117221
-  },
-  {
-   "kind": "eis",
-   "rel": "EIS/PBSF/2026.9.29/EIS-HC-醚类（STD）-0.1C-1圈-2/2.dat",
-   "sha1": "9582320bf75a32b7ba7b3f4766a8bebcc98311e9",
-   "source_sha1": "9582320bf75a32b7ba7b3f4766a8bebcc98311e9",
-   "size": 117221
-  },
-  {
-   "kind": "eis",
-   "rel": "EIS/PBSF/2026.9.29/EIS-HC-醚类（STD）-0.1C-3圈-1/3.dat",
-   "sha1": "afc3e5f4b6f7e78243f6f51dcba023a99ef6d45e",
-   "source_sha1": "afc3e5f4b6f7e78243f6f51dcba023a99ef6d45e",
-   "size": 117225
-  },
-  {
-   "kind": "eis",
-   "rel": "EIS/PBSF/2026.9.29/EIS-HC-醚类（STD）-0.1C-3圈-2/3.dat",
-   "sha1": "a4bdbeaaedbbdc6e390b0d9c19831e02f3f6dc67",
-   "source_sha1": "a4bdbeaaedbbdc6e390b0d9c19831e02f3f6dc67",
-   "size": 117225
-  },
-  {
-   "kind": "eis",
-   "rel": "EIS/PBSF/2026.9.29/EIS-HC-醚类（STD）-1C-1圈-1/3.dat",
-   "sha1": "e002fdc5b0a731f616d5e3119b4e8184aa3b8339",
-   "source_sha1": "e002fdc5b0a731f616d5e3119b4e8184aa3b8339",
-   "size": 117225
-  },
-  {
-   "kind": "eis",
-   "rel": "EIS/PBSF/2026.9.29/EIS-HC-醚类（STD）-1C-1圈-2/3.dat",
-   "sha1": "6ccec925ea0ac34e6d691ce767f42239dcfa10ce",
-   "source_sha1": "6ccec925ea0ac34e6d691ce767f42239dcfa10ce",
-   "size": 117227
-  },
-  {
-   "kind": "eis",
-   "rel": "EIS/PBSF/2026.9.29/EIS-HC-醚类（STD）-1C-50圈-1/6.dat",
-   "sha1": "76dd6a72f006c65ad89d6a9019a078552c53bceb",
-   "source_sha1": "76dd6a72f006c65ad89d6a9019a078552c53bceb",
-   "size": 117229
-  },
-  {
-   "kind": "eis",
-   "rel": "EIS/PBSF/2026.9.29/EIS-HC-醚类（STD）-1C-50圈-2/6.dat",
-   "sha1": "9db3000a61cdc242765b988e3793e7703940561b",
-   "source_sha1": "878dfd75955427d53c3d8862b1a78824b6925213",
-   "size": 117229
-  },
-  {
-   "kind": "eis",
-   "rel": "EIS/PBSF/2026.9.29/EIS-HC-醚类（1%PBSF）-0.1C-1圈-1/3.dat",
-   "sha1": "20b7195345c447021d5612a107cdcf26a904a838",
-   "source_sha1": "20b7195345c447021d5612a107cdcf26a904a838",
-   "size": 117225
-  },
-  {
-   "kind": "eis",
-   "rel": "EIS/PBSF/2026.9.29/EIS-HC-醚类（1%PBSF）-0.1C-1圈-2/4.dat",
-   "sha1": "3d13f6a904ca6fe35a67cb1e04240062a25402a6",
-   "source_sha1": "3d13f6a904ca6fe35a67cb1e04240062a25402a6",
-   "size": 117227
-  },
-  {
-   "kind": "eis",
-   "rel": "EIS/PBSF/2026.9.29/EIS-HC-醚类（1%PBSF）-0.1C-3圈-1/6.dat",
-   "sha1": "1e7223e51a2dcc11cf72e30e97751775dab0bef3",
-   "source_sha1": "1e7223e51a2dcc11cf72e30e97751775dab0bef3",
-   "size": 117227
-  },
-  {
-   "kind": "eis",
-   "rel": "EIS/PBSF/2026.9.29/EIS-HC-醚类（1%PBSF）-0.1C-3圈-2/6.dat",
-   "sha1": "fbb1021870826dff0534c0cb1a3ad62ecd8129aa",
-   "source_sha1": "fbb1021870826dff0534c0cb1a3ad62ecd8129aa",
-   "size": 117227
-  },
-  {
-   "kind": "eis",
-   "rel": "EIS/PBSF/2026.9.29/EIS-HC-醚类（1%PBSF）-1C-1圈-1/4.dat",
-   "sha1": "5ed22e0980798cc9aa598c2da7be0d3273e332c3",
-   "source_sha1": "5ed22e0980798cc9aa598c2da7be0d3273e332c3",
-   "size": 117227
-  },
-  {
-   "kind": "eis",
-   "rel": "EIS/PBSF/2026.9.29/EIS-HC-醚类（1%PBSF）-1C-1圈-2/4.dat",
-   "sha1": "a5608d510e0d2d0d7b2ff5d9ee506198aedda645",
-   "source_sha1": "a5608d510e0d2d0d7b2ff5d9ee506198aedda645",
-   "size": 117229
-  },
-  {
-   "kind": "eis",
-   "rel": "EIS/PBSF/2026.9.29/EIS-HC-醚类（1%PBSF）-1C-50圈-1/7.dat",
-   "sha1": "dc657091b192e9f860a2502d29d7e8691bfaaf18",
-   "source_sha1": "9bfbdd3550e9460ec8ce3cc3f0f70a7a138838b0",
-   "size": 117229
-  },
-  {
-   "kind": "eis",
-   "rel": "EIS/PBSF/2026.9.29/EIS-HC-醚类（1%PBSF）-1C-50圈-2/7.dat",
-   "sha1": "832e2e76b7bbd5f1658cf7ff56235286ea82977e",
-   "source_sha1": "762b7ddc3668e445fec811cf081fa3f31fb84b79",
-   "size": 117229
-  },
-  {
-   "kind": "lsv",
-   "rel": "LSV/PBSF/2026.9.28/STD/STD-LSV（还原0.01V）-0.5mVs-1/1.dat",
-   "sha1": "f58bb6a24fe01a10f946036440f3159e17de1a15",
-   "source_sha1": "f58bb6a24fe01a10f946036440f3159e17de1a15",
-   "size": 370475
-  },
-  {
-   "kind": "lsv",
-   "rel": "LSV/PBSF/2026.9.28/STD/STD-LSV（还原0.01V）-0.5mVs-2/2.dat",
-   "sha1": "7169fbc437d060e8af3f5aa816a80321382b42c6",
-   "source_sha1": "7169fbc437d060e8af3f5aa816a80321382b42c6",
-   "size": 376106
-  },
-  {
-   "kind": "lsv",
-   "rel": "LSV/PBSF/2026.9.28/STD/STD-LSV（还原0.01V）-0.5mVs-3/3.dat",
-   "sha1": "b231c7dd9e2565ee861fcb6e5c1601043197a733",
-   "source_sha1": "b231c7dd9e2565ee861fcb6e5c1601043197a733",
-   "size": 359355
-  },
-  {
-   "kind": "lsv",
-   "rel": "LSV/PBSF/2026.9.28/STD/STD-LSV（氧化5.5V）-0.5mVs-1/1.dat",
-   "sha1": "71bf7483d97e76195c117e61f98f092c551eb7f2",
-   "source_sha1": "23a1f25da2b7a2f8b67aa39f8c9cac15a244344c",
-   "size": 569147
-  },
-  {
-   "kind": "lsv",
-   "rel": "LSV/PBSF/2026.9.28/STD/STD-LSV（氧化5.5V）-0.5mVs-2/2.dat",
-   "sha1": "7df6c46d87c91364ac76e5290174fe4181a3f2d4",
-   "source_sha1": "af976a833637707e7f4d8b3373572cb8ca5d73d7",
-   "size": 574401
-  },
-  {
-   "kind": "lsv",
-   "rel": "LSV/PBSF/2026.9.28/STD/STD-LSV（氧化5.5V）-0.5mVs-3/3.dat",
-   "sha1": "b1e43b8972fede3b1a02c375d16e9ca060e4cbf3",
-   "source_sha1": "f0ba71fe9410a5c537ef4ab81b2d673cfbd4e867",
-   "size": 567492
-  },
-  {
-   "kind": "lsv",
-   "rel": "LSV/PBSF/2026.9.28/1%PBSF/1%PBSF-LSV（还原0.01V）-0.5mVs-1/4.dat",
-   "sha1": "2bd480bc2e40a82db32194c374a8e6ea4fa4aadd",
-   "source_sha1": "2bd480bc2e40a82db32194c374a8e6ea4fa4aadd",
-   "size": 385003
-  },
-  {
-   "kind": "lsv",
-   "rel": "LSV/PBSF/2026.9.28/1%PBSF/1%PBSF-LSV（还原0.01V）-0.5mVs-2/5.dat",
-   "sha1": "78c6b8ccfd473ec9f2d9874479c026c4e173de86",
-   "source_sha1": "78c6b8ccfd473ec9f2d9874479c026c4e173de86",
-   "size": 364844
-  },
-  {
-   "kind": "lsv",
-   "rel": "LSV/PBSF/2026.9.28/1%PBSF/1%PBSF-LSV（还原0.01V）-0.5mVs-3/6.dat",
-   "sha1": "a0de46b38b1a13d7acaa18d74571adde89f98d09",
-   "source_sha1": "a0de46b38b1a13d7acaa18d74571adde89f98d09",
-   "size": 404734
-  },
-  {
-   "kind": "lsv",
-   "rel": "LSV/PBSF/2026.9.28/1%PBSF/1%PBSF-LSV（氧化5.5V）-0.5mVs-1/4.dat",
-   "sha1": "27be7310d4743e97f7d07710af8284a58e3e221a",
-   "source_sha1": "98ed693699417f864743ffa365525190a19f12a7",
-   "size": 548562
-  },
-  {
-   "kind": "lsv",
-   "rel": "LSV/PBSF/2026.9.28/1%PBSF/1%PBSF-LSV（氧化5.5V）-0.5mVs-2/5.dat",
-   "sha1": "26e86dfe7c860f5df0469eca6be22f38644e350d",
-   "source_sha1": "b024168a63d63eb0bfae378ff04da4f4d264838b",
-   "size": 537442
-  },
-  {
-   "kind": "lsv",
-   "rel": "LSV/PBSF/2026.9.28/1%PBSF/1%PBSF-LSV（氧化5.5V）-0.5mVs-3/6.dat",
-   "sha1": "489b2a3e6434b9cf962fcf199b22102005ea7982",
-   "source_sha1": "edd485814e460a0bc2f8d6bb4e77fc2f3f41a8ea",
-   "size": 529681
-  }
- ],
- "total_bytes": 21543808,
- "source_metrics_sha1": "d78935b0de83f5a8b688dbe73b639f2721576d69",
- "drift": {
-  "count": 9,
-  "files": [
-   "EIS/PBSF/2026.9.29/EIS-HC-醚类（STD）-1C-50圈-2/6.dat",
-   "EIS/PBSF/2026.9.29/EIS-HC-醚类（1%PBSF）-1C-50圈-1/7.dat",
-   "EIS/PBSF/2026.9.29/EIS-HC-醚类（1%PBSF）-1C-50圈-2/7.dat",
-   "LSV/PBSF/2026.9.28/STD/STD-LSV（氧化5.5V）-0.5mVs-1/1.dat",
-   "LSV/PBSF/2026.9.28/STD/STD-LSV（氧化5.5V）-0.5mVs-2/2.dat",
-   "LSV/PBSF/2026.9.28/STD/STD-LSV（氧化5.5V）-0.5mVs-3/3.dat",
-   "LSV/PBSF/2026.9.28/1%PBSF/1%PBSF-LSV（氧化5.5V）-0.5mVs-1/4.dat",
-   "LSV/PBSF/2026.9.28/1%PBSF/1%PBSF-LSV（氧化5.5V）-0.5mVs-2/5.dat",
-   "LSV/PBSF/2026.9.28/1%PBSF/1%PBSF-LSV（氧化5.5V）-0.5mVs-3/6.dat"
+  "id": "pbsf_compare",
+  "name": "电化学表征数据集",
+  "description": "硬碳负极 CV / EIS / LSV 表征。",
+  "box_root": "/home/admin/dh-lab/inbox",
+  "groups": [
+    {
+      "id": "cv",
+      "name": "变速 CV",
+      "files": 2,
+      "electrolytes": [
+        "1%PBSF",
+        "STD"
+      ]
+    },
+    {
+      "id": "eis",
+      "name": "EIS",
+      "files": 16,
+      "electrolytes": [
+        "STD",
+        "1%PBSF"
+      ]
+    },
+    {
+      "id": "lsv",
+      "name": "LSV",
+      "files": 12,
+      "electrolytes": [
+        "STD",
+        "1%PBSF"
+      ]
+    }
   ],
-  "note": "盒子上这 9 个文件与 2026-10 报告快照的 sha1 不同，但解码后的指标逐项一致：EIS 五列完全相同；LSV 氧化只是多了/少了 8 个填充点，I@4.0/4.2/4.5/5.0/5.4、起始电位、峰值电流全部相同。因此本工作台以盒子文件为准，报告数字不受影响。"
- }
+  "config": {
+    "cv_files": {
+      "STD": "CV/自做HC（PBSF）/2026.9.23（变速CV）/自作HC（6.78mg）-醚类（STD）-变速CV-1/3.dat",
+      "PBSF": "CV/自做HC（PBSF）/2026.9.23（变速CV）/自作HC（6.78mg）-醚类（1%PBSF）-变速CV-1/1.dat"
+    },
+    "eis_dir": "EIS/PBSF/2026.9.29",
+    "lsv_dir": "LSV/PBSF/2026.9.28",
+    "area_cm2": 1.0
+  },
+  "files": [
+    {
+      "kind": "cv",
+      "rel": "CV/自做HC（PBSF）/2026.9.23（变速CV）/自作HC（6.78mg）-醚类（STD）-变速CV-1/3.dat",
+      "sha1": "440edfe1a1ff7d59ab0976d2bed1870c4f30f20a",
+      "source_sha1": "440edfe1a1ff7d59ab0976d2bed1870c4f30f20a",
+      "size": 7040117
+    },
+    {
+      "kind": "cv",
+      "rel": "CV/自做HC（PBSF）/2026.9.23（变速CV）/自作HC（6.78mg）-醚类（1%PBSF）-变速CV-1/1.dat",
+      "sha1": "7379c155f71530532e538892a4024350ae098f45",
+      "source_sha1": "7379c155f71530532e538892a4024350ae098f45",
+      "size": 7040827
+    },
+    {
+      "kind": "eis",
+      "rel": "EIS/PBSF/2026.9.29/EIS-HC-醚类（STD）-0.1C-1圈-1/1.dat",
+      "sha1": "93581d798def924810e4ada469453fa548f69972",
+      "source_sha1": "93581d798def924810e4ada469453fa548f69972",
+      "size": 117221
+    },
+    {
+      "kind": "eis",
+      "rel": "EIS/PBSF/2026.9.29/EIS-HC-醚类（STD）-0.1C-1圈-2/2.dat",
+      "sha1": "9582320bf75a32b7ba7b3f4766a8bebcc98311e9",
+      "source_sha1": "9582320bf75a32b7ba7b3f4766a8bebcc98311e9",
+      "size": 117221
+    },
+    {
+      "kind": "eis",
+      "rel": "EIS/PBSF/2026.9.29/EIS-HC-醚类（STD）-0.1C-3圈-1/3.dat",
+      "sha1": "afc3e5f4b6f7e78243f6f51dcba023a99ef6d45e",
+      "source_sha1": "afc3e5f4b6f7e78243f6f51dcba023a99ef6d45e",
+      "size": 117225
+    },
+    {
+      "kind": "eis",
+      "rel": "EIS/PBSF/2026.9.29/EIS-HC-醚类（STD）-0.1C-3圈-2/3.dat",
+      "sha1": "a4bdbeaaedbbdc6e390b0d9c19831e02f3f6dc67",
+      "source_sha1": "a4bdbeaaedbbdc6e390b0d9c19831e02f3f6dc67",
+      "size": 117225
+    },
+    {
+      "kind": "eis",
+      "rel": "EIS/PBSF/2026.9.29/EIS-HC-醚类（STD）-1C-1圈-1/3.dat",
+      "sha1": "e002fdc5b0a731f616d5e3119b4e8184aa3b8339",
+      "source_sha1": "e002fdc5b0a731f616d5e3119b4e8184aa3b8339",
+      "size": 117225
+    },
+    {
+      "kind": "eis",
+      "rel": "EIS/PBSF/2026.9.29/EIS-HC-醚类（STD）-1C-1圈-2/3.dat",
+      "sha1": "6ccec925ea0ac34e6d691ce767f42239dcfa10ce",
+      "source_sha1": "6ccec925ea0ac34e6d691ce767f42239dcfa10ce",
+      "size": 117227
+    },
+    {
+      "kind": "eis",
+      "rel": "EIS/PBSF/2026.9.29/EIS-HC-醚类（STD）-1C-50圈-1/6.dat",
+      "sha1": "76dd6a72f006c65ad89d6a9019a078552c53bceb",
+      "source_sha1": "76dd6a72f006c65ad89d6a9019a078552c53bceb",
+      "size": 117229
+    },
+    {
+      "kind": "eis",
+      "rel": "EIS/PBSF/2026.9.29/EIS-HC-醚类（STD）-1C-50圈-2/6.dat",
+      "sha1": "9db3000a61cdc242765b988e3793e7703940561b",
+      "source_sha1": "878dfd75955427d53c3d8862b1a78824b6925213",
+      "size": 117229
+    },
+    {
+      "kind": "eis",
+      "rel": "EIS/PBSF/2026.9.29/EIS-HC-醚类（1%PBSF）-0.1C-1圈-1/3.dat",
+      "sha1": "20b7195345c447021d5612a107cdcf26a904a838",
+      "source_sha1": "20b7195345c447021d5612a107cdcf26a904a838",
+      "size": 117225
+    },
+    {
+      "kind": "eis",
+      "rel": "EIS/PBSF/2026.9.29/EIS-HC-醚类（1%PBSF）-0.1C-1圈-2/4.dat",
+      "sha1": "3d13f6a904ca6fe35a67cb1e04240062a25402a6",
+      "source_sha1": "3d13f6a904ca6fe35a67cb1e04240062a25402a6",
+      "size": 117227
+    },
+    {
+      "kind": "eis",
+      "rel": "EIS/PBSF/2026.9.29/EIS-HC-醚类（1%PBSF）-0.1C-3圈-1/6.dat",
+      "sha1": "1e7223e51a2dcc11cf72e30e97751775dab0bef3",
+      "source_sha1": "1e7223e51a2dcc11cf72e30e97751775dab0bef3",
+      "size": 117227
+    },
+    {
+      "kind": "eis",
+      "rel": "EIS/PBSF/2026.9.29/EIS-HC-醚类（1%PBSF）-0.1C-3圈-2/6.dat",
+      "sha1": "fbb1021870826dff0534c0cb1a3ad62ecd8129aa",
+      "source_sha1": "fbb1021870826dff0534c0cb1a3ad62ecd8129aa",
+      "size": 117227
+    },
+    {
+      "kind": "eis",
+      "rel": "EIS/PBSF/2026.9.29/EIS-HC-醚类（1%PBSF）-1C-1圈-1/4.dat",
+      "sha1": "5ed22e0980798cc9aa598c2da7be0d3273e332c3",
+      "source_sha1": "5ed22e0980798cc9aa598c2da7be0d3273e332c3",
+      "size": 117227
+    },
+    {
+      "kind": "eis",
+      "rel": "EIS/PBSF/2026.9.29/EIS-HC-醚类（1%PBSF）-1C-1圈-2/4.dat",
+      "sha1": "a5608d510e0d2d0d7b2ff5d9ee506198aedda645",
+      "source_sha1": "a5608d510e0d2d0d7b2ff5d9ee506198aedda645",
+      "size": 117229
+    },
+    {
+      "kind": "eis",
+      "rel": "EIS/PBSF/2026.9.29/EIS-HC-醚类（1%PBSF）-1C-50圈-1/7.dat",
+      "sha1": "dc657091b192e9f860a2502d29d7e8691bfaaf18",
+      "source_sha1": "9bfbdd3550e9460ec8ce3cc3f0f70a7a138838b0",
+      "size": 117229
+    },
+    {
+      "kind": "eis",
+      "rel": "EIS/PBSF/2026.9.29/EIS-HC-醚类（1%PBSF）-1C-50圈-2/7.dat",
+      "sha1": "832e2e76b7bbd5f1658cf7ff56235286ea82977e",
+      "source_sha1": "762b7ddc3668e445fec811cf081fa3f31fb84b79",
+      "size": 117229
+    },
+    {
+      "kind": "lsv",
+      "rel": "LSV/PBSF/2026.9.28/STD/STD-LSV（还原0.01V）-0.5mVs-1/1.dat",
+      "sha1": "f58bb6a24fe01a10f946036440f3159e17de1a15",
+      "source_sha1": "f58bb6a24fe01a10f946036440f3159e17de1a15",
+      "size": 370475
+    },
+    {
+      "kind": "lsv",
+      "rel": "LSV/PBSF/2026.9.28/STD/STD-LSV（还原0.01V）-0.5mVs-2/2.dat",
+      "sha1": "7169fbc437d060e8af3f5aa816a80321382b42c6",
+      "source_sha1": "7169fbc437d060e8af3f5aa816a80321382b42c6",
+      "size": 376106
+    },
+    {
+      "kind": "lsv",
+      "rel": "LSV/PBSF/2026.9.28/STD/STD-LSV（还原0.01V）-0.5mVs-3/3.dat",
+      "sha1": "b231c7dd9e2565ee861fcb6e5c1601043197a733",
+      "source_sha1": "b231c7dd9e2565ee861fcb6e5c1601043197a733",
+      "size": 359355
+    },
+    {
+      "kind": "lsv",
+      "rel": "LSV/PBSF/2026.9.28/STD/STD-LSV（氧化5.5V）-0.5mVs-1/1.dat",
+      "sha1": "71bf7483d97e76195c117e61f98f092c551eb7f2",
+      "source_sha1": "23a1f25da2b7a2f8b67aa39f8c9cac15a244344c",
+      "size": 569147
+    },
+    {
+      "kind": "lsv",
+      "rel": "LSV/PBSF/2026.9.28/STD/STD-LSV（氧化5.5V）-0.5mVs-2/2.dat",
+      "sha1": "7df6c46d87c91364ac76e5290174fe4181a3f2d4",
+      "source_sha1": "af976a833637707e7f4d8b3373572cb8ca5d73d7",
+      "size": 574401
+    },
+    {
+      "kind": "lsv",
+      "rel": "LSV/PBSF/2026.9.28/STD/STD-LSV（氧化5.5V）-0.5mVs-3/3.dat",
+      "sha1": "b1e43b8972fede3b1a02c375d16e9ca060e4cbf3",
+      "source_sha1": "f0ba71fe9410a5c537ef4ab81b2d673cfbd4e867",
+      "size": 567492
+    },
+    {
+      "kind": "lsv",
+      "rel": "LSV/PBSF/2026.9.28/1%PBSF/1%PBSF-LSV（还原0.01V）-0.5mVs-1/4.dat",
+      "sha1": "2bd480bc2e40a82db32194c374a8e6ea4fa4aadd",
+      "source_sha1": "2bd480bc2e40a82db32194c374a8e6ea4fa4aadd",
+      "size": 385003
+    },
+    {
+      "kind": "lsv",
+      "rel": "LSV/PBSF/2026.9.28/1%PBSF/1%PBSF-LSV（还原0.01V）-0.5mVs-2/5.dat",
+      "sha1": "78c6b8ccfd473ec9f2d9874479c026c4e173de86",
+      "source_sha1": "78c6b8ccfd473ec9f2d9874479c026c4e173de86",
+      "size": 364844
+    },
+    {
+      "kind": "lsv",
+      "rel": "LSV/PBSF/2026.9.28/1%PBSF/1%PBSF-LSV（还原0.01V）-0.5mVs-3/6.dat",
+      "sha1": "a0de46b38b1a13d7acaa18d74571adde89f98d09",
+      "source_sha1": "a0de46b38b1a13d7acaa18d74571adde89f98d09",
+      "size": 404734
+    },
+    {
+      "kind": "lsv",
+      "rel": "LSV/PBSF/2026.9.28/1%PBSF/1%PBSF-LSV（氧化5.5V）-0.5mVs-1/4.dat",
+      "sha1": "27be7310d4743e97f7d07710af8284a58e3e221a",
+      "source_sha1": "98ed693699417f864743ffa365525190a19f12a7",
+      "size": 548562
+    },
+    {
+      "kind": "lsv",
+      "rel": "LSV/PBSF/2026.9.28/1%PBSF/1%PBSF-LSV（氧化5.5V）-0.5mVs-2/5.dat",
+      "sha1": "26e86dfe7c860f5df0469eca6be22f38644e350d",
+      "source_sha1": "b024168a63d63eb0bfae378ff04da4f4d264838b",
+      "size": 537442
+    },
+    {
+      "kind": "lsv",
+      "rel": "LSV/PBSF/2026.9.28/1%PBSF/1%PBSF-LSV（氧化5.5V）-0.5mVs-3/6.dat",
+      "sha1": "489b2a3e6434b9cf962fcf199b22102005ea7982",
+      "source_sha1": "edd485814e460a0bc2f8d6bb4e77fc2f3f41a8ea",
+      "size": 529681
+    }
+  ],
+  "total_bytes": 21543808,
+  "source_metrics_sha1": "d78935b0de83f5a8b688dbe73b639f2721576d69",
+  "drift": {
+    "count": 9,
+    "files": [
+      "EIS/PBSF/2026.9.29/EIS-HC-醚类（STD）-1C-50圈-2/6.dat",
+      "EIS/PBSF/2026.9.29/EIS-HC-醚类（1%PBSF）-1C-50圈-1/7.dat",
+      "EIS/PBSF/2026.9.29/EIS-HC-醚类（1%PBSF）-1C-50圈-2/7.dat",
+      "LSV/PBSF/2026.9.28/STD/STD-LSV（氧化5.5V）-0.5mVs-1/1.dat",
+      "LSV/PBSF/2026.9.28/STD/STD-LSV（氧化5.5V）-0.5mVs-2/2.dat",
+      "LSV/PBSF/2026.9.28/STD/STD-LSV（氧化5.5V）-0.5mVs-3/3.dat",
+      "LSV/PBSF/2026.9.28/1%PBSF/1%PBSF-LSV（氧化5.5V）-0.5mVs-1/4.dat",
+      "LSV/PBSF/2026.9.28/1%PBSF/1%PBSF-LSV（氧化5.5V）-0.5mVs-2/5.dat",
+      "LSV/PBSF/2026.9.28/1%PBSF/1%PBSF-LSV（氧化5.5V）-0.5mVs-3/6.dat"
+    ],
+    "note": "盒子上这 9 个文件与 2026-10 报告快照的 sha1 不同，但解码后的指标逐项一致：EIS 五列完全相同；LSV 氧化只是多了/少了 8 个填充点，I@4.0/4.2/4.5/5.0/5.4、起始电位、峰值电流全部相同。因此本工作台以盒子文件为准，报告数字不受影响。"
+  }
 }

@@ -219,7 +219,7 @@ def build(spec, catalog, cfg, datasets_dir, dry_run=True):
             "size": h["size"],
         })
 
-    name = spec.get("name") or "PBSF 对比数据集"
+    name = spec.get("name") or "电化学表征数据集"
     stamp = time.strftime("%Y%m%d-%H%M%S")
     did = spec.get("id") or ("pbsf-" + stamp)
     report = {

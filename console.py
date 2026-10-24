@@ -27,6 +27,7 @@ import csv
 import html
 import io
 import json
+import mimetypes
 import os
 import shutil
 import signal
@@ -45,13 +46,11 @@ from figures import (MASS_G, CycleChart, ce_never_healthy, cycles_of, load_steps
                      sp_implausible)
 from make_share import first_cycle_outlier_ratio
 from neware_client import STEPTYPE_NAMES
-import battery_grid_web
+import grid_live
 from probe import soh_preview, bucket_finished, RETENTION_BASELINE_CYCLE   # 口径都出自 probe
 import agent_client
 import mcp_actions
 import ui_ai
-
-GRID = None
 VERSION = "1.0"
 DEFAULT_PORT = 8090
 DEFAULT_DATA_DIR = "./data"
@@ -61,6 +60,13 @@ STEPS_PREVIEW_ROWS = 12
 # 由本控制台作为静态资源提供，所以打开页面的人不需要外网。
 ECHARTS_FILE = Path(__file__).resolve().parent / "echarts.min.js"
 ECHARTS_ROUTE = "/assets/echarts.min.js"
+
+# 东华 SPA 的静态资源；平台用同源代理提供，避免 HTTPS 页面嵌入 HTTP 8095
+# 被浏览器当混合内容拦掉。路径和 ~/batterylab/donghua_report/ 部署结构一致。
+DH_STATIC_DIR = Path(__file__).resolve().parent / "donghua_report" / "app" / "static"
+DH_WORK_PREFIX = "/donghua/workbench"
+DH_API_PREFIX = DH_WORK_PREFIX + "/api/"
+DH_STATIC_PREFIX = DH_WORK_PREFIX + "/static/"
 
 # 指标里我们希望优先展示的几项（顺序即展示顺序）
 KEY_METRICS = [
@@ -1163,15 +1169,137 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def _grid_service(self):
-        """四通道实时看板：只读服务。**token 恒为空** → control_enabled 永远 False。"""
-        global GRID
-        if GRID is None:
-            GRID = battery_grid_web.GridService(
-                os.environ.get("BTS_HOST", "10.201.47.169"),
-                int(os.environ.get("BTS_PORT", "502")),
-                Path(self.data_dir), "")
-        return GRID
+    def _grid_snapshots(self):
+        """四通道看板：**只读采集器写的快照**，平台进程不连接 BTS。
+
+        采集器是 502 的唯一所有者；这里连读文件都不做缓存 —— 文件很小，
+        而且缓存会让“采集器已经停了”更难看出来。
+        """
+        return grid_live.read_snapshots(Path(self.data_dir))
+
+    # -- 东华运行台：同源代理 8095 SPA（HTTPS 平台里不嵌入 HTTP 页面） --------
+
+    def _serve_donghua_frame(self):
+        """给 iframe 的 SPA HTML：资源/API 都改走平台同源前缀，并隐藏自带侧栏。"""
+        p = DH_STATIC_DIR / "index.html"
+        try:
+            text = p.read_text(encoding="utf-8")
+        except OSError as exc:
+            self._send(f"东华工作台页面缺失：{exc}".encode("utf-8"), 500,
+                       "text/plain; charset=utf-8")
+            return
+        text = text.replace('"/static/', '"' + DH_STATIC_PREFIX)
+        text = text.replace("<body>", '<body class="embed">', 1)
+        self._send(text.encode("utf-8"), 200, "text/html; charset=utf-8")
+
+    def _serve_donghua_static(self, rest: str):
+        rel = unquote(rest).lstrip("/")
+        target = (DH_STATIC_DIR / rel).resolve()
+        try:
+            target.relative_to(DH_STATIC_DIR.resolve())
+        except ValueError:
+            self._json({"error": "not found"}, 404)
+            return
+        if not target.is_file():
+            self._json({"error": "not found"}, 404)
+            return
+        data = target.read_bytes()
+        ctype = mimetypes.guess_type(str(target))[0] or "application/octet-stream"
+        if rel.endswith("app.js"):
+            text = data.decode("utf-8")
+            # SPA 原来把 /api/... 当同源根路径；挂到平台前缀后统一改写。
+            text = ('const API_BASE = "' + DH_WORK_PREFIX + '";\n'
+                    + text.replace('"/api/', 'API_BASE + "/api/'))
+            data = text.encode("utf-8")
+            ctype = "application/javascript; charset=utf-8"
+        self._send(data, 200, ctype)
+
+    def _proxy_donghua_api(self, u, method: str):
+        """把 /donghua/workbench/api/... 原样转给 127.0.0.1:8095/api/...；SSE 流式转发。"""
+        sub = u.path[len(DH_API_PREFIX):]
+        target = "http://127.0.0.1:8095/api/" + sub
+        if u.query:
+            target += "?" + u.query
+        n = 0
+        try:
+            n = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            pass
+        body = self.rfile.read(n) if n > 0 else None
+        headers = {"Accept": self.headers.get("Accept") or "*/*"}
+        if self.headers.get("Content-Type"):
+            headers["Content-Type"] = self.headers["Content-Type"]
+        req = urllib.request.Request(target, data=body, method=method, headers=headers)
+        try:
+            resp = urllib.request.urlopen(req, timeout=300)
+        except urllib.error.HTTPError as exc:
+            data = exc.read()
+            ctype = exc.headers.get("Content-Type") or "text/plain; charset=utf-8"
+            self._send(data, exc.code, ctype)
+            return
+        except Exception as exc:      # noqa: BLE001
+            self._json({"error": f"东华服务不可用：{type(exc).__name__}"}, 502)
+            return
+        ctype = resp.headers.get("Content-Type") or "application/octet-stream"
+        if "text/event-stream" in ctype:
+            self.send_response(resp.status)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("Connection", "keep-alive")
+            self.end_headers()
+            try:
+                while True:
+                    chunk = resp.read(1024)
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+                    self.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError, OSError):
+                pass
+            finally:
+                resp.close()
+            return
+        data = resp.read()
+        if "text/html" in ctype:
+            text = data.decode("utf-8", "replace")
+            text = text.replace('"/api/', '"' + DH_WORK_PREFIX + "/api/")
+            text = text.replace('"/static/', '"' + DH_STATIC_PREFIX)
+            data = text.encode("utf-8")
+        extra = {}
+        if resp.headers.get("Content-Disposition"):
+            extra["Content-Disposition"] = resp.headers["Content-Disposition"]
+        self._send(data, resp.status, ctype, extra)
+
+    def _serve_donghua_workbench(self, job_id: str):
+        ds = _donghua_json("/api/datasets")
+        jobs = _donghua_json("/api/jobs")
+        self._send(ui_ai.render_donghua_workbench(
+            self.data_dir, ds, jobs, job_id=job_id))
+
+    def _serve_donghua_start(self):
+        try:
+            n = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            n = 0
+        raw = self.rfile.read(max(0, n)).decode("utf-8", "replace")
+        f = {k: v[-1] for k, v in parse_qs(raw).items()}
+        dataset_id = (f.get("dataset_id") or "").strip()
+        mock = (f.get("action") or "run") == "mock"
+        if not dataset_id:
+            self._serve_donghua_workbench_error("请先选择数据集。")
+            return
+        res, err = _donghua_post("/api/jobs", {"dataset_id": dataset_id, "mock": mock})
+        jid = str((res or {}).get("id") or "")
+        if err or not jid:
+            self._serve_donghua_workbench_error(err or "东华服务没有返回任务号。")
+            return
+        self._redirect(DH_WORK_PREFIX + "?job=" + quote(jid))
+
+    def _serve_donghua_workbench_error(self, message: str):
+        ds = _donghua_json("/api/datasets")
+        jobs = _donghua_json("/api/jobs")
+        self._send(ui_ai.render_donghua_workbench(
+            self.data_dir, ds, jobs, error=message))
 
     def _serve_donghua_form(self, build: bool):
         """东华数据集页的表单：预检（preview）或保存（build），都代理到 8095。"""
@@ -1477,20 +1605,32 @@ class Handler(BaseHTTPRequestHandler):
             self._send(render_home(self.data_dir, self.share_dir))
         elif path in ("/neware/grid", "/neware/grid/"):
             try:
-                html = Path(__file__).with_name("battery_grid_web.html").read_bytes()
-            except OSError as exc:
+                grid_page = ui_ai.render_grid(Path(self.data_dir))
+            except (OSError, ValueError) as exc:
                 self._send(f"看板页面缺失：{exc}".encode("utf-8"), 500,
                            "text/plain; charset=utf-8")
                 return
-            self._send(html, 200, "text/html; charset=utf-8")
+            self._send(grid_page, 200, "text/html; charset=utf-8")
         elif path == "/neware/grid/api/battery-list":
-            self._json(self._grid_service().snapshots())
+            self._json(self._grid_snapshots())
         elif path == "/neware/grid/api/config":
-            self._json({"channels": list(battery_grid_web.CHANNEL_LIST),
-                        "controlEnabled": False, "refreshMs": 5000})
+            self._json({"channels": list(grid_live.LIVE_CHANNELS),
+                        "controlEnabled": False, "refreshMs": 10000,
+                        "source": "collector", "staleAfterS": grid_live.STALE_AFTER_S})
         elif path == "/neware/reports":
             # ★ 报告页：列出共享目录里已有的产物（只读，不生成任何东西）。
             self._send(ui_ai.render_reports(self.data_dir, self.share_dir))
+        elif path == "/donghua/chat":
+            self._send(ui_ai.render_donghua_chat(
+                Path(self.data_dir), _donghua_json("/api/datasets")))
+        elif path in (DH_WORK_PREFIX, DH_WORK_PREFIX + "/"):
+            self._serve_donghua_workbench(q.get("job", ""))
+        elif path == DH_WORK_PREFIX + "/frame":
+            self._serve_donghua_frame()
+        elif path.startswith(DH_STATIC_PREFIX):
+            self._serve_donghua_static(path[len(DH_STATIC_PREFIX):])
+        elif path.startswith(DH_API_PREFIX):
+            self._proxy_donghua_api(u, "GET")
         elif path == "/donghua/reports":
             jobs = _donghua_json("/api/jobs")
             self._send(ui_ai.render_donghua_reports(self.data_dir, self.share_dir, jobs))
@@ -1603,6 +1743,12 @@ class Handler(BaseHTTPRequestHandler):
                 pass
             self._json({"error": "not found"}, 404)
             return
+        if u0.path == DH_WORK_PREFIX + "/start":
+            self._serve_donghua_start()
+            return
+        if u0.path.startswith(DH_API_PREFIX):
+            self._proxy_donghua_api(u0, "POST")
+            return
         if u0.path == "/donghua/preview":
             self._serve_donghua_form(False)
             return
@@ -1680,6 +1826,13 @@ class Handler(BaseHTTPRequestHandler):
         self._send(render_home(
             self.data_dir, self.share_dir,
             f"{head}\n\n{out.strip()[:1500]}"))
+
+    def do_DELETE(self):
+        u = urlparse(self.path)
+        if u.path.startswith(DH_API_PREFIX):
+            self._proxy_donghua_api(u, "DELETE")
+            return
+        self._json({"error": "not found"}, 404)
 
 
 def run_make_share(data_dir: Path, share_dir: Path) -> tuple[bool, str]:

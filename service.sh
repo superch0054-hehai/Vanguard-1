@@ -83,7 +83,10 @@ start_console() {
     KEY="${CONSOLE_TLS_KEY:-$DIR/console.key}"
     # 语音排查用：默认开着（只留最近 5 段、只在盒子本地）；排查完把这行删掉即可。
     export ASR_DEBUG_DIR="${ASR_DEBUG_DIR:-$DIR/logs/asr_debug}"
-    TLS_ARGS=()
+    # ★ 8091 明文口**始终开**：它是 QwenPaw / MCP 的固定注册地址。
+    #   有证书时 8090=HTTPS（语音要安全上下文）、8091=HTTP；没证书时两个都是 HTTP。
+    #   （2026-10-22 实测：证书上了以后 mcp_sync --check 报 502 —— 它连的是 8090 明文。）
+    TLS_ARGS=(--http-port "${CONSOLE_HTTP_PORT:-8091}")
     if [ -s "$CERT" ] && [ -s "$KEY" ]; then
         TLS_ARGS=(--tls-cert "$CERT" --tls-key "$KEY" --http-port "${CONSOLE_HTTP_PORT:-8091}")
     fi

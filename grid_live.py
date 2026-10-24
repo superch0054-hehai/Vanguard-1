@@ -1,0 +1,227 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""四通道实时快照的读写（**采集器写、页面读**）。
+
+为什么要这一层：现场只有一个进程可以连 BTS 502。`collector.py` 是它 ——
+每 10 秒把四个通道的实时状态写成一份快照，页面只读文件。
+这样网页刷新、多人同时打开、Agent 查询都不会再和采集器抢同一条设备连接。
+
+★ 这个模块**不建立任何网络连接**：`build_snapshot()` 只使用调用方给的 client，
+   `read_snapshots()` 只读磁盘。谁拿它都不能“顺手”去连设备。
+
+口径：
+* 快照里的电压/电流/容量/能量是**协议原值**（与 `battery_grid_web` 一致）；
+* `soh` 来自同通道、同测试号的 `manifest.jsonl` 摘要，不是设备实时测量值；
+* `updated_at` 是采集器**真正读到设备**的时刻；页面按它判断过期，不用页面自己的时间。
+"""
+from __future__ import annotations
+
+import json
+import math
+import os
+import time
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+# 看板固定四通道（用户 2026-10-21 明确：只读 1..4，不启用控制）。
+LIVE_CHANNELS = ("27-188-10-1", "27-188-10-2", "27-188-10-3", "27-188-10-4")
+LIVE_REL = "grid_live.json"
+SCHEMA_VERSION = 1
+# 采集器每 10 秒写一次；连续丢 3 次就明确标过期（免得页面拿旧值当实时值）。
+STALE_AFTER_S = 30
+
+
+def channel_key(row: dict[str, Any]) -> str:
+    return "-".join(str(row.get(k, 0)) for k in ("devtype", "devid", "subdevid", "chlid"))
+
+
+def numeric(value: Any) -> float | None:
+    if value is None or value == "":
+        return None
+    try:
+        number = float(value)
+        return number if math.isfinite(number) else None
+    except (TypeError, ValueError):
+        return None
+
+
+def status_view(raw: str | None) -> str:
+    raw = (raw or "").lower()
+    if raw == "working":
+        return "running"
+    if raw in ("pause", "waitstart", "synctrl", "ligth", "finish", "stop"):
+        return "warn"
+    return "error" if raw in ("protect", "waittimeout") else "offline"
+
+
+def empty_snapshot(key: str, message: str = "", stale: bool = False) -> dict[str, Any]:
+    return dict(channel=key, testId=None, status="offline", deviceStatus="unknown",
+                volt=None, curr=None, cap=None, eng=None, soh=None, stepType=None,
+                stepTimeS=None, cycleId=None, updateAt=None, barcode=None,
+                message=message, stale=stale)
+
+
+def current_soh(data_dir: Path, channel: str, test_id: Any) -> float | None:
+    """只认同通道、同测试号的摘要；同 key 取最后一行（与 manifest 约定一致）。"""
+    if not test_id:
+        return None
+    path = Path(data_dir) / "manifest.jsonl"
+    if not path.is_file():
+        return None
+    result = None
+    try:
+        with path.open("r", encoding="utf-8") as fh:
+            for line in fh:
+                try:
+                    record = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if (record.get("channel") == channel
+                        and str(record.get("testid")) == str(test_id)):
+                    soh = record.get("soh")
+                    result = (numeric(soh.get("capacity_retention_pct"))
+                              if isinstance(soh, dict) and soh.get("available") else None)
+    except OSError:
+        return None
+    return result
+
+
+def build_snapshot(client: Any, data_dir: Path) -> list[dict[str, Any]]:
+    """用**调用方已有的** client 读一次四通道；失败也返回四行（不抛异常）。
+
+    这是采集器主循环里的一个步骤：任何一项读不到都不该把采集服务带崩，
+    所以错误被收成每一行的 `message`，让页面如实显示“离线/实时值缺失”。
+    """
+    from neware_client import NewareError, parse_channel, parse_dev_field
+
+    channels = [parse_channel(key) for key in LIVE_CHANNELS]
+    result = {key: empty_snapshot(key) for key in LIVE_CHANNELS}
+    now_iso = datetime.now().astimezone().isoformat(timespec="seconds")
+    try:
+        statuses = {channel_key(row): row for row in client.parse_status(
+            client.getchlstatus(channels)) if channel_key(row) in result}
+    except (NewareError, ValueError, OSError) as exc:
+        message = f"设备状态读取失败：{type(exc).__name__}"
+        return [empty_snapshot(key, message) for key in LIVE_CHANNELS]
+
+    for key, state in statuses.items():
+        raw = state.get("status") or ""
+        result[key].update(deviceStatus=raw, status=status_view(raw))
+
+    live: dict[str, dict[str, Any]] = {}
+    realtime_failed = False
+    try:
+        for row in client.parse_inquire(client.inquire(channels)):
+            try:
+                channel, aux = parse_dev_field(str(row.get("dev", "")))
+                if channel.key in result and aux == 0:
+                    live[channel.key] = row
+            except ValueError:
+                continue
+    except (NewareError, ValueError, OSError):
+        realtime_failed = True
+
+    try:
+        tests = {channel_key(row): row for row in client.parse_inquiredf(
+            client.inquiredf(channels, 0))}
+    except (NewareError, ValueError, OSError):
+        tests = {}
+
+    for key in LIVE_CHANNELS:
+        state = statuses.get(key)
+        if state is None:
+            result[key]["message"] = "设备未返回此通道状态"
+            continue
+        row = live.get(key)
+        test_id = tests.get(key, {}).get("testid")
+        item = result[key]
+        item.update(testId=test_id, soh=current_soh(data_dir, key, test_id))
+        if row is None:
+            item["message"] = ("实时查询失败；通道状态仍来自设备"
+                               if realtime_failed else "实时数据暂不可读")
+            if item["status"] == "running":
+                item["status"] = "warn"
+            continue
+        item.update(volt=numeric(row.get("voltage")), curr=numeric(row.get("current")),
+                    cap=numeric(row.get("capacity")), eng=numeric(row.get("energy")),
+                    stepType=row.get("step_type"),
+                    # inquire.relativetime = 当前工步已进行秒数（totaltime 是整场测试）
+                    stepTimeS=numeric(row.get("relativetime")),
+                    cycleId=row.get("cycle_id"),
+                    barcode=row.get("barcode") or None, updateAt=now_iso)
+        if item["status"] == "running" and item["volt"] is None:
+            item["status"] = "warn"
+            item["message"] = "电压数据不可读"
+    return [result[key] for key in LIVE_CHANNELS]
+
+
+def _iso_now() -> str:
+    return datetime.now().astimezone().isoformat(timespec="seconds")
+
+
+def _parse_time(value: Any) -> float | None:
+    if not value:
+        return None
+    try:
+        text = str(value).replace("Z", "+00:00")
+        moment = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if moment.tzinfo is None:
+        moment = moment.astimezone()
+    return moment.timestamp()
+
+
+def write_snapshot(data_dir: Path, rows: list[dict[str, Any]],
+                   updated_at: str | None = None,
+                   stale_after_s: int = STALE_AFTER_S) -> Path:
+    """原子写快照；缺的通道补空行，保证页面永远拿到四条。"""
+    root = Path(data_dir)
+    root.mkdir(parents=True, exist_ok=True)
+    by_key = {row.get("channel"): row for row in rows}
+    payload = {
+        "schema_version": SCHEMA_VERSION,
+        "source": "collector",
+        "updated_at": updated_at or _iso_now(),
+        "stale_after_s": int(stale_after_s),
+        "channels": [by_key.get(key) or empty_snapshot(key) for key in LIVE_CHANNELS],
+    }
+    path = root / LIVE_REL
+    tmp = root / f"{LIVE_REL}.{os.getpid()}.tmp"
+    tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(tmp, path)
+    return path
+
+
+def read_snapshots(data_dir: Path, now: float | None = None) -> list[dict[str, Any]]:
+    """读快照并判过期。**任何异常都收成四条离线行**，页面不许因此 500。
+
+    过期时保留最后一次读数（`stale=true` + 每行 message），但状态一律 `offline`
+    —— 页面不能把几分钟前的值画成“现在”。
+    """
+    path = Path(data_dir) / LIVE_REL
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        rows = payload.get("channels") or []
+        by_key = {row.get("channel"): row for row in rows if isinstance(row, dict)}
+        stamp = _parse_time(payload.get("updated_at"))
+        age = None if stamp is None else max(0.0, (time.time() if now is None else now) - stamp)
+        limit = float(payload.get("stale_after_s") or STALE_AFTER_S)
+        stale = age is None or age > limit
+        result = []
+        for key in LIVE_CHANNELS:
+            base = empty_snapshot(key)
+            base.update(by_key.get(key) or {})
+            base["channel"] = key
+            base["stale"] = bool(stale)
+            if stale:
+                base["status"] = "offline"
+                when = "未知" if age is None else f"{int(age)} 秒前"
+                base["message"] = f"实时快照已过期：采集器最近一次读取在 {when}"
+            result.append(base)
+        return result
+    except (OSError, ValueError, TypeError):
+        # 没有快照 = 不是“新鲜但离线”，而是根本没有采集器数据；页面要按过期显示。
+        return [empty_snapshot(key, "采集器还没有发布实时快照", stale=True)
+                for key in LIVE_CHANNELS]

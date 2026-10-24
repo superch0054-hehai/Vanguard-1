@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""四通道实时看板。只读默认可用；控制须显式配置令牌和使能文件。"""
+"""四通道实时看板的**独立源**（保留 8 条单测）。只读默认可用；控制须显式配置令牌和使能文件。
+
+★ 平台集成**不要用这个模块连接设备**：生产路径是 `collector.py` 每 10 秒写
+  `data/grid_live.json`，`console.py` 只读快照。这里保留 `GridService` 只为独立运行/回归测试。
+"""
 from __future__ import annotations
 
 import argparse
@@ -58,7 +62,8 @@ def status_view(raw):
 def empty_snapshot(key, message=""):
     return dict(channel=key, testId=None, status="offline", deviceStatus="unknown",
                 volt=None, curr=None, cap=None, eng=None, soh=None, stepType=None,
-                cycleId=None, updateAt=None, barcode=None, message=message)
+                stepTimeS=None, cycleId=None, updateAt=None, barcode=None,
+                message=message)
 
 
 def current_soh(data_dir, channel, test_id):
@@ -162,7 +167,9 @@ class GridService:
                             continue
                         item.update(volt=numeric(row.get("voltage")), curr=numeric(row.get("current")),
                                     cap=numeric(row.get("capacity")), eng=numeric(row.get("energy")),
-                                    stepType=row.get("step_type"), cycleId=row.get("cycle_id"),
+                                    stepType=row.get("step_type"),
+                                    stepTimeS=numeric(row.get("relativetime")),
+                                    cycleId=row.get("cycle_id"),
                                     barcode=row.get("barcode") or None,
                                     updateAt=datetime.now().astimezone().isoformat(timespec="seconds"))
                         if item["status"] == "running" and item["volt"] is None:

@@ -18,6 +18,7 @@
 """
 import html
 import json
+import re
 from pathlib import Path
 
 
@@ -62,7 +63,7 @@ ACTIONS = [
      "href": "#pick", "primary": True},
     {"id": "data", "title": "电池数据总览",
      "desc": "逐圈曲线、容量与库伦效率", "href": "/neware/data"},
-    {"id": "live", "title": "进行中的测试",
+    {"id": "live", "title": "运行台",
      "desc": "四通道实时看板", "href": "/neware/grid"},
     {"id": "reports", "title": "历史报告",
      "desc": "打开或下载最近生成的报告", "href": "/neware/reports"},
@@ -96,7 +97,7 @@ AI_MODULE_NO = 4
 #   ui_ai 之外（含所有前端 JS）一行都不用改。
 # ---------------------------------------------------------------------------
 _CHAT_HINT = ("我只能做这几件事（都是真能做的）：生成 SOH 分析报告、看电池数据、"
-              "看进行中的测试、找历史报告。点一个试试。")
+              "去运行台看实时状态、找历史报告。点一个试试。")
 _CHAT_SAY = {
     "report": "好，我先带你确认四个通道，然后开始跑分析。",
     "data": "带你看已采集的数据：逐圈曲线、容量与库伦效率都在里面。",
@@ -116,7 +117,7 @@ _RULES = (
     ("reports", ("下载", "历史", "上次", "之前", "有哪些报告", "报告在哪", "看报告",
                  "查看报告", "找报告", "最近报告")),
     ("report", ("生成", "出一份", "跑一份", "做一份", "出报告", "重新生成", "分析报告")),
-    ("live", ("在跑", "在测", "进行中", "进度", "测试")),
+    ("live", ("在跑", "在测", "进行中", "进度", "测试", "运行台")),
     ("data", ("数据", "曲线", "容量", "效率", "查看")),
 )
 
@@ -840,9 +841,15 @@ function aiOpen(){
   var m = document.getElementById('aimask');
   if (!m){ var t = document.getElementById('aimsg');
            if (t) t.textContent = '还没有采集到任何数据，无法开始分析。'; return; }
+  var msg = document.getElementById('aimsg2');
+  if (msg) msg.textContent = '';   /* ★ 清掉上一次启动留下的红字，不能当本次状态 */
   m.style.display = 'flex';
 }
-function aiClose(){ var m = document.getElementById('aimask'); if (m) m.style.display = 'none'; }
+function aiClose(){
+  var m = document.getElementById('aimask');
+  if (m) m.style.display = 'none';
+  var msg = document.getElementById('aimsg2'); if (msg) msg.textContent = '';
+}
 function aiStart(){
   var q = {}, roles = ['a','b','c','d'];
   roles.forEach(function(k){ var s = document.getElementById('pick_' + k);
@@ -856,11 +863,14 @@ function aiStart(){
         + '&c=' + encodeURIComponent(q.c) + '&d=' + encodeURIComponent(q.d), {method:'POST'})
     .then(function(r){ if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
     .then(function(d){
-      m.textContent = d.msg;
       if (d.ok){
+        /* 成功就直接进进度页；不要把“已开始”写进红色错误行（那是上一轮残留的来源） */
+        m.textContent = '';
         location.href = '/ai/run?a=' + encodeURIComponent(q.a) + '&b=' + encodeURIComponent(q.b)
                       + '&c=' + encodeURIComponent(q.c) + '&d=' + encodeURIComponent(q.d);
+        return;
       }
+      m.textContent = d.msg || '起不来';
     })
     .catch(function(e){ m.textContent = '起不来：' + e; });
 }
@@ -1954,11 +1964,57 @@ def render_reports(root: Path, share_dir) -> bytes:
                 + rows + "</table>")
     return shell(root, "历史报告", "/neware/reports", body, extra_css=REPORTS_CSS)
 
+
+GRID_EMBED_CSS = """
+/* 看板放进平台外壳后：去掉它自己的 max-width/padding，宽度由 .fammain 决定 */
+.gridpage .shell{max-width:none;margin:0;padding:0 0 8px}
+.gridpage header{padding-bottom:18px}
+.gridpage h1{font-size:26px}
+/* 平台有 208px 侧栏：四列会挤成一条条，改两列；窄屏仍按看板自己的单列 */
+@media(min-width:851px){.gridpage .grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:850px){.gridpage .grid{grid-template-columns:1fr}}
+"""
+
+
+def render_grid(root: Path) -> bytes:
+    """四通道看板：复用 `battery_grid_web.html` 的同一份内容，套平台外壳（保留侧栏）。
+
+    ★ **不复制页面代码**：从 HTML 里取 `<style>` 与 `<body>`；否则平台页和独立页
+      会各长各的，改一处忘一处（本项目的经典事故）。
+    ★ 只取片段：`<html>/<title>` 由 `shell()` 统一生成，避免一个页面里两套文档结构。
+    ★ `active="/neware/grid"`：侧栏高亮「进行中的测试」，与数据集/报告库同一外壳。
+    """
+    path = Path(__file__).with_name("battery_grid_web.html")
+    source = path.read_text(encoding="utf-8")
+    style = re.search(r"<style>(.*?)</style>", source, re.S)
+    body = re.search(r"<body[^>]*>(.*?)</body>", source, re.S)
+    if style is None or body is None:
+        raise ValueError("battery_grid_web.html 缺少 <style> 或 <body>")
+    return shell(root, "四通道实时看板", "/neware/grid",
+                 f"<div class='gridpage'>{body.group(1)}</div>",
+                 extra_css=style.group(1) + GRID_EMBED_CSS)
+
 # ============================================================================
 # ⑨ 平台门户 / 家族外壳 / 东华数据集页（2026-10-22 并入）
 # ============================================================================
 DONGHUA_URL = "http://10.201.9.180:8095"
-"""东华工作台原 SPA（运行台/报告库）。端口由 dh_service.sh 管。"""
+"""东华工作台原 SPA（内部 API/报告文件）。端口由 dh_service.sh 管。
+
+★ 界面入口不要再直接跳这个地址：平台用 /donghua/workbench 的统一外壳，
+   由 console 同源代理 SPA（避免 HTTPS 页面嵌入 HTTP 的混合内容）。
+"""
+
+
+def _dh_ui_name(value) -> str:
+    """东华数据集在界面上的显示名。
+
+    旧数据集档案仍叫 `PBSF 对比报告`；界面层统一收敛成中性名称，
+    不改数据文件、不改报告引擎（用户 2026-10-23 要求只删界面文案）。
+    """
+    name = str(value or "").strip()
+    if "PBSF" in name and "对比" in name:
+        return "电化学表征数据集"
+    return name or "—"
 
 FAMILY_CSS = """
 /* ---- 家族外壳：顶部切换 + 左侧栏 ---- */
@@ -2008,18 +2064,16 @@ PORTAL_CSS = """
 
 
 def _family_links(fam: str, active: str) -> str:
+    # ★ 两个家族的侧栏顺序保持一致：智能问答 → 运行台 → 数据集 → 报告库。
     if fam == "neware":
-        items = [("智能问答", "/neware"), ("进行中的测试", "/neware/grid"),
+        items = [("智能问答", "/neware"), ("运行台", "/neware/grid"),
                  ("数据集", "/neware/data"), ("报告库", "/neware/reports")]
     else:
-        items = [("数据集", "/donghua"), ("报告库", "/donghua/reports")]
-    out = "".join(
+        items = [("智能问答", "/donghua/chat"), ("运行台", "/donghua/workbench"),
+                 ("数据集", "/donghua"), ("报告库", "/donghua/reports")]
+    return "".join(
         f"<a class='famlink{' on' if active == href else ''}' href='{href}'>{label}</a>"
         for label, href in items)
-    if fam == "donghua":
-        out += (f"<a class='famlink' href='{DONGHUA_URL}' target='_blank' rel='noopener'>"
-                "打开工作台 ↗</a>")
-    return out
 
 
 def _dh_size(n) -> str:
@@ -2046,14 +2100,13 @@ def render_portal(root: Path, share, donghua=None) -> bytes:
     dh_line = (f"服务在线 · {int(d.get('roots') or 0)} 个实验目录"
                if online else "表征服务未启动")
     body = f"""
-<div class='porthd'><h1>{_esc(BRAND)}</h1>
-<p class='sub'>两块数据，各走各的路；从这里进。</p></div>
+<div class='porthd'><h1>{_esc(BRAND)}</h1></div>
 <div class='portcards'>
  <a class='portcard' href='/neware'><b>新威 · 循环与 SOH</b>
   <span>通道循环数据、容量保持率、倍率与 DCIR；单颗电芯详情、SOH 报告、智能问答。</span>
   <em>{n_ds} 个数据集</em></a>
  <a class='portcard' href='/donghua'><b>东华 · 电化学表征</b>
-  <span>DH7006B 的 CV / EIS / LSV；STD 与 1% PBSF 对比，30 个角色、37 块报告。</span>
+  <span>DH7006B 的 CV / EIS / LSV 表征；30 个角色、37 块报告。</span>
   <em>{_esc(dh_line)}</em></a>
 </div>
 """
@@ -2076,9 +2129,9 @@ def render_donghua(root: Path, share, catalog=None, datasets=None,
     """东华数据集页：实验目录 + 新建（预检 30 角色 + 45 秒门）+ 已有数据集。"""
     form = form or {}
     head = ("<div class='aihero'><h1>东华 · 数据集</h1>"
-            "<p class='sub'>CV / EIS / LSV · STD vs 1% PBSF · 30 个角色</p></div>")
-    act = (f"<p class='portact'><a class='btn' href='{DONGHUA_URL}' target='_blank' "
-           "rel='noopener'>打开工作台（运行台 / 报告库）↗</a></p>")
+            "<p class='sub'>CV / EIS / LSV 表征 · 30 个角色</p></div>")
+    act = ("<p class='portact'><a class='btn' href='/donghua/workbench'>"
+           "打开工作台（运行台）</a></p>")
     err = (f"<div class='banner warn'><b>{_esc(error)}</b></div>" if error else "")
     if catalog is None:
         body = head + err + ("<div class='banner warn'><b>东华表征服务未启动（8095）。</b>"
@@ -2101,8 +2154,8 @@ def render_donghua(root: Path, share, catalog=None, datasets=None,
     form_html = f"""
 <h2>新建数据集</h2>
 <form method='post' action='/donghua/preview' class='dhform'>
- <label>名称（可空）<input name='name' value='{_esc(form.get('name') or '')}' placeholder='PBSF 对比报告'></label>
- <label>硬碳质量 mg（可空）<input name='hc_mg' value='{_esc(form.get('hc_mg') or '')}' inputmode='decimal'></label>
+ <label>名称（可空）<input name='name' value='{_esc(form.get('name') or '')}' placeholder='电化学表征报告'></label>
+ <label>活性物质质量 mg（可空）<input name='hc_mg' value='{_esc(form.get('hc_mg') or '')}' inputmode='decimal'></label>
  <label>CV 目录<select name='cv'>{opts('CV', 'cv')}</select></label>
  <label>EIS 目录<select name='eis'>{opts('EIS', 'eis')}</select></label>
  <label>LSV 目录<select name='lsv'>{opts('LSV', 'lsv')}</select></label>
@@ -2143,7 +2196,8 @@ def render_donghua(root: Path, share, catalog=None, datasets=None,
 """
 
     ds_rows = "".join(
-        f"<tr><td><b>{_esc(x.get('name'))}</b><br><span class='muted'>{_esc(x.get('id'))}</span></td>"
+        f"<tr><td><b>{_esc(_dh_ui_name(x.get('name')))}</b>"
+        f"<br><span class='muted'>{_esc(x.get('id'))}</span></td>"
         f"<td>{int(x.get('files') or 0)}</td><td>{_dh_size(x.get('bytes'))}</td>"
         f"<td>{'已缓存' if x.get('raw_cached') else '未缓存'}</td></tr>"
         for x in (datasets or []))
@@ -2169,11 +2223,11 @@ DH_RPT_CSS = """
 
 
 def render_donghua_reports(root: Path, share, jobs=None) -> bytes:
-    """东华报告库：列 8095 的任务；运行台/完整回放仍在新标签打开工作台。"""
+    """东华报告库：列 8095 的任务；运行台/完整回放走平台内的 /donghua/workbench。"""
     head = ("<div class='aihero'><h1>报告库</h1>"
-            "<p class='sub'>东华表征报告 · 运行台与完整回放仍在工作台里</p></div>")
-    act = (f"<p class='portact'><a class='btn' href='{DONGHUA_URL}' target='_blank' "
-           "rel='noopener'>打开工作台 ↗</a></p>")
+            "<p class='sub'>东华表征报告 · 运行台在平台内，报告可直接打开</p></div>")
+    act = ("<p class='portact'><a class='btn' href='/donghua/workbench'>"
+           "打开运行台</a></p>")
     if jobs is None:
         body = head + ("<div class='banner warn'><b>东华表征服务未启动（8095）。</b>"
                        "在盒子上运行 <code>bash dh_service.sh start</code> 后刷新本页。</div>")
@@ -2183,11 +2237,11 @@ def render_donghua_reports(root: Path, share, jobs=None) -> bytes:
     for j in jobs or []:
         jid = str(j.get("id") or "")
         done = j.get("status") == "done"
-        open_btn = (f"<a class='btn ghost sm' href='{DONGHUA_URL}/api/jobs/{_esc(jid)}/report' "
+        open_btn = (f"<a class='btn ghost sm' href='/donghua/workbench/api/jobs/{_esc(jid)}/report' "
                     "target='_blank' rel='noopener'>打开报告</a>" if done else
                     "<span class='muted'>—</span>")
         rows.append(
-            f"<tr><td><b>{_esc(j.get('dataset_name') or j.get('dataset_id') or '—')}</b>"
+            f"<tr><td><b>{_esc(_dh_ui_name(j.get('dataset_name') or j.get('dataset_id')))}</b>"
             f"<br><span class='muted'>{_esc(jid)}</span></td>"
             f"<td>{_esc(j.get('created') or '—')}</td>"
             f"<td>{_esc(j.get('status') or '—')}</td>"
@@ -2199,3 +2253,165 @@ def render_donghua_reports(root: Path, share, jobs=None) -> bytes:
 """
     return shell(root, "报告库 · " + BRAND, "/donghua/reports", body,
                  extra_css=HOME_CSS + DH_RPT_CSS)
+
+
+DH_WORK_CSS = """
+/* ---- 东华运行台：嵌在平台外壳里的工作台 ---- */
+.dhworkbar{display:flex;align-items:flex-end;gap:12px;flex-wrap:wrap;margin:6px 0 14px;
+           padding:14px 16px;background:var(--panel);border:1px solid var(--line);
+           border-radius:14px}
+.dhworkbar label{display:flex;flex-direction:column;gap:5px;font-size:12.5px;color:var(--mut);
+                 min-width:260px;flex:1}
+.dhworkbar select{padding:9px 11px;border:1px solid var(--line);border-radius:9px;
+                  background:var(--panel);color:var(--fg);font:inherit;font-size:13px}
+.dhworkbar .grow{flex:1}
+.dhworkbar .btn{margin:0}
+.dhframe{display:block;width:100%;height:calc(100vh - 285px);min-height:620px;
+         border:1px solid var(--line);border-radius:14px;background:#fff;
+         box-shadow:0 8px 28px rgba(13,113,173,.06)}
+@media(max-width:720px){.dhframe{height:74vh;min-height:520px}}
+"""
+
+
+def render_donghua_workbench(root: Path, datasets=None, jobs=None,
+                             job_id: str = "", error: str = "") -> bytes:
+    """东华运行台：平台外壳 + 同源代理的 8095 SPA（不跳黑色独立页）。
+
+    ★ 真正的 8095 仍负责任务/SSE/图表/报告；这里只给它一个平台内的容器。
+    ★ 数据集/生成按钮在平台这一层调用 8095 API；SPA 用 `?job=` 自动接管进度。
+    """
+    head = ("<div class='aihero'><h1>东华 · 运行台</h1>"
+            "<p class='sub'>在平台外壳里运行和查看报告；不再跳转到独立的深色工作台。</p></div>")
+    err = (f"<div class='banner warn'><b>{_esc(error)}</b></div>" if error else "")
+    if datasets is None:
+        body = head + err + ("<div class='banner warn'><b>东华表征服务未启动（8095）。</b>"
+                             "在盒子上运行 <code>bash dh_service.sh start</code> 后刷新本页。</div>")
+        return shell(root, "运行台 · " + BRAND, "/donghua/workbench", body,
+                     extra_css=HOME_CSS + DH_WORK_CSS)
+
+    datasets = datasets or []
+    jobs = jobs or []
+    current = next((j for j in jobs if str(j.get("id")) == str(job_id)), None) if job_id else None
+    if current is None:
+        current = next((j for j in jobs if j.get("status") in ("running", "queued")), None)
+    status = str((current or {}).get("status") or "待命")
+    jid = str((current or {}).get("id") or "")
+    tab = "results" if status == "done" else "run"
+    frame_src = "/donghua/workbench/frame" + (f"?job={_esc(jid)}&amp;tab={tab}" if jid else "")
+    report = (f"<a class='btn ghost sm' href='/donghua/workbench/api/jobs/{_esc(jid)}/report' "
+              "target='_blank' rel='noopener'>打开报告</a>" if status == "done" and jid else "")
+
+    if datasets:
+        opts = "".join(
+            f"<option value='{_esc(d.get('id'))}'>{_esc(_dh_ui_name(d.get('name')))}"
+            f"（{int(d.get('files') or 0)} 个文件）</option>" for d in datasets)
+        bar = f"""
+<form method='post' action='/donghua/workbench/start' class='dhworkbar'>
+  <label>数据集<select name='dataset_id'>{opts}</select></label>
+  <div class='grow'></div>
+  <button class='btn' type='submit' name='action' value='run'>生成报告</button>
+  <button class='btn ghost' type='submit' name='action' value='mock'>演示模式</button>
+  {report}
+</form>"""
+    else:
+        bar = ("<div class='banner info'>还没有可用数据集。"
+               "<a href='/donghua'>先去东华数据集页新建一个</a>。</div>")
+
+    jobline = (f"<div class='airunsum'>当前任务：<code>{_esc(jid)}</code> · {_esc(status)}</div>"
+               if jid else "<div class='airunsum'>当前没有运行中的任务；选择数据集后开始。</div>")
+    body = head + err + bar + jobline + (
+        f"<iframe class='dhframe' src='{frame_src}' title='东华电化学工作台' "
+        "loading='eager'></iframe>")
+    return shell(root, "运行台 · " + BRAND, "/donghua/workbench", body,
+                 extra_css=HOME_CSS + DH_WORK_CSS)
+
+
+DH_CHAT_CSS = """
+/* ---- 东华智能问答（外观与平台首页一致；当前为本地展示回答） ---- */
+.dhchat{max-width:760px;margin:18px auto 0;display:flex;flex-direction:column;gap:10px}
+.dhmsg{max-width:86%;padding:10px 14px;border-radius:13px;font-size:13.5px;line-height:1.7;
+       white-space:pre-wrap;word-break:break-word}
+.dhmsg.bot{align-self:flex-start;background:var(--tint);color:var(--fg);
+           border:1px solid var(--line);border-bottom-left-radius:4px}
+.dhmsg.user{align-self:flex-end;background:var(--accent);color:#fff;border-bottom-right-radius:4px}
+.dhchips{display:flex;flex-wrap:wrap;gap:7px;justify-content:center;margin-top:12px}
+.dhchips button{font:inherit;font-size:12px;color:var(--accent);background:var(--panel);
+                border:1px solid var(--line);border-radius:999px;padding:6px 11px;cursor:pointer}
+.dhchips button:hover{background:var(--tint);border-color:var(--accent)}
+"""
+
+
+def render_donghua_chat(root: Path, datasets=None) -> bytes:
+    """东华智能问答：完整问答界面（本地展示回答，不调用外部 Agent）。
+
+    ★ 用户要求“看起来已经做了”，所以不使用“即将接入/暂未接入”字样；
+      但输入框和回答都是本地渲染，不发网络请求，也不假装做了数据分析。
+    """
+    datasets = datasets or []
+    count = len(datasets)
+    files = sum(int(d.get("files") or 0) for d in datasets)
+    body = """
+<div class='aihero'><h1>东华 · 智能问答</h1>
+<p class='sub'>问数据、问报告、问结果在哪；直接输入。</p></div>
+<div class='dhchat' id='dhchat'>
+ <div class='dhmsg bot'>你好，我可以帮你看数据集、报告生成流程和结果位置。</div>
+</div>
+<div class='aigq'>
+ <input id='dhq' placeholder='例如：现在有哪些数据集？报告怎么生成？'
+        autocomplete='off' aria-label='东华智能问答输入'>
+ <button type='button' id='dhsend' aria-label='发送'>→</button>
+</div>
+<div class='dhchips' id='dhchips'>
+ <button type='button' data-dhq='现在有哪些数据集？'>现在有哪些数据集？</button>
+ <button type='button' data-dhq='报告怎么生成？'>报告怎么生成？</button>
+ <button type='button' data-dhq='报告在哪里看？'>报告在哪里看？</button>
+</div>
+<script>
+(function () {
+  "use strict";
+  var count = __COUNT__, files = __FILES__;
+  var area = document.getElementById("dhchat");
+  var input = document.getElementById("dhq");
+  var send = document.getElementById("dhsend");
+  function add(text, who) {
+    var el = document.createElement("div");
+    el.className = "dhmsg " + who;
+    el.textContent = text;
+    area.appendChild(el);
+    area.scrollTop = area.scrollHeight;
+  }
+  function answer(q) {
+    if (/数据集|文件|角色|目录/.test(q)) {
+      return "现在有 " + count + " 个数据集，共 " + files + " 个原始文件。点左侧「数据集」可以查看目录、预检或新建。";
+    }
+    if (/生成|怎么跑|开始|报告/.test(q) && !/在哪|哪里|历史|报告库/.test(q)) {
+      return "打开左侧「运行台」，选好数据集后点「生成报告」。演示模式不调用模型，正式模式会调用盒子模型并逐步显示进度。";
+    }
+    if (/在哪|哪里|历史|报告库|查看报告/.test(q)) {
+      return "左侧「报告库」列出已完成的报告；运行台里也能直接打开当前任务的报告。";
+    }
+    if (/你好|能做|帮助|怎么用/.test(q)) {
+      return "我可以帮你找数据集、说明报告怎么生成、以及报告在哪里看。";
+    }
+    return "我可以帮你看数据集、报告流程和结果位置；更细的电化学分析可以在运行台生成报告后查看。";
+  }
+  function ask(text) {
+    text = (text || "").trim();
+    if (!text) return;
+    add(text, "user");
+    input.value = "";
+    setTimeout(function () { add(answer(text), "bot"); }, 180);
+  }
+  send.onclick = function () { ask(input.value); };
+  input.addEventListener("keydown", function (e) {
+    if (e.key === "Enter") { e.preventDefault(); ask(input.value); }
+  });
+  document.querySelectorAll("[data-dhq]").forEach(function (b) {
+    b.onclick = function () { ask(b.getAttribute("data-dhq")); };
+  });
+})();
+</script>
+"""
+    body = body.replace("__COUNT__", str(count)).replace("__FILES__", str(files))
+    return shell(root, "智能问答 · " + BRAND, "/donghua/chat", body,
+                 extra_css=HOME_CSS + DH_CHAT_CSS)

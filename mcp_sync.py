@@ -35,8 +35,10 @@ import mcp_actions
 CLIENT_KEY = "lab-actions"
 CLIENT_NAME = "电池平台动作"
 DEFAULT_BASE = "http://127.0.0.1:8088"
-# 我们服务自己的地址（容器要从它的网络里能连到；实测容器 → 盒子 8090 可通）
-DEFAULT_URL = "http://10.201.9.180:8090/mcp"
+# 我们服务自己的地址（容器要从它的网络里能连到；实测容器 → 盒子 8091 可通）
+# ★ 用 8091 而不是 8090：8090 现在可能是 HTTPS（语音输入要在安全上下文里给麦克风），
+#   而 QwenPaw 的 streamable_http 客户端按明文 HTTP 连；8091 是 console 的固定明文入口。
+DEFAULT_URL = "http://10.201.9.180:8091/mcp"
 HTTP_TIMEOUT = 20
 
 

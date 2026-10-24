@@ -190,10 +190,14 @@ def s32c(c: Ctx) -> str:
 
 
 def s32d(c: Ctx) -> str:
+    # ★ 2026-10-23：**两组趋势要分别写**。原来只写 `c.gy` 一组（“随循环呈X趋势”），
+    #   当另一组趋势相反时，这句话对其中一组永远说反 —— 真机实测 S32D 被判
+    #   “数据是增大、正文写减小”，整份报告 rc=1。两组都写出来才与数据一致。
     s = ("以充放电平均电压差 ΔV（充电平均电压与放电平均电压之差）表征电压滞后与极化程度："
          f"两组 ΔV 均值分别为 {num(c.gy.get('dV_mean_mv'), 1)} 与 "
          f"{num(c.gc.get('dV_mean_mv'), 1)} mV，差值为 {signed(c.d.get('dV_diff_mv'), 1)} mV，"
-         f"随循环呈{c.gy.get('dV_trend') or NA}趋势。")
+         f"随循环的变化趋势分别为{c.gy.get('dV_trend') or NA}与"
+         f"{c.gc.get('dV_trend') or NA}。")
     s += (f"能量效率 EE 的初值/末值分别为 {num(c.gy.get('EE_first_pct'))}% / "
           f"{num(c.gy.get('EE_last_pct'))}% 与 {num(c.gc.get('EE_first_pct'))}% / "
           f"{num(c.gc.get('EE_last_pct'))}%，与库伦效率相比{c.gy.get('EE_vs_CE') or NA}。")

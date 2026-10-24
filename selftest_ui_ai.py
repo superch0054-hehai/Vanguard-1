@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """ui_ai.py 的离线测试。复用 selftest_console 的 Checker 与相对路径常量。"""
+import inspect
 import json
 from datetime import datetime, timedelta
 import os
@@ -17,6 +18,7 @@ import urllib.request
 from pathlib import Path
 
 import console
+import grid_live
 import ui_ai
 from selftest_console import (Checker, DATA, SHARE, free_port, get, get_full,
                               make_fake_data, make_fake_share)
@@ -256,19 +258,34 @@ def test_portal() -> int:
                                           "scanned_at": "2026-10-22 19:00"}).decode("utf-8")
     c.ok("新威 · 循环与 SOH" in p and "东华 · 电化学表征" in p,
          "★ 门户两张等权卡都在")
+    c.ok("两块数据，各走各的路" not in p, "★ 门户不再写那句副标题")
     c.ok("href='/neware'" in p and "href='/donghua'" in p,
          "★ 两卡分别进 /neware 与 /donghua")
     c.ok("class='famtabs'" in p and p.index(">东华<") < p.index(">新威<"),
          "★ 顶部切换是分段控件（东华在左、新威在右）")
     c.ok("服务在线" in p and "34 个实验目录" in p,
          "★ 东华状态来自 8095（在线 + 实验目录数）")
+    c.ok("STD 与 1% PBSF" not in p and "CV / EIS / LSV 表征" in p,
+         "★ 门户不再写「STD 与 1% PBSF 对比」")
     home = ui_ai.render_ai_home(DATA, SHARE).decode("utf-8")
     c.ok("famtab" in home and "famlink" in home, "★ 家族页有顶部切换与侧栏")
     c.ok("href='/neware/data'" in home, "★ 侧栏第一节指向数据集")
     dh = ui_ai.render_donghua(DATA, SHARE, None, None).decode("utf-8")
     links = re.findall(r"class='famlink[^']*' href='([^']+)'", home)
     c.ok(links[:4] == ["/neware", "/neware/grid", "/neware/data", "/neware/reports"],
-         "★ 新威侧栏顺序：智能问答 / 进行中的测试 / 数据集 / 报告库", str(links))
+         "★ 新威侧栏顺序：智能问答 / 运行台 / 数据集 / 报告库", str(links))
+    c.ok("进行中的测试" not in home and ">运行台<" in home,
+         "★ 新威侧栏把「进行中的测试」改名为「运行台」")
+    dh_links = re.findall(r"class='famlink[^']*' href='([^']+)'", dh)
+    c.ok(dh_links[:4] == ["/donghua/chat", "/donghua/workbench",
+                          "/donghua", "/donghua/reports"],
+         "★ 东华侧栏顺序与窗口一致：智能问答 / 运行台 / 数据集 / 报告库",
+         str(dh_links))
+    dchat = ui_ai.render_donghua_chat(DATA).decode("utf-8")
+    c.ok("东华 · 智能问答" in dchat and "即将接入" not in dchat
+         and "暂未接入" not in dchat and "id='dhq'" in dchat
+         and "data-dhq" in dchat and "famlink on' href='/donghua/chat'" in dchat,
+         "★ 东华智能问答是完整界面（无占位字样，带示例问题）")
     rj = ui_ai.render_donghua_reports(DATA, SHARE, [
         {"id": "j1", "dataset_name": "PBSF", "status": "done", "created": "10-22 20:44"}
     ]).decode("utf-8")
@@ -287,6 +304,28 @@ def test_portal() -> int:
     c.ok("action='/donghua/preview'" in dh2 and "action='/donghua/build'" in dh2,
          "★ 数据集页有「预检」与「保存」两个表单")
     c.ok("可保存数据集" in dh2, "★ 预检通过且已稳定时出现可保存提示")
+    c.ok("活性物质质量 mg" in dh2 and "硬碳质量" not in dh2,
+         "★ 东华表单把「硬碳质量」改成「活性物质质量」")
+    c.ok("STD vs 1% PBSF" not in dh and "STD vs 1% PBSF" not in dh2,
+         "★ 东华页不再写「STD vs 1% PBSF」")
+    _idx = Path("donghua_report/app/static/index.html").read_text(encoding="utf-8")
+    _js = Path("donghua_report/app/static/app.js").read_text(encoding="utf-8")
+    c.ok("STD vs 1% PBSF" not in _idx and "PBSF 对比" not in _idx,
+         "★ 8095 工作台的对比文案已撤")
+    c.ok("活性物质质量 (mg)" in _idx and "样品质量 (mg)" not in _idx,
+         "★ 8095 工作台也改成「活性物质质量」")
+    c.ok("PBSF 对比报告" not in _js and "分析报告" in _js,
+         "★ 8095 工作台报告标题不再写 PBSF 对比")
+    dsw = [{"id": "pbsf_compare", "name": "PBSF 对比报告", "files": 30}]
+    jobs = [{"id": "j1", "status": "running", "dataset_name": "PBSF 对比报告"}]
+    wb = ui_ai.render_donghua_workbench(DATA, dsw, jobs).decode("utf-8")
+    c.ok("action='/donghua/workbench/start'" in wb
+         and "/donghua/workbench/frame?job=j1" in wb and "<iframe" in wb,
+         "★ 运行台嵌在平台外壳里（iframe + 平台侧栏）")
+    c.ok("famlink on' href='/donghua/workbench'" in wb,
+         "★ 东华侧栏新增「运行台」并高亮")
+    c.ok("电化学表征数据集" in wb and "PBSF 对比报告" not in wb,
+         "★ 运行台显示名不再出现 PBSF 对比报告")
     return c.report()
 
 
@@ -307,6 +346,11 @@ def test_routes() -> int:
         c.ok(code2 == 200 and "27-188-10-1" in home2, "新威数据页 /neware/data 仍能列出数据集")
         code3, grid = get(base + "/neware/grid")
         c.ok(code3 == 200 and "新威电池测试" in grid, "★ /neware/grid 返回四通道看板", str(code3))
+        c.ok("famwrap" in grid and "famlink on' href='/neware/grid'" in grid,
+             "★★ 看板保留平台侧栏，并高亮「运行台」")
+        c.ok(grid.count("<html") == 1 and grid.count("<body") == 1
+             and "<div class='gridpage'>" in grid,
+             "★ 看板内容作为片段嵌进外壳（没有第二套 html/body）")
         code4, cfg = get(base + "/neware/grid/api/config")
         try:
             _cfg = json.loads(cfg)
@@ -315,6 +359,57 @@ def test_routes() -> int:
         c.ok(code4 == 200 and _cfg.get("controlEnabled") is False
              and len(_cfg.get("channels") or []) == 4,
              "★★ 看板 API 只读（controlEnabled=false、四通道）", cfg[:120])
+        c.ok(_cfg.get("refreshMs") == 10000 and _cfg.get("source") == "collector",
+             "★ 看板按 10 秒读采集器快照（refreshMs=10000）", cfg[:120])
+        c.ok("GridService" not in inspect.getsource(console.Handler),
+             "★★ 平台进程不再实例化 GridService（502 只由采集器连接）")
+        stamp = datetime.now().astimezone().isoformat(timespec="seconds")
+        fresh_rows = [dict(grid_live.empty_snapshot(key), status="running",
+                           deviceStatus="working", testId="247", volt=3.42,
+                           curr=-0.2, cap=1.5, eng=2.4, cycleId="55",
+                           stepType="rest", stepTimeS=143.9, updateAt=stamp)
+                      for key in grid_live.LIVE_CHANNELS]
+        grid_live.write_snapshot(DATA, fresh_rows)
+        code5, body5 = get(base + "/neware/grid/api/battery-list")
+        try:
+            live = json.loads(body5)
+        except Exception:
+            live = []
+        c.ok(code5 == 200 and len(live) == 4
+             and live[0]["channel"] == grid_live.LIVE_CHANNELS[0]
+             and live[0]["status"] == "running"
+             and live[0]["testId"] == "247" and live[0]["volt"] == 3.42,
+             "★★ 看板接口读采集器快照（不连设备也拿到四通道实测值）", body5[:160])
+        c.ok(all(row.get("stale") is False for row in live),
+             "新鲜的采集器快照不算过期")
+        c.ok(live and live[0].get("stepTimeS") == 143.9,
+             "★ 快照带工步时间（relativetime 秒）", str(live[0].get("stepTimeS")))
+        c.ok("工步 STEP" in grid and "stepTimeS" in grid and "电流 CURR" not in grid,
+             "★ 实时格子六项参数：SOH/工步+时间/循环/电压/容量/能量，去掉电流")
+        code7, frame = get(base + "/donghua/workbench/frame")
+        c.ok(code7 == 200 and '<body class="embed">' in frame
+             and "/donghua/workbench/static/app.css" in frame
+             and 'href="/static/' not in frame and 'src="/static/' not in frame,
+             "★★ 东华运行台 iframe 走平台同源静态资源（无混合内容）", str(code7))
+        code8, djs = get(base + "/donghua/workbench/static/app.js")
+        c.ok(code8 == 200 and 'const API_BASE = "/donghua/workbench"' in djs
+             and 'API_BASE + "/api/' in djs,
+             "★★ 东华 SPA 的 API 已改写到平台同源前缀", str(code8))
+        code9, dchat = get(base + "/donghua/chat")
+        c.ok(code9 == 200 and "东华 · 智能问答" in dchat
+             and "famlink on' href='/donghua/chat'" in dchat,
+             "★ /donghua/chat 返回统一的问答占位页", str(code9))
+        old_stamp = (datetime.now().astimezone()
+                     - timedelta(seconds=120)).isoformat(timespec="seconds")
+        grid_live.write_snapshot(DATA, fresh_rows, updated_at=old_stamp)
+        code6, body6 = get(base + "/neware/grid/api/battery-list")
+        stale = json.loads(body6)
+        c.ok(code6 == 200 and len(stale) == 4
+             and all(row["stale"] and row["status"] == "offline" for row in stale),
+             "★★ 采集器停写超过 30 秒 → 看板按离线显示", body6[:160])
+        c.ok("过期" in (stale[0].get("message") or ""),
+             "过期提示写明采集器最近一次读取时间", str(stale[0].get("message")))
+        grid_live.write_snapshot(DATA, fresh_rows)
         req = urllib.request.Request(
             base + "/neware/grid/api/channels/27-188-10-1/stop",
             data=b"{}", headers={"Content-Type": "application/json"}, method="POST")
@@ -455,6 +550,7 @@ def test_chat_routing() -> int:
                     ("查看报告", "reports"),
                     ("查看测试", "live"),              # ★ 「查看」不许抢 live
                     ("查看进行中的测试", "live"),
+                    ("看看运行台", "live"),
                     ("在跑的数据", "live")):
         r = ui_ai.chat_reply(q)
         c.ok(want in [a["id"] for a in r["actions"]], f"「{q}」指向 {want}")
@@ -522,6 +618,13 @@ def test_pick_panel() -> int:
          "★ 主卡按钮接线在（onclick='aiPick()' + 函数真存在）")
     c.ok(re.search(r"function aiPick\(\)\s*\{\s*aiOpen\(\)", home) is not None,
          "★ aiPick() 的函数体里确实调了 aiOpen()（钉住接线本身）")
+    _aiopen = re.search(r"function aiOpen\(\)\s*\{(.*?)\n\}", home, re.S)
+    c.ok(_aiopen is not None and "aimsg2" in _aiopen.group(1)
+         and "textContent = ''" in _aiopen.group(1),
+         "★★ 重新打开浮层会清空上一次的红色状态（真机残留过）")
+    _ok_branch = re.search(r"if \(d\.ok\)\{(.*?)return;", home, re.S)
+    c.ok(_ok_branch is not None and "m.textContent = ''" in _ok_branch.group(1),
+         "★ 启动成功不把「已开始」写进红色状态行")
     c.ok("由 Task 5 接上" not in home, "★ Task 3/4 留下的过渡注释已消失")
     return c.report()
 
@@ -1786,8 +1889,9 @@ def add_figures() -> None:
     """造 6 张假图（真产物的名字与位置：<共享目录>/报告任务/图/*.svg）。"""
     fig = SHARE / "报告任务" / "图"
     fig.mkdir(parents=True, exist_ok=True)
+    # ★ 2026-10-23：真实产物现在用规范名（页面角色名只用于配色），夹具照真机写。
     for n in ("对比_长循环", "对比_倍率", "对比_首效VQ", "对比_平均电压",
-              "dQdV_长循环实验样", "dQdV_长循环对比样"):
+              "dQdV_1% Q④", "dQdV_STD"):
         (fig / f"{n}.svg").write_text(
             "<svg xmlns='http://www.w3.org/2000/svg' width='10' height='10'/>", encoding="utf-8")
 

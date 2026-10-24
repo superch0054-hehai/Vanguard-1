@@ -480,6 +480,26 @@ def canonical_labels(labels: dict[str, str]) -> dict[str, str]:
             for k, v in labels.items()}
 
 
+def role_hint(label: str) -> str:
+    """规范名 → 角色名（只用于**配色**，不参与体系/正文判断）。
+
+    为什么需要：报告正文/图名统一用规范名（`1% Q④` / `STD`），但 B5 的
+    “实验样红、对比样蓝”只能靠角色判断。规范名本身不含“实验/对比”，
+    直接传给 `figures.cmp_color()` 会被当成“判不出角色”而按座次配色 ——
+    页面路径（10-1 是实验样）和命令行路径（A 是 STD）就会一红一蓝对调。
+    ★ 认不出（自定义样品名）就原样返回，`figures` 仍按座次兜底。
+    """
+    s = str(label or "").strip()
+    if "实验" in s or "对比" in s:
+        return s
+    up = s.upper().replace(" ", "")
+    if "Q④" in up or "Q4" in up:
+        return "实验样"
+    if up.startswith("STD"):
+        return "对比样"
+    return s
+
+
 def _is_std_q_pair(labels: dict[str, str]) -> bool:
     """这一对样品是不是"基础电解液 STD vs 1% Q④ 添加剂"？
 

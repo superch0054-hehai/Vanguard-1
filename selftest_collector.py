@@ -21,9 +21,11 @@ import shutil
 import subprocess
 import sys
 import time
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import collector as C
+import grid_live as G
 from neware_client import NewareError, Transport
 
 BAR = "=" * 66
@@ -48,6 +50,9 @@ class FakeTransport(Transport):
         self.uploaded = 1200
         self.complete = True
         self.detail_rows = 30
+        # ★ 模拟 BTS 长连接半死：命令发得出去，回包是空的。
+        self.empty_status = False
+        self.empty_inquire = False
         self.calls: list[str] = []
 
     def connect(self) -> None:
@@ -69,18 +74,23 @@ class FakeTransport(Transport):
                     '</middle>')
         elif cmd == "getchlstatus":
             chs = re.findall(r'chlid="(\d+)"', text)
+            if self.empty_status:
+                chs = []
             rows = "".join(
                 f'<status ip="127.0.0.1" devtype="27" devid="188" subdevid="10" '
                 f'chlid="{c}" reservepause="0">{self.status}</status>' for c in chs)
             body = f'<cmd>getchlstatus_resp</cmd><list count="{len(chs)}">{rows}</list>'
         elif cmd == "inquire":
-            body = ('<cmd>inquire_resp</cmd><list count="1">'
-                    f'<inquire dev="27-188-10-2-0" cycle_id="55" step_id="10" '
-                    f'step_type="rest" workstatus="{self.status}" '
-                    f'barcode="{self.barcode}" current="0" voltage="1.5" '
-                    f'capacity="0" energy="0" totaltime="43726" relativetime="143.9" '
-                    f'auxvol="0" open_or_close="0" log_code="0" CPU1="34.7" />'
-                    '</list>')
+            if self.empty_inquire:
+                body = '<cmd>inquire_resp</cmd><list count="0"></list>'
+            else:
+                body = ('<cmd>inquire_resp</cmd><list count="1">'
+                        f'<inquire dev="27-188-10-2-0" cycle_id="55" step_id="10" '
+                        f'step_type="rest" workstatus="{self.status}" '
+                        f'barcode="{self.barcode}" current="0" voltage="1.5" '
+                        f'capacity="0" energy="0" totaltime="43726" relativetime="143.9" '
+                        f'auxvol="0" open_or_close="0" log_code="0" CPU1="34.7" />'
+                        '</list>')
         elif cmd == "inquiredf":
             body = ('<cmd>inquiredf_resp</cmd><list count="1">'
                     f'<chl devtype="27" devid="188" subdevid="10" chlid="2" '
@@ -802,6 +812,84 @@ def test_collect_atomic_rewrite(c: Checker) -> None:
     c.ok(after == original, "★ 原 detail.csv 仍是调用前那份内容（没被写坏的半份顶替）")
 
 
+def test_live_snapshot(c: Checker) -> None:
+    """四通道看板：采集器写快照，页面读快照 —— 采集器仍是唯一 502 客户端。"""
+    fake = FakeTransport()
+    col = make_collector(fake)
+    c.ok(col.live_pass(), "live_pass 成功写出一份快照")
+    path = OUT / G.LIVE_REL
+    c.ok(path.is_file(), "★ data/grid_live.json 已落盘")
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    c.eq(payload["source"], "collector", "快照标明来源是采集器")
+    rows = {row["channel"]: row for row in payload["channels"]}
+    c.eq(len(rows), 4, "★ 快照固定包含四个通道")
+    ch = rows["27-188-10-2"]
+    c.eq(ch["status"], "running", "设备 working → 页面 running")
+    c.eq(ch["deviceStatus"], "working", "保留设备原始状态")
+    c.eq(ch["testId"], TESTID, "测试号来自 inquiredf")
+    c.eq(ch["volt"], 1.5, "电压来自 inquire")
+    c.eq(ch["curr"], 0.0, "电流来自 inquire（0 → 0.0，不当成缺失）")
+    c.eq(ch["cycleId"], "55", "圈号来自 inquire")
+    c.eq(ch["stepType"], "rest", "工步类型来自 inquire")
+    c.eq(ch["stepTimeS"], 143.9, "★ 工步时间来自 inquire.relativetime（秒）")
+    c.eq(ch["barcode"], BARCODE, "条码来自 inquire")
+    c.ok(bool(ch["updateAt"]), "带采集器读取时刻")
+    missing = rows["27-188-10-1"]
+    c.eq(missing["status"], "warn", "★ 缺实时值的通道不冒充正常")
+    c.ok("实时数据暂不可读" in (missing["message"] or ""),
+         "缺实时值时写明原因（不填模拟值）", str(missing.get("message")))
+    fresh = G.read_snapshots(OUT)
+    c.ok(len(fresh) == 4 and not any(row["stale"] for row in fresh),
+         "刚写的快照不算过期")
+    old = (datetime.now().astimezone() - timedelta(seconds=120)).isoformat(timespec="seconds")
+    G.write_snapshot(OUT, list(rows.values()), updated_at=old)
+    stale = G.read_snapshots(OUT)
+    c.ok(len(stale) == 4 and all(row["stale"] and row["status"] == "offline"
+                                      for row in stale),
+         "★★ 超过 30 秒的快照一律按离线处理")
+    c.ok("过期" in (stale[0]["message"] or ""), "过期时写明采集器最近一次读取时间",
+         str(stale[0].get("message")))
+    absent = G.read_snapshots(OUT / "no_snapshot_here")
+    c.ok(len(absent) == 4 and all(row["stale"] and row["status"] == "offline"
+                                       for row in absent),
+         "★ 没有快照文件时也按离线/过期（不冒充“连接正常”）")
+    G.write_snapshot(OUT, list(rows.values()))
+
+
+def test_live_snapshot_failure(c: Checker) -> None:
+    """★ 2026-10-23 真机：长连接半死后每条命令回空包，别写成“新鲜但全空”的快照。"""
+    fake = FakeTransport()
+    col = make_collector(fake)
+    path = OUT / G.LIVE_REL
+    c.ok(col.live_pass(), "先写一份正常快照")
+    good = path.read_bytes()
+    fake.empty_status = True
+    c.ok(not col.live_pass(), "空状态轮次不写快照")
+    c.ok(path.read_bytes() == good, "★★ 空状态不覆盖上一份好快照")
+    c.ok(col.client is not None, "第一轮只记异常，不立刻断开")
+    c.ok(not col.live_pass(), "连续第二轮仍是空状态")
+    c.ok(col.client is None, "★★ 连续两轮异常 → 主动断开重连")
+
+    fake2 = FakeTransport()
+    col2 = make_collector(fake2)
+    c.ok(col2.live_pass(), "另一个连接先写正常快照")
+    good2 = path.read_bytes()
+    fake2.empty_inquire = True
+    c.ok(not col2.live_pass(), "实时值全空也不写快照")
+    c.ok(path.read_bytes() == good2, "★★ 实时值全空不覆盖上一份好快照")
+
+    fake3 = FakeTransport()
+    fake3.empty_status = True
+    col3 = make_collector(fake3)
+    raised = None
+    try:
+        col3.poll_once()
+    except Exception as exc:      # noqa: BLE001
+        raised = exc
+    c.ok(isinstance(raised, NewareError),
+         "★★ poll_once 空状态报通讯异常（交给主循环重连）", repr(raised))
+
+
 def main() -> int:
     if OUT.exists():
         shutil.rmtree(OUT)
@@ -934,6 +1022,18 @@ def main() -> int:
     print("⑫ 整份重拉的落盘（临时文件 → 原子替换，崩了不许留半份）")
     print(BAR)
     test_collect_atomic_rewrite(c)
+
+    print()
+    print(BAR)
+    print("⑬ 四通道看板快照（采集器写、页面读；缺值不冒充、过期按离线）")
+    print(BAR)
+    test_live_snapshot(c)
+
+    print()
+    print(BAR)
+    print("⑭ 快照异常自愈（空回包不覆盖好快照；连续两轮断开重连）")
+    print(BAR)
+    test_live_snapshot_failure(c)
 
     print()
     print(BAR)

@@ -168,6 +168,19 @@ def main() -> int:
         print("可用的通道不足 2 个 —— 每个通道都得有测试数据", file=sys.stderr)
         return 1
 
+    # ★ 2026-10-23：**显示名与配色角色分开**。
+    #   页面启动传的是角色名（长循环实验样/长循环对比样），命令行可能传规范名
+    #   （1% Q④/STD）。报告正文、图名、渲染模板必须统一用**规范名**；
+    #   而 figures 的红/蓝配色要靠角色名判断（B5）。所以：
+    #     labels      = 规范名 → 图名 / 图注 / 上下文 / 渲染
+    #     role_labels = 角色名 → fig_cells["role"] → figures 选色
+    #   以前只在 build_global_context 内部归一，fig_cells 仍用角色名 →
+    #   图 5/6 生成 dQdV_长循环实验样.svg，而 render 找 dQdV_1% Q④.svg（真机踩过）。
+    #   role_hint 还兜住命令行传规范名（STD / 1% Q④）的情况：颜色不靠 A/B 座次。
+    raw_labels = dict(labels)
+    labels = RP.canonical_labels(raw_labels)
+    role_labels = {k: RP.role_hint(v) for k, v in raw_labels.items()}
+
     # ---- 2. 数据契约 ----
     generated = datetime.now().strftime("%Y-%m-%d %H:%M")
     ctx = RP.build_global_context(labels, cells, mass_parts[0], generated,
@@ -229,7 +242,7 @@ def main() -> int:
     for key in cells:
         c = cells[key]
         fig_cells.append({
-            "label": labels[key], "cs": c["cs_plot"],
+            "label": labels[key], "role": role_labels[key], "cs": c["cs_plot"],
             "rates": _snap_rates(F.rates_from_cs(c["cs_plot"], nominal)),
             "dqdv": c["dqdv"], "curves": c["vq1"],
             "dqdv_multi": c["dqdv_multi"],

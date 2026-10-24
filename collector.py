@@ -64,6 +64,7 @@ from neware_client import (
     write_rows,
 )
 from probe import soh_preview
+import grid_live
 
 # ★ 本项目只关心这七颗：10-1~10-4 是实验数据（1/2 长循环、3/4 倍率），10-6/-7/-8 是控制演示通道。
 # ⚠️ 2026-10-03 踩过：手动跑 `--incremental-now` 没带 `--channels`，旧默认是
@@ -100,6 +101,9 @@ class Config:
     channels: list[str] = field(default_factory=list)   # 空 = 自动发现全部
     data_dir: Path = Path("./data")
     poll_interval: float = 30.0      # 轮询间隔，协议实时性不优于 5 秒
+    # ★ 四通道看板的实时快照：**只有采集器连 BTS**，每 10 秒写一次快照；
+    #   页面只读文件。设 0 可关闭（排障/离线环境）。
+    live_interval: float = 10.0
     settle_seconds: float = 30.0     # 发现结束后先等一会儿，给中位机时间
     max_wait_upload: float = 900.0   # 等上传完整的最长秒数
     reconnect_delay: float = 15.0    # 断线后重连间隔
@@ -139,6 +143,9 @@ class Config:
         cfg.data_dir = Path(args.data_dir or env.get("DATA_DIR", cfg.data_dir))
         cfg.poll_interval = args.interval or float(
             env.get("POLL_INTERVAL", cfg.poll_interval))
+        cfg.live_interval = (args.live_interval
+                             if getattr(args, "live_interval", None) is not None
+                             else float(env.get("GRID_LIVE_INTERVAL", cfg.live_interval)))
         cfg.settle_seconds = float(env.get("SETTLE_SECONDS", cfg.settle_seconds))
         cfg.max_wait_upload = float(
             env.get("MAX_WAIT_UPLOAD", cfg.max_wait_upload))
@@ -286,6 +293,12 @@ class Collector:
         self._started_at = time.monotonic()
         # 每日增量读取：下一次该跑的时间点。None = 还没排过（启动时先立即补拉一轮）。
         self.next_incremental: datetime | None = None
+        # 实时快照：只在错误内容变化时打日志，避免设备断线时每 10 秒刷屏。
+        self._last_live_error: str = ""
+        # 连续异常轮次：BTS 长连接超时后可能进入“每条命令都收到空响应”的
+        # 半死状态（2026-10-23 实测 02:23 超时后一直空白，重启才恢复）。
+        # 连续 2 轮异常就主动断开重连，别让它假装“设备没数据”。
+        self._live_anomalies: int = 0
 
     # -- 基础 -------------------------------------------------------------
 
@@ -338,9 +351,16 @@ class Collector:
         now: dict[str, str] = {}
         barcode_by_ch: dict[str, str] = {}
 
+        # ★ 2026-10-23：长连接超时后可能进入“命令能发、回包是空”的半死状态。
+        #   以前这里会把空结果当成“所有通道都没状态”，心跳 working_now=0，
+        #   却既不报错也不重连；现在把它当通讯异常，交给主循环断开重连。
+        if not rows:
+            raise NewareError("状态查询返回空（连接可能已错位）")
         for r in rows:
             key = f"{r['devtype']}-{r['devid']}-{r['subdevid']}-{r['chlid']}"
             now[key] = r["status"]
+        if self.channels and not any(ch.key in now for ch in self.channels):
+            raise NewareError("状态查询没有返回本项目的任何通道（连接可能已错位）")
 
         # 找出"从测试中变成结束"的通道
         finished: list[tuple[Channel, str]] = []
@@ -1242,6 +1262,73 @@ class Collector:
         if now >= self.next_incremental:
             self._run_incremental_safely()
 
+    # -- 实时快照（四通道看板） -------------------------------------------
+
+    @staticmethod
+    def _snapshot_unhealthy(rows: list[dict[str, Any]]) -> bool:
+        """整份快照是否“设备根本没回答”——这种结果不许覆盖上一份好快照。
+
+        判据：
+        * 不是四行 / 四行连 `deviceStatus` 都是 unknown → 状态查询没结果；
+        * 四行都没有 `updateAt` → 实时值查询没结果。
+        只缺一两路（例如某通道真离线）仍是有效快照，照常写，页面会单独标警告。
+        """
+        if len(rows) != len(grid_live.LIVE_CHANNELS):
+            return True
+        if all(str(row.get("deviceStatus") or "unknown") == "unknown"
+               for row in rows):
+            return True
+        return all(row.get("updateAt") is None for row in rows)
+
+    def _live_failed(self, message: str) -> bool:
+        """快照异常：不写空白快照；连续两轮就断开重连（修长连接半死）。"""
+        self._live_anomalies += 1
+        self._note_live_error(message)
+        if self._live_anomalies >= 2:
+            log("实时快照连续两轮异常 → 主动断开重连", "WARN")
+            self.disconnect()
+            self._live_anomalies = 0
+        return False
+
+    def live_pass(self) -> bool:
+        """写一份四通道实时快照。只读设备，不改变采集状态。
+
+        ★ 它和 poll_once / 增量 / 结束补采在**同一个线程**里串行执行。
+        这是“采集器是唯一 502 客户端”的实现方式 —— 不新开连接、不引入并发。
+        ★ 2026-10-23：空响应**不写快照**。BTS 长连接超时后可能进入“每条命令
+          都收到空包”的半死状态，写出去会变成一份“新鲜但全空”的快照，页面看
+          起来像设备没数据；现在保留上一份好快照，并在连续两轮异常后主动重连。
+        """
+        if self.cfg.dry_run or self.cfg.live_interval <= 0:
+            return False
+        assert self.client is not None
+        try:
+            rows = grid_live.build_snapshot(self.client, self.root)
+        except Exception as exc:      # noqa: BLE001
+            return self._live_failed(f"实时快照生成失败：{type(exc).__name__}")
+        if self._snapshot_unhealthy(rows):
+            return self._live_failed("设备状态/实时值未返回，保留上一份快照")
+        try:
+            grid_live.write_snapshot(self.root, rows)
+        except OSError as exc:
+            self._note_live_error(f"快照写入失败：{exc}")
+            return False
+        self._live_anomalies = 0
+        problem = next((str(row.get("message")) for row in rows
+                        if row.get("message")), "")
+        self._note_live_error(problem)
+        return True
+
+    def _note_live_error(self, message: str) -> None:
+        """只在状态变化时打日志：设备长时间断线时不要每 10 秒刷一行。"""
+        if message == self._last_live_error:
+            return
+        if message:
+            log(f"实时快照：{message}", "WARN")
+        elif self._last_live_error:
+            log("实时快照已恢复")
+        self._last_live_error = message
+
     # -- 心跳 -------------------------------------------------------------
 
     def _write_heartbeat(self, statuses: dict[str, str]) -> None:
@@ -1277,7 +1364,8 @@ class Collector:
         log(f"=== Neware 采集服务 v{VERSION} ===")
         log(f"测试机 {self.cfg.host}:{self.cfg.port}  "
             f"数据目录 {self.root.resolve()}  "
-            f"轮询间隔 {self.cfg.poll_interval:g}s"
+            f"轮询间隔 {self.cfg.poll_interval:g}s  "
+            f"看板快照 {self.cfg.live_interval:g}s"
             + ("  【dry-run】" if self.cfg.dry_run else ""))
 
         if self.cfg.incremental_now:
@@ -1285,10 +1373,13 @@ class Collector:
             self.connect()
             self.discover()
             self.poll_once()          # 先拿一次状态，last_status 就绪
+            self.live_pass()          # 顺手刷新看板快照（dry-run 时自动跳过）
             self._run_incremental_safely()
             self.disconnect()
             return 0
 
+        next_poll = 0.0
+        next_live = 0.0
         while True:
             try:
                 if self.client is None:
@@ -1298,14 +1389,26 @@ class Collector:
                         b = self.backfill()
                         if b:
                             log(f"启动补采了 {b} 份数据集")
-                n = self.poll_once()
-                if n:
-                    log(f"本轮采集了 {n} 份数据集")
-                self._maybe_incremental()
+                # ★ 状态轮询仍按 poll_interval（默认 30s）；看板快照按 live_interval
+                #   （默认 10s）单独触发。两者与增量/结束补采**同线程串行**，
+                #   所以对外始终只有一条设备连接。
+                if time.monotonic() >= next_poll:
+                    n = self.poll_once()
+                    if n:
+                        log(f"本轮采集了 {n} 份数据集")
+                    self._maybe_incremental()
+                    next_poll = time.monotonic() + max(0.2, self.cfg.poll_interval)
+                if time.monotonic() >= next_live:
+                    self.live_pass()
+                    if self.cfg.live_interval > 0:
+                        next_live = time.monotonic() + self.cfg.live_interval
+                    else:
+                        next_live = float("inf")
                 if self.cfg.once:
                     log("--once：本轮结束，退出")
                     return 0
-                time.sleep(self.cfg.poll_interval)
+                wait = min(next_poll, next_live) - time.monotonic()
+                time.sleep(max(0.2, min(wait, max(0.2, self.cfg.poll_interval))))
             except KeyboardInterrupt:
                 log("收到中断，退出")
                 return 0
@@ -1336,6 +1439,8 @@ def build_parser() -> argparse.ArgumentParser:
                         f"（{WATCH_CHANNELS}），**不会**再去扫设备上别人的测试")
     p.add_argument("--data-dir", help="数据落盘根目录（默认 ./data）")
     p.add_argument("--interval", type=float, help="轮询间隔秒（默认 30）")
+    p.add_argument("--live-interval", type=float,
+                   help="四通道看板快照间隔秒（默认 10；0=关闭）")
     p.add_argument("--timeout", type=float, help="单条命令超时秒（默认 30）")
     p.add_argument("--no-detail", action="store_true",
                    help="只采工步层，不采明细（明细数据量大）")

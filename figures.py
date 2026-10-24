@@ -650,9 +650,14 @@ EXP_COLOR = "#d62728"   # 实验样 = 红
 CTL_COLOR = "#1f77b4"   # 对比样 = 蓝
 
 
-def cmp_color(label: str, idx: int = 0) -> str:
-    """对比图里某样品该用什么颜色：按角色名判，判不出再按座位次序。"""
-    s = str(label or "")
+def cmp_color(label: str, idx: int = 0, role: str | None = None) -> str:
+    """对比图里某样品该用什么颜色：按角色名判，判不出再按座位次序。
+
+    ★ 2026-10-23：`label` 现在可能是规范样品名（1% Q④/STD），它本身不表达
+      “实验/对比”；出报告时由 `report_build` 另传 `role`（原始角色名）来保色。
+      独立调用（figures.py CLI / 旧测试）不传 role 时，仍按 label 判 —— 兼容。
+    """
+    s = str(role or label or "")
     if "实验" in s:
         return EXP_COLOR
     if "对比" in s:
@@ -668,13 +673,15 @@ EXP_RAMP = ["#f4b1aa", "#e8756a", "#d0392b", "#9e2418", "#6b150d"]
 CTL_RAMP = ["#a9c9ea", "#5f9ed6", "#2f74b5", "#1c4e7d", "#10334f"]
 
 
-def cycle_color(label: str, i: int, n: int = 5, idx: int = 0) -> str:
+def cycle_color(label: str, i: int, n: int = 5, idx: int = 0,
+                role: str | None = None) -> str:
     """第 i 条曲线（按圈号升序）该用哪一档颜色。
 
     按角色名选色阶；判不出角色（样品名不是"实验样/对比样"）时按**座次**兜底 ——
     否则两颗样品会都拿到红阶，两张图分不出来。
+    ★ `role` 的理由同 `cmp_color`：label 是规范名时，角色名单独传。
     """
-    s0 = str(label or "")
+    s0 = str(role or label or "")
     if "对比" in s0:
         ramp = CTL_RAMP
     elif "实验" in s0:
@@ -702,7 +709,7 @@ def chart_long_cycle(title: str, cells: list[dict],
     ylab = "放电比容量 (mAh g⁻¹)" if use_sp else "容量 (mAh)"
     fig = CycleChart(title, ylab, "库仑效率 (%)")
     for i, cell in enumerate(cells):
-        color = cmp_color(cell.get("label", ""), i)
+        color = cmp_color(cell.get("label", ""), i, cell.get("role"))
         lab = cell["label"]
         xs = [c["cycle"] for c in cell["cs"]]
         fig.add_left(xs, [c.get(kd) for c in cell["cs"]], f"{lab} 放电",
@@ -760,7 +767,7 @@ def chart_rate(title: str, cells: list[dict],
     fig = CycleChart(title, ylab, "", x_label="循环号")
     span_ys: list[float] = []
     for i, cell in enumerate(cells):
-        color = cmp_color(cell.get("label", ""), i)
+        color = cmp_color(cell.get("label", ""), i, cell.get("role"))
         ys = [c.get(kd) for c in cell["cs"]]
         span_ys += [v for v in ys if v is not None]
         fig.add_left([c["cycle"] for c in cell["cs"]], ys,
@@ -880,7 +887,7 @@ def chart_vq(title: str, cells: list[dict],
     fig = CycleChart(title, "电压 (V)", "",
                      x_label="比容量 (mAh·g⁻¹)" if use_sp else "容量 (mAh)")
     for i, cell in enumerate(cells):
-        color = cmp_color(cell.get("label", ""), i)
+        color = cmp_color(cell.get("label", ""), i, cell.get("role"))
         cur = cell.get("curves") or {}
         ice = cur.get("ice")
         ice_txt = f"（ICE {ice:.2f}%）" if ice else ""
@@ -901,7 +908,7 @@ def chart_avgv(title: str, cells: list[dict]) -> CycleChart:
     """
     fig = CycleChart(title, "平均电压 (V)", "", x_label="循环号")
     for i, cell in enumerate(cells):
-        color = cmp_color(cell.get("label", ""), i)
+        color = cmp_color(cell.get("label", ""), i, cell.get("role"))
         lab = cell["label"]
         fig.add_left([c["cycle"] for c in cell["cs"]],
                      [(c["chg_eng"] / c["chg"]) if c.get("chg") else None
@@ -968,7 +975,7 @@ def chart_dqdv(title: str, cells: list[dict],
     """
     fig = CycleChart(title, y_label, "", x_label="电压 (V)")
     for i, cell in enumerate(cells):
-        color = cmp_color(cell.get("label", ""), i)
+        color = cmp_color(cell.get("label", ""), i, cell.get("role"))
         cycs = sorted(cell.get("curves", {}))
         if not cycs:
             continue
@@ -992,7 +999,7 @@ def chart_dqdv_branch(title: str, cells: list[dict], branch: str = "dis") -> Cyc
     br_name = "放电分支" if branch == "dis" else "充电分支"
     fig = CycleChart(title, "dQ/dV (mAh V⁻¹)", "", x_label="电压 (V)")
     for i, cell in enumerate(cells):
-        color = cmp_color(cell.get("label", ""), i)
+        color = cmp_color(cell.get("label", ""), i, cell.get("role"))
         dq = cell.get("dqdv", {}).get(branch, [])
         if not dq:
             continue
@@ -1082,7 +1089,7 @@ def chart_dqdv_sample(title: str, cell: dict,
     _cycs = sorted(dm)
     for i, cyc in enumerate(_cycs):
         # ★ 2026-10-12：按**角色**取渐变色阶（实验样红系 / 对比样蓝系），圈号越大越深
-        color = cycle_color(cell.get("label", ""), i, len(_cycs), idx)
+        color = cycle_color(cell.get("label", ""), i, len(_cycs), idx, cell.get("role"))
         brs = dm[cyc]
         # 图例只挂一份/圈（同一圈的两个分支同色，一上一下分居轴两侧）
         for key, lab in (("chg", f"第 {cyc} 圈"), ("dis", None)):

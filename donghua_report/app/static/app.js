@@ -56,7 +56,7 @@
     { title: "5 总结", blocks: ["P51", "L51", "L52"] },
     { title: "附录", blocks: ["PAPP1", "PAPP2", "PAPP3"], tables: ["A1"] },
   ];
-  const EXAMPLES = ["用当前数据集生成对比报告", "打开报告库"];
+  const EXAMPLES = ["用当前数据集生成分析报告", "打开报告库"];
 
   const state = {
     datasets: [], dataset: null,
@@ -87,6 +87,10 @@
   }
   function esc(s) {
     return String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  }
+  function dsLabel(s) {
+    const t = String(s == null ? "" : s);
+    return /PBSF/.test(t) && /对比/.test(t) ? "电化学表征数据集" : t;
   }
   function fmtBytes(n) { return !n ? "0 MB" : (n / 1e6).toFixed(2) + " MB"; }
   function pad(n) { return n < 10 ? "0" + n : "" + n; }
@@ -186,7 +190,7 @@
   function renderDatasetCard() {
     const d = state.dataset;
     if (!d) return;
-    $("dsName").textContent = d.name;
+    $("dsName").textContent = dsLabel(d.name);
     $("dsDesc").textContent = d.description || "";
     const files = Array.isArray(d.files) ? d.files.length : (d.files || 0);
     $("dsFiles").textContent = files;
@@ -206,7 +210,7 @@
     box.innerHTML = state.datasets.map((d) => {
       const cur = state.dataset && d.id === state.dataset.id;
       return '<div class="ds-item ' + (cur ? "current" : "") + '">' +
-        '<div class="ds-item-name">' + esc(d.name) + "</div>" +
+        '<div class="ds-item-name">' + esc(dsLabel(d.name)) + "</div>" +
         '<div class="ds-item-meta">' + (d.files || 0) + " 文件 · " + fmtBytes(d.bytes || 0) + "</div>" +
         '<div class="ds-status">' + dsStatusHtml(d) + "</div>" +
         '<div class="ds-item-actions">' +
@@ -226,7 +230,7 @@
       state.dataset = full;
       localStorage.setItem("dh_dataset", id);
       renderDatasetCard(); renderDatasetList();
-      toast("已切换数据集：" + full.name);
+      toast("已切换数据集：" + dsLabel(full.name));
       return full;
     }).catch((e) => toast(e.message, true));
   }
@@ -357,7 +361,7 @@
   }
   function builderSpec() {
     const date = ($("dsDate") && $("dsDate").value || "").trim();
-    const name = ($("dsNameInput") && $("dsNameInput").value || "").trim() || ("PBSF 对比 " + (date || ""));
+    const name = ($("dsNameInput") && $("dsNameInput").value || "").trim() || ("表征数据集 " + (date || ""));
     return {
       name: name.trim(),
       cv_root: $("selCv").value, eis_root: $("selEis").value, lsv_root: $("selLsv").value,
@@ -379,7 +383,7 @@
         const now = new Date();
         $("dsDate").value = now.getFullYear() + "-" + pad(now.getMonth() + 1);
       }
-      if (!$("dsNameInput").value) $("dsNameInput").value = "PBSF 对比 " + $("dsDate").value;
+      if (!$("dsNameInput").value) $("dsNameInput").value = "表征数据集 " + $("dsDate").value;
       renderPreview(pv);
     }).catch((e) => toast("匹配失败：" + e.message, true))
       .finally(() => { btn.disabled = false; });
@@ -541,10 +545,10 @@
       nameLocation: "middle",
       nameGap: isY ? 38 : 26,
       nameRotate: isY ? 90 : 0,
-      nameTextStyle: { fontSize: 9.5, color: "#9FB6CC" },
-      axisLine: { lineStyle: { color: "#28405C" } },
-      axisLabel: { color: "#8FA6BC", fontSize: 8.5, hideOverlap: true, margin: 8 },
-      splitLine: { lineStyle: { color: "#16263C" } },
+      nameTextStyle: { fontSize: 9.5, color: "#6C8497" },
+      axisLine: { lineStyle: { color: "#C9DDEB" } },
+      axisLabel: { color: "#6C8497", fontSize: 8.5, hideOverlap: true, margin: 8 },
+      splitLine: { lineStyle: { color: "#EAF2F8" } },
     };
   }
   function initCharts() {
@@ -555,19 +559,19 @@
     C.eis.setOption({
       animationDuration: 350,
       grid: { left: 56, right: 20, top: 32, bottom: 46 },
-      tooltip: { trigger: "item", backgroundColor: "#0F1A2B", borderColor: "#1E3350", textStyle: { color: "#E6EEF8" } },
+      tooltip: { trigger: "item", backgroundColor: "#FFFFFF", borderColor: "#DCE9F3", textStyle: { color: "#0F2A3D" } },
       xAxis: baseAxis("Z′ (Ω)", "x"),
       yAxis: baseAxis("−Z″ (Ω)", "y"),
       series: [
-        { name: "实测", type: "scatter", data: [], symbolSize: 4, itemStyle: { color: "#22D3EE" } },
-        { name: "拟合", type: "line", data: [], showSymbol: false, lineStyle: { color: "#F5B942", width: 2 } },
+        { name: "实测", type: "scatter", data: [], symbolSize: 4, itemStyle: { color: "#0D71AD" } },
+        { name: "拟合", type: "line", data: [], showSymbol: false, lineStyle: { color: "#C9891B", width: 2 } },
       ],
     });
     C.cv = echarts.init($("cvChart"));
     C.cv.setOption({
       animationDuration: 350,
       grid: { left: 56, right: 18, top: 30, bottom: 42 },
-      tooltip: { trigger: "axis", backgroundColor: "#0F1A2B", borderColor: "#1E3350", textStyle: { color: "#E6EEF8" } },
+      tooltip: { trigger: "axis", backgroundColor: "#FFFFFF", borderColor: "#DCE9F3", textStyle: { color: "#0F2A3D" } },
       xAxis: baseAxis("E / V", "x"),
       yAxis: baseAxis("I / mA", "y"),
       series: [],
@@ -576,7 +580,7 @@
     C.lsv.setOption({
       animationDuration: 350,
       grid: { left: 56, right: 18, top: 30, bottom: 42 },
-      tooltip: { trigger: "axis", backgroundColor: "#0F1A2B", borderColor: "#1E3350", textStyle: { color: "#E6EEF8" } },
+      tooltip: { trigger: "axis", backgroundColor: "#FFFFFF", borderColor: "#DCE9F3", textStyle: { color: "#0F2A3D" } },
       xAxis: baseAxis("E / V", "x"),
       yAxis: baseAxis("j / (mA·cm⁻²)", "y"),
       series: [],
@@ -585,13 +589,13 @@
     C.pick.setOption({
       animationDuration: 300,
       grid: { left: 56, right: 22, top: 34, bottom: 46 },
-      tooltip: { trigger: "item", backgroundColor: "#0F1A2B", borderColor: "#1E3350", textStyle: { color: "#E6EEF8" } },
-      legend: { top: 6, right: 10, itemWidth: 14, itemHeight: 8, textStyle: { color: "#8FA6BC", fontSize: 9 } },
+      tooltip: { trigger: "item", backgroundColor: "#FFFFFF", borderColor: "#DCE9F3", textStyle: { color: "#0F2A3D" } },
+      legend: { top: 6, right: 10, itemWidth: 14, itemHeight: 8, textStyle: { color: "#6C8497", fontSize: 9 } },
       xAxis: baseAxis("Z′ (Ω)", "x"),
       yAxis: baseAxis("−Z″ (Ω)", "y"),
       series: [
         { name: "实测", type: "scatter", data: [], symbolSize: 4, itemStyle: { color: "#94A3B8" } },
-        { name: "3RQ 主拟合", type: "line", data: [], showSymbol: false, lineStyle: { color: "#22D3EE", width: 2 } },
+        { name: "3RQ 主拟合", type: "line", data: [], showSymbol: false, lineStyle: { color: "#0D71AD", width: 2 } },
       ],
     });
   }
@@ -958,7 +962,7 @@
     state.startTs = job.started ? new Date(job.started).getTime() : Date.now();
     resetWorkspace();
     $("runTitle").textContent = job.mock ? "演示模式：生成示例报告" : "正在生成报告";
-    $("wsMeta").textContent = job.id + " · " + (state.dataset ? state.dataset.name : job.dataset_id || "");
+    $("wsMeta").textContent = job.id + " · " + (state.dataset ? dsLabel(state.dataset.name) : job.dataset_id || "");
     if (scroll !== false) $("workspace").scrollIntoView({ behavior: "smooth", block: "start" });
     if (state.timer) clearInterval(state.timer);
     state.timer = setInterval(updateTimer, 1000);
@@ -1147,7 +1151,7 @@
   function drawCv() {
     if (!state.charts.cv) return;
     const series = [];
-    const colors = { STD: "#38BDF8", "1%PBSF": "#F5B942" };
+    const colors = { STD: "#38BDF8", "1%PBSF": "#C9891B" };
     for (const elec of ["STD", "1%PBSF"]) {
       const curves = state.cv[elec] || [];
       if (!curves.length) continue;
@@ -1163,7 +1167,7 @@
   }
   function drawLsv() {
     if (!state.charts.lsv) return;
-    const colors = { STD: "#38BDF8", "1%PBSF": "#F5B942" };
+    const colors = { STD: "#38BDF8", "1%PBSF": "#C9891B" };
     const series = [];
     for (const elec of ["STD", "1%PBSF"]) {
       for (const dir of ["还原", "氧化"]) {
@@ -1247,7 +1251,7 @@
     $("deliverySamples").textContent = "CV n=" + n.cv + " · EIS n=" + n.eis + " · LSV n=" + n.lsv;
     const d = state.dataset;
     const j = state.job;
-    $("deliveryDataset").textContent = ((j && j.dataset_name) || (d && d.name) || "当前数据集") +
+    $("deliveryDataset").textContent = dsLabel((j && j.dataset_name) || (d && d.name) || "当前数据集") +
       (j && j.id ? " · " + j.id : "");
   }
   function renderQuality(v) {
@@ -1280,7 +1284,7 @@
     const drift = d && d.drift ? d.drift.count : 0;
     $("traceCard").innerHTML = "<details><summary>数据与追溯（" + (files.length || (d && d.files ? d.files.length : 30)) +
       " 个源文件）</summary>" +
-      '<div class="trace-row"><span>数据集：' + esc(d ? d.name : "—") + "</span>" +
+      '<div class="trace-row"><span>数据集：' + esc(dsLabel(d ? d.name : "—")) + "</span>" +
       "<span>ID：<code>" + esc(d ? d.id : "—") + "</code></span>" +
       (drift ? "<span>哈希差异：" + drift + " 个（解码指标已核对一致）</span>" : "") + "</div>" +
       '<div class="trace-files">' + files.map((f) => esc(f.path) + " · " + esc(String(f.sha1).slice(0, 12))).join("<br>") +
@@ -1510,10 +1514,10 @@
           '<button class="btn link" data-del="' + j.id + '">删除</button>';
         return '<article class="job-card">' +
           '<div class="job-meta"><span class="pill ' + cls + '">' + status + "</span>" +
-          "<span>" + esc(j.dataset_name || j.dataset_id) + "</span>" +
+          "<span>" + esc(dsLabel(j.dataset_name || j.dataset_id)) + "</span>" +
           "<span>" + esc((j.created || "").replace("T", " ")) + "</span>" +
           (j.mock ? "<span>演示</span>" : "") + "</div>" +
-          "<h3>" + (j.mock ? "演示报告" : "PBSF 对比报告") + "</h3>" +
+          "<h3>" + (j.mock ? "演示报告" : "分析报告") + "</h3>" +
           '<div class="job-progress"><i style="width:' + (j.progress || 0) + '%"></i></div>' +
           '<div class="job-meta">进度 ' + Math.round(j.progress || 0) + "%" +
           (j.error ? " · " + esc(j.error) : "") + "</div>" +
@@ -1556,7 +1560,7 @@
     else if (d.action === "help") { location.hash = "#/help"; box.hidden = true; }
     else if (d.action === "clarify") {
       box.innerHTML = "<b>" + esc(d.reply) + '</b><div class="chips" style="margin-top:8px">' +
-        (d.datasets || []).map((x) => '<span class="chip" data-ds="' + esc(x.id) + '">' + esc(x.name) + "</span>").join("") + "</div>";
+        (d.datasets || []).map((x) => '<span class="chip" data-ds="' + esc(x.id) + '">' + esc(dsLabel(x.name)) + "</span>").join("") + "</div>";
       box.querySelectorAll("[data-ds]").forEach((c) => c.onclick = () => {
         setDataset(c.dataset.ds).then(() => { box.hidden = true; startJob(false); });
       });

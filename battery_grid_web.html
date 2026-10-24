@@ -3,10 +3,13 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>BatteryLab · 四通道控制台</title>
+  <title>BatteryLab · 四通道实时看板</title>
   <style>
-    :root { font-family:"Microsoft YaHei","PingFang SC",system-ui,sans-serif; color:#1e293b; background:#f1f5f9; }
-    * { box-sizing:border-box } body { margin:0; min-height:100vh; background:#f1f5f9 }
+    /* ★ 用 .gridpage 而不是 :root/body：同一份文件既作独立页（body 带此类），
+       也被平台套进 ui_ai.shell（div 带此类）。全局 body 规则会把平台外壳一起改掉。 */
+    .gridpage { font-family:"Microsoft YaHei","PingFang SC",system-ui,sans-serif; color:#1e293b; background:#f1f5f9; margin:0 }
+    body.gridpage { min-height:100vh }
+    .gridpage * { box-sizing:border-box }
     button,input { font:inherit } button { cursor:pointer } button:disabled { cursor:not-allowed; opacity:.55 }
     .shell { max-width:1480px; margin:auto; padding:28px 24px 60px }
     header { display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:20px; padding-bottom:24px; border-bottom:1px solid #dbe3ea }
@@ -15,8 +18,6 @@
     .sub { color:#64748b; font-size:14px; margin:0 } .header-right { display:flex; gap:12px; align-items:center; flex-wrap:wrap }
     .pill { border:1px solid #bfdbfe; background:#eff6ff; border-radius:100px; padding:9px 15px; color:#1d4ed8; font-size:13px }
     .refresh { border:1px solid #2563eb; color:#fff; background:#2563eb; padding:10px 16px; border-radius:7px }
-    .back{display:inline-block;margin-bottom:10px;color:#2563eb;text-decoration:none;font-size:13px}
-    .back:hover{text-decoration:underline}
     .stats { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:14px; margin:26px 0 }
     .stat { border:1px solid #e2e8f0; border-radius:8px; padding:16px 18px; background:#fff; box-shadow:0 2px 8px #0f172a0d }
     .stat span { color:#64748b; font-size:13px } .stat strong { display:block; font-size:28px; margin-top:8px; color:#0f172a }
@@ -32,33 +33,24 @@
     .metrics { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:9px; margin:18px 0 }
     .metric { background:#f8fafc; border:1px solid #e2e8f0; border-radius:6px; padding:10px 11px; min-width:0 }
     .metric small { color:#64748b; font-size:12px } .metric b { display:block; margin-top:6px; font-size:18px; font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; color:#0f172a }
+    .metric .stepval { font-size:15px }
+    .metric .steptime { display:block; margin-top:3px; font-size:12px; font-style:normal; color:#64748b }
     .meta { display:flex; flex-wrap:wrap; gap:7px; margin-bottom:16px }
     .meta span { border:1px solid #cbd5e1; border-radius:6px; color:#475569; padding:5px 8px; font-size:12px }
     .card-note { color:#dc2626; margin:0 0 12px; font-size:12px }
     .actions { border-top:1px solid #e2e8f0; padding-top:14px; display:flex; justify-content:space-between; align-items:center; gap:10px }
-    .updated { color:#64748b; font-size:12px } .buttons { display:flex; gap:8px }
-    .buttons button { border-radius:6px; padding:8px 12px; border:1px solid #2563eb; color:#fff; background:#2563eb }
-    .buttons button:disabled { color:#64748b; background:#f1f5f9; border-color:#cbd5e1 }
-    .buttons .stop { border-color:#dc2626; color:#fff; background:#dc2626 }
+    .updated { color:#64748b; font-size:12px }
     .foot { margin-top:24px; color:#64748b; font-size:12px; line-height:1.8 }
-    dialog { width:min(470px,calc(100% - 28px)); border:1px solid #cbd5e1; border-radius:10px; background:#fff; color:#1e293b; padding:24px; box-shadow:0 20px 60px #0f172a33 }
-    dialog::backdrop { background:#0f172a55 } dialog h2 { margin:0 0 12px; color:#0f172a } dialog p { color:#475569; line-height:1.6; font-size:14px }
-    label { display:block; font-size:13px; color:#475569; margin:17px 0 6px }
-    input { width:100%; border:1px solid #cbd5e1; outline:none; color:#1e293b; border-radius:6px; padding:11px; background:#fff }
-    input:focus { border-color:#2563eb } .dialog-actions { display:flex; justify-content:flex-end; gap:10px; margin-top:25px }
-    .dialog-actions button { background:#fff; color:#334155; border:1px solid #cbd5e1; border-radius:6px; padding:10px 16px }
-    .dialog-actions button.primary { background:#2563eb; border-color:#2563eb; color:#fff }
-    .dialog-actions button.danger { background:#dc2626; border-color:#dc2626; color:#fff }
     .notice { min-height:21px; color:#b45309; font-size:13px } #notice { margin:18px 0 0; color:#b45309 }
     @media(max-width:1180px) { .grid { grid-template-columns:repeat(2,minmax(0,1fr)) } }
     @media(max-width:850px) { .grid { grid-template-columns:1fr } .stats { grid-template-columns:repeat(2,1fr) } }
     @media(max-width:520px) { .shell { padding:20px 14px 50px } .card { padding:16px } .metrics { gap:8px }.metric b {font-size:17px} }
   </style>
 </head>
-<body>
+<body class="gridpage">
   <main class="shell">
     <header>
-      <div><a class="back" href="/neware">← 返回</a><div class="eyebrow">BATTERYLAB / LIVE CONSOLE</div><h1>新威电池测试 · 通道总览</h1><p class="sub">四个通道，四个格子。设备实时数据集中查看（只读）。</p></div>
+      <div><div class="eyebrow">BATTERYLAB / LIVE CONSOLE</div><h1>新威电池测试 · 通道总览</h1><p class="sub">四个通道，四个格子。采集器每 10 秒读取设备，本页只读快照、不操作设备。</p></div>
       <div class="header-right"><span class="pill" id="connection">连接中…</span><button class="refresh" id="refresh">立即刷新</button></div>
     </header>
     <div id="notice" role="status" aria-live="polite"></div>
@@ -68,34 +60,35 @@
       <div class="stat"><span>警告 / 停止</span><strong id="warning">0</strong></div>
       <div class="stat"><span>异常 / 离线</span><strong id="error">0</strong></div>
     </section>
-    <div class="section-head"><h2>实时格子</h2><span class="hint" id="last-updated">约每 5 秒刷新 · 设备协议刷新不快于 5 秒</span></div>
+    <div class="section-head"><h2>实时格子</h2><span class="hint" id="last-updated">每 10 秒读取一次采集器快照</span></div>
     <section class="grid" id="cards" aria-label="电池通道列表"></section>
-    <div class="foot">绿：测试正常运行 · 黄：暂停、停止、完成或实时值缺失 · 红：保护、异常或离线。SOH 来自相同测试号的已采集摘要，不是实时测量值；暂无摘要时显示 “—”。电压/电流/容量/能量显示协议原值，单位以现场协议配置为准。</div>
+    <div class="foot">绿：测试正常运行 · 黄：暂停、停止、完成或实时值缺失 · 红：保护、异常或离线。数据由采集器每 10 秒从设备读取一次并写入快照；本页只读快照，因此刷新页面不会增加设备连接，也不会向设备发送任何命令。SOH 来自相同测试号的已采集摘要，不是实时测量值；暂无摘要时显示 “—”。工步时间来自设备当前工步的相对时间，按“时:分:秒”显示；电压/容量/能量显示协议原值，单位以现场协议配置为准。</div>
   </main>
-  <dialog id="dialog">
-    <form id="control-form">
-      <h2 id="dialog-title">控制通道</h2>
-      <p id="dialog-desc"></p>
-      <div id="start-fields">
-        <label for="step-file">采集 PC 上的工步文件绝对路径</label>
-        <input id="step-file" name="stepFile" placeholder="C:\Test\recipe.xml" autocomplete="off">
-        <label for="barcode">电池条码</label>
-        <input id="barcode" name="barcode" placeholder="请输入电池条码" autocomplete="off">
-      </div>
-      <label for="token">控制令牌（仅保留在本页会话）</label>
-      <input id="token" type="password" autocomplete="off">
-      <div class="notice" id="dialog-error" role="alert"></div>
-      <div class="dialog-actions"><button type="button" id="cancel">取消</button><button class="primary" id="submit" type="submit">确认</button></div>
-    </form>
-  </dialog>
   <script>
     "use strict";
     const channels = ["27-188-10-1", "27-188-10-2", "27-188-10-3", "27-188-10-4"];
-    const state = { entries: new Map(), busy: false, controlEnabled: false, action: null, channel: null, timer: null };
+    const REFRESH_MS = 10000;
+    const state = { entries: new Map(), busy: false, timer: null };
     const $ = id => document.getElementById(id);
     const txt = v => v === null || v === undefined || v === "" ? "—" : String(v);
     const value = v => typeof v === "number" ? Number(v.toFixed(4)).toString() : txt(v);
-    const labels = { running:"正常运行", warn:"警告 / 已停止", error:"异常", offline:"离线" };
+    const labels = { running:"正常运行", warn:"警告 / 已停止", error:"异常", offline:"离线 / 无快照" };
+    const STEP_LABELS = {
+      cc:"恒流充电", dc:"恒流放电", cv:"恒压充电", dv:"恒压放电",
+      cccv:"恒流恒压充电", cccd:"恒流恒压放电", pcccv:"电池组恒流恒压",
+      cp:"恒功率充电", dp:"恒功率放电", cr:"恒阻充电", dr:"恒阻放电",
+      rest:"搁置", pause:"暂停", sim:"模拟工况", control:"控制工步",
+      pulse:"脉冲工步", end:"结束"
+    };
+    const stepName = v => v ? (STEP_LABELS[String(v)] || String(v)) : "—";
+    function hms(sec) {
+      if (sec === null || sec === undefined || sec === "") return "—";
+      const n = Number(sec);
+      if (!Number.isFinite(n) || n < 0) return "—";
+      const t = Math.floor(n), h = Math.floor(t/3600), m = Math.floor((t%3600)/60), s = t%60;
+      const p = v => String(v).padStart(2, "0");
+      return (h > 0 ? h + ":" + p(m) : p(m)) + ":" + p(s);
+    }
 
     function addText(parent, tag, text, className) {
       const el = document.createElement(tag); if (className) el.className = className;
@@ -108,31 +101,28 @@
       const title = addText(head, "div", "");
       addText(title, "div", "CHANNEL / " + String(index + 1).padStart(2,"0"), "number");
       addText(title, "h3", item.channel);
-      addText(head, "div", labels[item.status] || "异常", "badge");
+      addText(head, "div", item.stale ? "快照已过期" : (labels[item.status] || "异常"), "badge");
       const metrics = addText(wrapper, "div", "", "metrics");
-      for (const [label, val] of [["电压 VOLT",value(item.volt)],["电流 CURR",value(item.curr)],
-                                   ["容量 CAP",value(item.cap)],["能量 ENG",value(item.eng)],
-                                   ["SOH",item.soh == null ? "—" : value(item.soh) + " %"],
-                                   ["循环 CYCLE",txt(item.cycleId)]]) {
-        const cell = addText(metrics,"div","","metric");
-        addText(cell,"small",label); addText(cell,"b",val);
-      }
+      const metric = (label, val) => {
+        const cell = addText(metrics, "div", "", "metric");
+        addText(cell, "small", label); addText(cell, "b", val); return cell;
+      };
+      metric("SOH", item.soh == null ? "—" : value(item.soh) + " %");
+      const stepCell = addText(metrics, "div", "", "metric");
+      addText(stepCell, "small", "工步 STEP");
+      addText(stepCell, "b", stepName(item.stepType), "stepval");
+      addText(stepCell, "i", item.stepTimeS == null ? "工步时间 —" : "已 " + hms(item.stepTimeS),
+              "steptime");
+      metric("循环 CYCLE", txt(item.cycleId));
+      metric("电压 VOLT", value(item.volt));
+      metric("容量 CAP", value(item.cap));
+      metric("能量 ENG", value(item.eng));
       const meta = addText(wrapper,"div","","meta");
       addText(meta,"span","TEST ID  " + txt(item.testId));
-      addText(meta,"span","STEP  " + txt(item.stepType));
       addText(meta,"span","STATUS  " + txt(item.deviceStatus));
       if (item.message) addText(wrapper, "p", item.message, "card-note");
       const footer = addText(wrapper,"div","","actions");
-      addText(footer,"span",item.updateAt ? "读取于 " + new Date(item.updateAt).toLocaleTimeString() : "暂无实时数据","updated");
-      if (state.controlEnabled) {
-        const actions = addText(footer,"div","","buttons");
-        const start = addText(actions,"button","启动"); start.type = "button";
-        start.disabled = !["stop","finish","protect"].includes(item.deviceStatus);
-        start.addEventListener("click", () => openControl("start",item));
-        const stop = addText(actions,"button","停止","stop"); stop.type = "button";
-        stop.disabled = !["working","pause"].includes(item.deviceStatus) || !item.testId;
-        stop.addEventListener("click", () => openControl("stop",item));
-      }
+      addText(footer,"span",item.updateAt ? "采集器读取于 " + new Date(item.updateAt).toLocaleTimeString() : "暂无实时数据","updated");
       return wrapper;
     }
     function render() {
@@ -152,9 +142,10 @@
         if (!response.ok) throw new Error("HTTP " + response.status);
         const list = await response.json();
         state.entries = new Map(list.filter(item=>channels.includes(item.channel)).map(item=>[item.channel,item]));
-        $("connection").textContent = "设备状态已更新";
-        $("last-updated").textContent = "最后刷新：" + new Date().toLocaleTimeString() + " · 每 5 秒刷新";
-        $("notice").textContent = "";
+        const stale = list.length > 0 && list.every(item => item.stale);
+        $("connection").textContent = stale ? "采集器快照已过期" : "已读取采集器快照";
+        $("last-updated").textContent = "本页刷新：" + new Date().toLocaleTimeString() + " · 每 10 秒读取采集器快照";
+        $("notice").textContent = stale ? (list[0].message || "采集器最近一次读取已超过 30 秒") : "";
         render();
       } catch(e) {
         state.entries = new Map(); render();
@@ -162,53 +153,10 @@
         $("notice").textContent = "后端暂不可用：" + e.message;
       } finally { state.busy = false; }
     }
-    function openControl(action,item) {
-      state.action=action; state.channel=item.channel;
-      $("dialog-error").textContent = "";
-      $("dialog-title").textContent = (action==="start" ? "启动" : "停止") + " · " + item.channel;
-      $("dialog-desc").textContent = action==="stop"
-        ? "即将停止测试 " + txt(item.testId) + "。此操作可能中断采集且不可撤销；请核对电池与通道。"
-        : "启动前请确认该通道已接好正确的电池。工步路径必须是采集 PC 本机可访问的 Windows 路径。";
-      $("start-fields").hidden = action!=="start";
-      $("token").value = sessionStorage.getItem("gridControlToken") || "";
-      $("submit").className = action==="stop" ? "danger" : "primary";
-      $("submit").textContent = action==="stop" ? "确认停止该通道" : "确认启动该通道";
-      $("dialog").showModal();
-    }
-    $("cancel").onclick = ()=>$("dialog").close();
     $("refresh").onclick = refresh;
-    $("control-form").onsubmit = async event => {
-      event.preventDefault();
-      const action=state.action, key=state.channel, current=state.entries.get(key);
-      if (!action || !current) return;
-      const token=$("token").value.trim();
-      if (!token) { $("dialog-error").textContent="请输入控制令牌"; return; }
-      const body={confirm:true,confirmChannel:key,expectedTestId:current.testId};
-      if (action==="start") { body.stepFile=$("step-file").value.trim(); body.barcode=$("barcode").value.trim(); }
-      $("submit").disabled=true; $("dialog-error").textContent="等待设备确认…";
-      try {
-        const response=await fetch("/neware/grid/api/channels/"+encodeURIComponent(key)+"/"+action,{
-          method:"POST",headers:{"Content-Type":"application/json","X-Control-Token":token},body:JSON.stringify(body)
-        });
-        const result=await response.json();
-        if (!response.ok || !result.ok) throw new Error(result.error || "命令未获设备确认");
-        sessionStorage.setItem("gridControlToken",token);
-        $("dialog").close();
-        $("notice").textContent=result.message;
-        await refresh();
-      } catch (e) { $("dialog-error").textContent=e.message; }
-      finally { $("submit").disabled=false; }
-    };
     async function init() {
-      try {
-        const res=await fetch("/neware/grid/api/config",{cache:"no-store"});
-        if (res.ok) state.controlEnabled=Boolean((await res.json()).controlEnabled);
-      } catch { /* read-only screen still displays connection errors */ }
-      if (!state.controlEnabled) {
-        const d = document.getElementById("dialog"); if (d) d.remove();
-      }
       render(); await refresh();
-      state.timer=setInterval(refresh,5000);
+      state.timer=setInterval(refresh,REFRESH_MS);
     }
     init();
   </script>

@@ -22,6 +22,7 @@ HERE = Path(__file__).resolve().parent
 TMP = HERE / "_report_test"
 DATA = TMP / "data"
 OUT = TMP / "任务包"
+OUT_ROLE = TMP / "任务包_角色名"
 SCAFFOLD = HERE / "报告任务_脚手架"
 BAR = "=" * 66
 
@@ -663,6 +664,31 @@ def test_compose(c: Checker) -> None:
         if hard:
             bad[bid] = hard
     c.ok(not bad, "★ 合成稿 100% 过校验器（模板写错就露馅）", str(bad)[:220])
+
+    # ★ 2026-10-23 真机：两组 ΔV 趋势相反时，旧模板只写第一组 → 另一组被判“方向相反”。
+    mixed = {
+        "block_id": "S32D", "table_ref": "表 6",
+        "groups": {
+            "实验样": {"dV_mean_mv": 59.7, "dV_last_mv": -70.51,
+                        "EE_first_pct": 104.24, "EE_last_pct": 72.81,
+                        "platform_share_last_pct": 67.3, "dV_trend": "增大",
+                        "EE_vs_CE": "EE 下降更快"},
+            "对比样": {"dV_mean_mv": 109.3, "dV_last_mv": -21.41,
+                        "EE_first_pct": 95.67, "EE_last_pct": 1.08,
+                        "platform_share_last_pct": 66.95, "dV_trend": "减小",
+                        "EE_vs_CE": "EE 下降更快"},
+        },
+        "dV_diff_mv": -49.6, "platform_share_diff_pct": -0.35,
+    }
+    _mixed_g = {"variable": {"control_short": "对比样", "experimental_short": "实验样"}}
+    _mixed_txt = CP.s32d(CP.Ctx(mixed, _mixed_g))
+    _mixed_hard, _ = V.check_block("S32D", _mixed_txt, mixed, _mixed_g)
+    c.ok(not _mixed_hard,
+         "★★ S32D 两组 ΔV 趋势相反时不再写反（真机 rc=1 的那条）",
+         str(_mixed_hard))
+    c.ok("增大" in _mixed_txt and "减小" in _mixed_txt,
+         "★ S32D 把两组的趋势都写出来了", _mixed_txt[:180])
+
     txt = (tmp / "段落" / "S31A.txt").read_text(encoding="utf-8-sig")
     c.ok("见图 1" in txt and "见图 图" not in txt, "★ 图号引用不重字（出过「见图 图 1」）", txt[-40:])
     s34 = (tmp / "段落" / "S34A.txt").read_text(encoding="utf-8-sig")
@@ -913,6 +939,12 @@ def test_role_labels_canonical(c: Checker) -> None:
     _swapped = RP.canonical_labels({"A": "对比样", "B": "长循环实验样"})
     c.ok(_swapped == {"A": "STD", "B": "1% Q④"},
          "★ 归一跟着标签值走，不跟着 A/B 座次走", str(_swapped))
+    # 规范名还要能反推角色，否则配色只能在“页面/命令行”其中一条路径正确
+    c.ok(RP.role_hint("1% Q④") == "实验样" and RP.role_hint("STD") == "对比样",
+         "★ 规范名能反推出实验/对比角色（配色不靠座次）",
+         f"{RP.role_hint('1% Q④')} / {RP.role_hint('STD')}")
+    c.ok(RP.role_hint("自定义样品A") == "自定义样品A",
+         "★ 认不出的样品名原样返回（仍可走座次兜底）")
 
     # console.py 的 B 默认值实际是「长循环对比样」（不是「对比样」）——
     # 真机页面路径必须也能归一，否则这条修复只在测试夹具里成立。
@@ -921,6 +953,68 @@ def test_role_labels_canonical(c: Checker) -> None:
     c.ok(page["system"] == canon["system"],
          "★ console.py 的实际角色名（长循环对比样）也归一到同一套体系",
          json.dumps(page["system"], ensure_ascii=False))
+
+
+def test_role_labels_figures(c: Checker) -> None:
+    """★ 2026-10-23 真机回归：页面用角色名启动，图 5/6 也必须叫规范名。
+
+    事故：`report_build` 只在 `build_global_context` 内部把角色名归一，`fig_cells`
+    仍用角色名 → 生成 `dQdV_长循环实验样.svg`，而 `render.py` 按上下文里的
+    `1% Q④` / `STD` 找文件 → “图 5/6 未生成”，整份报告 rc=1。
+    """
+    r = subprocess.run(
+        [sys.executable, "report_build.py",
+         "--ch-a", "10-1", "--label-a", "长循环实验样",
+         "--ch-b", "10-2", "--label-b", "长循环对比样",
+         "--mass-mg", "2", "--data-dir", str(DATA),
+         "--out", str(OUT_ROLE), "--scaffold-dir", str(SCAFFOLD)],
+        cwd=str(HERE), capture_output=True, text=True, encoding="utf-8")
+    c.ok(r.returncode == 0, "★ 角色名启动的 report_build 正常退出",
+         (r.stderr or r.stdout)[-800:])
+    if r.returncode != 0:
+        return
+
+    want = [
+        "对比_长循环_1% Q④_vs_STD.svg",
+        "对比_倍率_1% Q④_vs_STD.svg",
+        "对比_首效VQ_1% Q④_vs_STD.svg",
+        "对比_平均电压_1% Q④_vs_STD.svg",
+        "dQdV_1% Q④.svg",
+        "dQdV_STD.svg",
+    ]
+    figs = OUT_ROLE / "图"
+    for name in want:
+        p = figs / name
+        c.ok(p.exists() and p.stat().st_size > 800,
+             f"★ 角色名启动也生成规范图名：{name}",
+             f"{p.stat().st_size if p.exists() else '缺失'} 字节")
+    c.ok(not (figs / "dQdV_长循环实验样.svg").exists()
+         and not (figs / "dQdV_长循环对比样.svg").exists(),
+         "★★ 不再生成角色名的 dQdV 文件（渲染模板找不到的那种）")
+    c.ok(len(list(figs.glob("*.svg"))) == 6,
+         "★ 角色名启动也是完整 6 张图",
+         str(len(list(figs.glob("*.svg")))))
+    ctx = json.loads((OUT_ROLE / "global_context.json").read_text(encoding="utf-8-sig"))
+    c.ok(ctx["figures"]["pair1"] == "1% Q④_vs_STD",
+         "★ 上下文里的图名与生成文件逐字一致",
+         str(ctx["figures"]["pair1"]))
+    # 配色：规范名本身不含"实验/对比"，必须靠显式 role 才能保住 B5 的红/蓝
+    import report_pack as RP
+    import figures as _F
+    c.ok(_F.cmp_color("1% Q④", 0, role=RP.role_hint("1% Q④")) == _F.EXP_COLOR
+         and _F.cmp_color("STD", 0, role=RP.role_hint("STD")) == _F.CTL_COLOR,
+         "★ 规范名直接走 role_hint 也能得到正确的红/蓝（命令行路径不再靠座次）",
+         f"{_F.cmp_color('1% Q④', 0, role=RP.role_hint('1% Q④'))} / "
+         f"{_F.cmp_color('STD', 0, role=RP.role_hint('STD'))}")
+    c.ok(_F.cmp_color("1% Q④", 0, role="长循环实验样") == _F.EXP_COLOR,
+         "★ 规范名 + 角色名 → 实验样仍是红色",
+         _F.cmp_color("1% Q④", 0, role="长循环实验样"))
+    c.ok(_F.cmp_color("STD", 1, role="长循环对比样") == _F.CTL_COLOR,
+         "★ 规范名 + 角色名 → 对比样仍是蓝色",
+         _F.cmp_color("STD", 1, role="长循环对比样"))
+    c.ok(_F.cycle_color("1% Q④", 4, 5, 0, role="长循环实验样") == _F.EXP_RAMP[-1],
+         "★ dQ/dV 渐变色阶仍按角色选（实验样红系）",
+         _F.cycle_color("1% Q④", 4, 5, 0, role="长循环实验样"))
 
 
 def main() -> int:
@@ -941,6 +1035,12 @@ def main() -> int:
     c.ok(r.returncode == 0, "report_build 正常退出", (r.stderr or r.stdout)[-800:])
     if r.returncode != 0:
         return c.report()
+
+    print()
+    print(BAR)
+    print("①b 页面路径（角色名）启动：图名必须与规范名一致")
+    print(BAR)
+    test_role_labels_figures(c)
 
     print()
     print(BAR)
