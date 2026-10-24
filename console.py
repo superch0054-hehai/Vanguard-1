@@ -47,6 +47,7 @@ from figures import (MASS_G, CycleChart, ce_never_healthy, cycles_of, load_steps
 from make_share import first_cycle_outlier_ratio
 from neware_client import STEPTYPE_NAMES
 import grid_live
+import control_queue
 from probe import soh_preview, bucket_finished, RETENTION_BASELINE_CYCLE   # 口径都出自 probe
 import agent_client
 import mcp_actions
@@ -1177,6 +1178,47 @@ class Handler(BaseHTTPRequestHandler):
         """
         return grid_live.read_snapshots(Path(self.data_dir))
 
+    def _serve_control_config(self):
+        self._json({
+            "enabled": control_queue.is_enabled(),
+            "channels": list(control_queue.CONTROL_CHANNELS),
+            "actions": list(control_queue.CONTROL_ACTIONS),
+            "queue_dir": f"data/{control_queue.REQUEST_DIR}",
+            "expires_after_s": control_queue.EXPIRES_AFTER_S,
+        })
+
+    def _serve_control_result(self, rid: str):
+        result = control_queue.status(Path(self.data_dir), rid)
+        if result is None:
+            self._json({"ok": False, "error": "没有这个控制请求"}, 404)
+            return
+        self._json(result)
+
+    def _serve_control_submit(self):
+        """只写控制队列；这个进程不连接 BTS。"""
+        try:
+            n = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            n = 0
+        if n <= 0 or n > 4096:
+            self._json({"ok": False, "error": "请求体必须是 4KB 以内的 JSON"}, 400)
+            return
+        try:
+            payload = json.loads(self.rfile.read(n).decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            self._json({"ok": False, "error": "请求不是合法 JSON"}, 400)
+            return
+        client = self.client_address[0] if self.client_address else "unknown"
+        try:
+            req = control_queue.submit(Path(self.data_dir), payload, client=client)
+        except control_queue.ControlBusy as exc:
+            self._json({"ok": False, "error": str(exc)}, 429)
+            return
+        except control_queue.ControlRequestError as exc:
+            self._json({"ok": False, "error": str(exc)}, 403)
+            return
+        self._json({"ok": True, "id": req["id"], "msg": "已提交，等待采集器执行"})
+
     # -- 东华运行台：同源代理 8095 SPA（HTTPS 平台里不嵌入 HTTP 页面） --------
 
     def _serve_donghua_frame(self):
@@ -1617,6 +1659,10 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"channels": list(grid_live.LIVE_CHANNELS),
                         "controlEnabled": False, "refreshMs": 10000,
                         "source": "collector", "staleAfterS": grid_live.STALE_AFTER_S})
+        elif path == "/neware/grid/api/control/config":
+            self._serve_control_config()
+        elif path == "/neware/grid/api/control/result":
+            self._serve_control_result(q.get("id", ""))
         elif path == "/neware/reports":
             # ★ 报告页：列出共享目录里已有的产物（只读，不生成任何东西）。
             self._send(ui_ai.render_reports(self.data_dir, self.share_dir))
@@ -1742,6 +1788,9 @@ class Handler(BaseHTTPRequestHandler):
             except (ValueError, OSError):
                 pass
             self._json({"error": "not found"}, 404)
+            return
+        if u0.path == "/neware/grid/api/control":
+            self._serve_control_submit()
             return
         if u0.path == DH_WORK_PREFIX + "/start":
             self._serve_donghua_start()

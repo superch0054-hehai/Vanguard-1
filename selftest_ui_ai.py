@@ -399,6 +399,30 @@ def test_routes() -> int:
         c.ok(code9 == 200 and "东华 · 智能问答" in dchat
              and "famlink on' href='/donghua/chat'" in dchat,
              "★ /donghua/chat 返回统一的问答占位页", str(code9))
+        code10, ctlcfg = get(base + "/neware/grid/api/control/config")
+        try:
+            _ctl = json.loads(ctlcfg)
+        except Exception:
+            _ctl = {}
+        c.ok(code10 == 200 and _ctl.get("enabled") is False
+             and _ctl.get("channels") == ["27-188-10-6", "27-188-10-7",
+                                           "27-188-10-8"]
+             and _ctl.get("expires_after_s") == 60,
+             "★ 控制配置接口：未使能但返回白名单与过期时间", ctlcfg[:160])
+        ctl_req = urllib.request.Request(
+            base + "/neware/grid/api/control",
+            data=json.dumps({"channel": "27-188-10-6", "action": "light_on",
+                             "confirm": True,
+                             "confirmChannel": "27-188-10-6"}).encode("utf-8"),
+            headers={"Content-Type": "application/json"}, method="POST")
+        try:
+            rctl = urllib.request.urlopen(ctl_req, timeout=5)
+            c.ok(rctl.status in (400, 403), "★ 未使能时控制提交被拒", str(rctl.status))
+        except urllib.error.HTTPError as e:
+            c.ok(e.code in (400, 403), "★ 未使能时控制提交被拒", str(e.code))
+        code11, ctlres = get(
+            base + "/neware/grid/api/control/result?id=20990101-000000-aaaaaa")
+        c.ok(code11 == 404, "★ 结果不存在返回 404，不造状态", str(code11))
         old_stamp = (datetime.now().astimezone()
                      - timedelta(seconds=120)).isoformat(timespec="seconds")
         grid_live.write_snapshot(DATA, fresh_rows, updated_at=old_stamp)
