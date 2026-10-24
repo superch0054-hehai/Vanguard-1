@@ -279,7 +279,8 @@ def main() -> int:
     if drop_txt:
         caps.append(f"末圈未走完（进行中），已从图上剔除：{drop_txt}")
     for f in figs.values():
-        f.set_caption(caps)
+        # 长循环图会记录“为了不让异常点拉爆纵轴而没画”的圈数；原始数据仍保留。
+        f.set_caption(caps + list(getattr(f, "plot_notes", []) or []))
     # 图 5、6：dQ/dV **每样品一张**（★ 2026-10-12 用户指定）——
     #   同一张里氧化(充电)与还原(放电)都画，按圈号**红/蓝渐变色阶**区分圈次；
     #   只画数据里真有的圈（第 200 圈没到就画到第 100 圈为止）。

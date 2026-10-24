@@ -172,6 +172,28 @@ def nice_ceil(v: float, lo: float, count: int = 6) -> float:
     return t[-1] + step
 
 
+def padded_limits(values: list[float], pad_ratio: float = 0.08) -> tuple[float, float]:
+    """按有效数据定纵轴范围，上下各留 ``pad_ratio`` 的空白。
+
+    为什么不从 0 起：长循环的容量/效率曲线常在很窄的带内（例如 249~313
+    mAh/g），从 0 起会把曲线压成贴着底部的一条线。用户 2026-10-24 明确要求
+    所有报告图的曲线落在绘图区中间，所以这里按数据本身定轴。
+    """
+    vals = [float(v) for v in values if v is not None and math.isfinite(float(v))]
+    if not vals:
+        return 0.0, 1.0
+    lo, hi = min(vals), max(vals)
+    if hi <= lo:
+        # 单点/常量序列：按数值量级留白，而不是一律 ±0.5。
+        # 否则 0.5 这种小量会被撑成 0~1，曲线又回到“贴底”的老问题。
+        pad = abs(lo) * pad_ratio if lo else 0.5
+        if pad == 0:
+            pad = 0.5
+        return lo - pad, hi + pad
+    pad = (hi - lo) * pad_ratio
+    return lo - pad, hi + pad
+
+
 def fmt_num(v: float) -> str:
     """刻度数字：不用科学计数法看着舒服；**只有极小值**才用科学计数法。
 
@@ -253,6 +275,8 @@ class CycleChart:
         # None = 按数据自动挑刻度。
         self.xticks_fixed: list[float] | None = None
         self.xticks_span = False
+        # 画图时剔除的异常点说明（报告图注会追加；原始数据不受影响）
+        self.plot_notes: list[str] = []
 
     def set_xticks(self, ticks, span: bool = False):
         """固定 X 轴刻度。span=True 时把坐标范围也撑到 [最小刻度, 最大刻度]。
@@ -311,20 +335,22 @@ class CycleChart:
         if self.xticks_fixed and self.xticks_span:
             x0 = min(x0, min(self.xticks_fixed))
             x1 = max(x1, max(self.xticks_fixed))
-        # 上界顶到刻度上（nice_ceil），否则最上面那条网格线上没有标签。
-        # 下界保持 0 起（电池数据看绝对量级，不从中间截断）。
-        ly_lo = min([0.0] + ly)
-        ry_lo = min([0.0] + ry)
-        # 数据有负值时（dQ/dV 的还原峰在 0 以下），轴底不能**正好**压在最小值上 ——
-        # 峰尖贴着边框画，看着就是"被切掉了"。往上抬 8% 再取整到刻度上。
-        if ly and ly_lo < 0:
-            ly_lo = -nice_ceil(abs(ly_lo) * 1.08, 0.0)
-        if ry and ry_lo < 0:
-            ry_lo = -nice_ceil(abs(ry_lo) * 1.08, 0.0)
-        ly0, ly1 = self.left_ylim or (
-            ly_lo, nice_ceil(max(ly), ly_lo) if ly else 1)
-        ry0, ry1 = self.right_ylim or (
-            ry_lo, nice_ceil(max(ry), ry_lo) if ry else 1)
+        # ★ 2026-10-24 用户要求：曲线落在绘图区中间，不再一律从 0 起。
+        #   按有效数据上下留 8% 的空白；上界仍顶到刻度上，避免顶部网格线没标签。
+        if self.left_ylim:
+            ly0, ly1 = self.left_ylim
+        elif ly:
+            ly0, ly1 = padded_limits(ly)
+            ly1 = nice_ceil(ly1, ly0)
+        else:
+            ly0, ly1 = 0.0, 1.0
+        if self.right_ylim:
+            ry0, ry1 = self.right_ylim
+        elif ry:
+            ry0, ry1 = padded_limits(ry)
+            ry1 = nice_ceil(ry1, ry0)
+        else:
+            ry0, ry1 = 0.0, 1.0
 
         # 退化区间必须撑开，否则 sx()/sly() 会除零。
         # 最典型的就是「只有 1 圈」的数据集（min == max）—— 实测真的崩过。
@@ -708,15 +734,48 @@ def chart_long_cycle(title: str, cells: list[dict],
     kc, kd = ("chg_sp", "dis_sp") if use_sp else ("chg", "dis")
     ylab = "放电比容量 (mAh g⁻¹)" if use_sp else "容量 (mAh)"
     fig = CycleChart(title, ylab, "库仑效率 (%)")
+    # ★ 画图时只剔除“异常显示点”，原始 CSV/报告数值都不动：
+    #   按每颗电芯正常容量的中位数做自适应上限，避免把整根纵轴拉爆；
+    #   真机 10-2 的充电容量曾到 28,542 mAh/g、CE 到 10,691%（过充/工步异常）。
+    def _median(vals: list[float]) -> float | None:
+        vals = sorted(v for v in vals if v is not None and math.isfinite(v))
+        return vals[len(vals) // 2] if vals else None
+    cap_hard = 450.0 if use_sp else 10.0
     for i, cell in enumerate(cells):
         color = cmp_color(cell.get("label", ""), i, cell.get("role"))
         lab = cell["label"]
         xs = [c["cycle"] for c in cell["cs"]]
-        fig.add_left(xs, [c.get(kd) for c in cell["cs"]], f"{lab} 放电",
+        raw_caps = [c.get(kd) for c in cell["cs"]] + [c.get(kc) for c in cell["cs"]]
+        base = _median([v for v in raw_caps if v is not None and v > 0])
+        cap_hi = min(cap_hard, base * 1.25) if base else cap_hard
+        cap_ok = lambda v: v is not None and 0 < v < cap_hi
+
+        raw_ce = [c.get("ce") for c in cell["cs"]]
+        ce_base = _median([v for v in raw_ce if v is not None and v > 0])
+        ce_hi = min(110.0, ce_base * 1.08) if ce_base else 110.0
+        ce_ok = lambda v: v is not None and 0 < v <= ce_hi
+
+        bad_cap = [c["cycle"] for c in cell["cs"]
+                   if any(v is not None and not cap_ok(v)
+                          for v in (c.get(kd), c.get(kc)))]
+        bad_ce = [c["cycle"] for c in cell["cs"]
+                  if c.get("ce") is not None and not ce_ok(c.get("ce"))]
+        if bad_cap or bad_ce:
+            parts = []
+            if bad_cap:
+                parts.append(f"容量异常 {len(bad_cap)} 圈")
+            if bad_ce:
+                parts.append(f"效率异常 {len(bad_ce)} 圈")
+            fig.plot_notes.append(f"{lab} 异常点未画（数据保留）：" + "、".join(parts))
+
+        fig.add_left(xs, [c.get(kd) if cap_ok(c.get(kd)) else None
+                          for c in cell["cs"]], f"{lab} 放电",
                      color=color, marker="circle")
-        fig.add_left(xs, [c.get(kc) for c in cell["cs"]], f"{lab} 充电",
+        fig.add_left(xs, [c.get(kc) if cap_ok(c.get(kc)) else None
+                          for c in cell["cs"]], f"{lab} 充电",
                      color=color, marker="square")
-        fig.add_right(xs, [c.get("ce") for c in cell["cs"]], f"{lab} 效率",
+        fig.add_right(xs, [c.get("ce") if ce_ok(c.get("ce")) else None
+                           for c in cell["cs"]], f"{lab} 效率",
                       color=color, marker="circle")
     return fig
 

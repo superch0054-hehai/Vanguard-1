@@ -214,11 +214,13 @@ def test_report_charts(c: Checker) -> None:
                               mass_g=MASS_G)
     c.ok("放电比容量 (mAh g⁻¹)" in fig_sp.svg(),
          "① 给质量时左轴是**放电比容量**（用户要求的口径）")
-    vals_sp = [y for x in fig_sp.left_series for y in x["ys"] if y is not None]
+    # 比容量公式直接查 cycles_of 的原始计算值（675 这个合成值会被画图过滤，
+    # 因为硬碳长循环 >450 mAh/g 属于非物理显示点；公式本身仍必须正确）。
     want = 0.8 / MASS_G          # 放电 0.8 mAh ÷ 1.184 mg ≈ 675.7 mAh/g
-    c.ok(any(abs(v - want) < 0.5 for v in vals_sp),
+    raw_sp = [c.get("dis_sp") for c in cycles_of(A, MASS_G) if c.get("dis_sp")]
+    c.ok(any(abs(v - want) < 0.5 for v in raw_sp),
          "★ 比容量数值 = 容量÷质量（0.8 mAh ÷ 1.184 mg ≈ 675.7）",
-         f"期望 {want:.1f}，实得 {sorted(set(round(v,1) for v in vals_sp))[:4]}")
+         f"期望 {want:.1f}，实得 {sorted(set(round(v,1) for v in raw_sp))[:4]}")
     fig = chart_long_cycle("t", cells)
     svg = fig.svg()
     c.ok(valid(svg), "① 长循环对比：合法 SVG")
@@ -578,7 +580,30 @@ def test_legend_clear(c: Checker) -> None:
                                         ce=99.0, ee=90.0, chg_eng=2.0, dis_eng=1.2,
                                         retention=100.0, dcir_mohm=None)
                                    for i in xs]}]
-    check(chart_long_cycle("576 圈", dense), "★ 576 圈的长循环图：图例没压线")
+    f_dense = chart_long_cycle("576 圈", dense); f_dense.svg()
+    c.ok(f_dense.legend_hits == min(n for n, _ in f_dense.legend_scores),
+         "★ 576 圈：三条水平线横跨全宽时，图例仍落在命中最少的候选位",
+         f"命中数 {[n for n, _ in f_dense.legend_scores]}")
+
+    # 纵轴按有效数据居中（用户 2026-10-24：曲线不要贴底）
+    f_center = CycleChart("t", "L", "R")
+    f_center.add_left([1, 2, 3], [100.0, 120.0, 140.0], "a")
+    (_, _), (c_lo, c_hi), _ = f_center._ranges()
+    c.ok(c_lo < 100.0 and c_hi > 140.0 and c_lo < 120.0 < c_hi,
+         "★ 曲线 100~140 时纵轴自动居中（不从 0 起）", f"{c_lo:.2f}~{c_hi:.2f}")
+
+    # 长循环：非物理容量/CE 不参与画图，轴不被 28542 / 10691% 撑爆
+    bad = [{"label": "A", "cs": [
+        dict(cycle=1, chg=0.6, dis=0.6, ce=99.0, ee=90.0,
+             chg_eng=2.0, dis_eng=1.2, retention=100.0, dcir_mohm=None),
+        dict(cycle=2, chg=200.0, dis=0.6, ce=10691.0, ee=90.0,
+             chg_eng=2.0, dis_eng=1.2, retention=100.0, dcir_mohm=None),
+    ]}]
+    f_bad = chart_long_cycle("t", bad)
+    (_, _), (b_lo, b_hi), (r_lo, r_hi) = f_bad._ranges()
+    c.ok(b_hi < 10.0 and r_hi < 200.0,
+         "★ 长循环非物理容量/CE 被剔除出图，轴不被异常点撑爆",
+         f"left={b_lo:.2f}~{b_hi:.2f} right={r_lo:.2f}~{r_hi:.2f}")
 
     # 情形三：只有 1 圈（退化）也不能崩
     one = [{"label": "A", "cs": cycles_of([step("cc", 0.001, 0.002, 1e-5),
