@@ -20,6 +20,7 @@ import html
 import json
 import re
 from pathlib import Path
+from urllib.parse import quote
 
 
 # ============================================================================
@@ -251,7 +252,7 @@ PAGE = """<!doctype html>
 {top}
 <div class="aimain">{body}</div>
 <footer><span>河海大学 · 电池实验室</span>
-<span>{BRAND} · 只读界面</span></footer>
+<span>{BRAND}</span></footer>
 </div></body></html>
 """
 
@@ -331,14 +332,43 @@ def shell(root: Path, title: str, active: str, body: str, extra_css: str = "") -
                        body=body, BRAND=_esc(BRAND)).encode("utf-8")
 
 
+# 历史归档名：SOH分析报告_<通道串>_<YYYYmmdd_HHMMSS>[~N][-正式数据集].html
+#   ★ `~N` 是"同一秒又归档了一次"的防覆盖后缀（见 console.archive_existing_reports）。
+#   ★ 时间戳必须是 `8位日期_6位时间`：这是个足够强的形状，canonical 名（`_vs_` 分成
+#     2~4 段）不会撞上它，也就不会把"当前那份"误判成归档。
+_ARCHIVE_RE = re.compile(r"^SOH分析报告_(?P<sel>.+?)_(?P<ts>\d{8}_\d{6})(?:~\d+)?"
+                         r"(?P<formal>-正式数据集)?\.html$")
+
+
+def _is_report_archive(name: str) -> bool:
+    """这个名字是不是**带时间戳的历史归档**？
+
+    ★ 必须在拼链接之前分开判断：归档名里多出 `_20261029_143000` 两段，按 `_vs_`
+      拆就变成"4 个通道"，服务端 find_report 找不到这个精确名 → 会**退最新一份**
+      ⇒ 点历史那份却打开最新那份（正是这个功能要修的毛病）。所以归档只能按文件名直开。
+    ★ 顺手挡掉路径分隔符：名字来自共享目录的文件名，但接口也只该接受 basename
+      （`a/b_2026…html` 这种不该被生成"可打开"的链接）。
+    """
+    if not name or name != Path(name).name or "/" in name or "\\" in name:
+        return False
+    return bool(_ARCHIVE_RE.match(name))
+
+
 def _report_link(name: str) -> str:
     """从产物文件名还原通道，拼出「打开」链接。
 
-    文件名形如 SOH分析报告_10-1_vs_10-2[_vs_10-3_vs_10-4][-正式数据集].html。
+    文件名形如 SOH分析报告_10-1_vs_10-2[_vs_10-3_vs_10-4][-正式数据集].html；
+    历史归档多一段 `_YYYYmmdd_HHMMSS`（见 console.archive_existing_reports）。
+
     ★ 正式数据集那份通常是**两通道**的，所以 2 段也要拼参数（服务端 a/b 必需）。
-    ★ 只有解析不出通道时才退回裸链 —— 那条路服务端会回落到"最新一份"，
-      属于**兜底而非正常路径**（别把它当正常用法）。
+    ★ **归档走 `/report/raw?name=…` 直开**：时间戳没法当通道用，按通道拼只会打开错的报告。
+    ★ 只有解析不出通道的**非归档名**才退回裸链 —— 那条路服务端会回落到"最新一份"，
+      属于兜底而非正常路径（别把它当正常用法）。
     """
+    if _is_report_archive(name):
+        # quote(safe="") 把 `/ % & ? #` 全编码掉：链接里只剩安全字符，
+        # 再经 _esc 落进 HTML 属性也不会提前闭合引号。
+        return "/report/raw?name=" + _esc(quote(name, safe=""))
     stem = name[len("SOH分析报告_"):-len(".html")] if name.startswith("SOH分析报告_") else ""
     stem = stem.replace("-正式数据集", "")
     parts = [x for x in stem.split("_vs_") if x] if stem else []
@@ -360,6 +390,14 @@ HOME_CSS = """
 .aihero{text-align:center;padding:20px 0 4px}
 .aihero h1{margin:0 0 6px;font-size:26px;letter-spacing:.4px;color:var(--ink)}
 .aihero .sub{color:var(--mut);margin:0}
+/* 助手健康：标题与输入框之间一小行（只查一次、不轮询）。
+   ★ 默认 hidden —— 服务端不猜状态，等页面 fetch /ai/agent/health 回来再填。 */
+.aihealth{text-align:center;font-size:12px;color:var(--mut);margin:7px auto 0;
+          min-height:1.1em;letter-spacing:.2px}
+.aihealth[hidden]{display:none}
+.aihealth.ok{color:var(--ok)}
+.aihealth.warn{color:var(--warn)}
+.aihealth.bad{color:var(--bad)}
 .aigq{display:flex;gap:8px;max-width:760px;margin:18px auto 0}
 .aigq input{flex:1;border:1px solid #dceaf5;background:#fff;border-radius:999px;
             padding:11px 18px;font:inherit;font-size:14px;color:var(--fg)}
@@ -430,6 +468,11 @@ a.aicard:hover{background:#e2f0fa}
 .aiconfirm button{font:inherit;padding:7px 16px;border-radius:8px;cursor:pointer;
                   border:1px solid var(--accent);background:var(--accent);color:#fff}
 .aiconfirm button.ghost{background:transparent;color:var(--accent)}
+/* ★ 待确认条只在助手的请求到达时才显示。它是 flex 容器，会盖掉 hidden 属性带来的
+   display:none —— 空壳会渲染成对话框下面一条蓝框长条（2026-10-26 截图发现）。 */
+.aiconfirm[hidden],.aiconfirm:empty{display:none}
+/* 对话框与「快捷操作」之间只用一根细线分隔（原来那里是一条空蓝框长条） */
+#aiquick{border-top:1px solid var(--line);margin-top:18px}
 @media (max-width:640px){.aicards{grid-template-columns:1fr}}
 /* 深色下首页专属覆盖（整页底色在外壳 ④，这里只改卡片/输入框/按钮/浮层） */
 @media (prefers-color-scheme:dark){
@@ -594,6 +637,12 @@ RUN_CSS = """
 /* ★ 失败/取消要"大声"：一条红边横幅，不静默当成功 */
 .aierr{margin-top:12px;padding:9px 12px;border-radius:10px;font-size:13px;
        color:var(--bad);background:rgba(180,35,24,.07);border:1px solid var(--bad)}
+/* 「已等待模型」停滞提示：进程还在、日志却很久没更新（多半排在别人的模型请求后面）。
+   ★ 单独一块，**不写进 #ainow** —— 那句是"当前阶段"，两者共用一个位置会互相盖掉。 */
+.aistall{margin-top:12px;padding:9px 12px;border-radius:10px;font-size:13px;
+         line-height:1.7;color:var(--warn);
+         background:rgba(154,103,0,.08);border:1px solid var(--warn)}
+.aistall[hidden]{display:none}
 /* 「回到最新」浮标：默认不显示，用户往上翻时才浮出来 */
 .aijump{position:fixed;right:24px;bottom:24px;z-index:30;display:none;
         border:1px solid var(--line);background:var(--panel);color:var(--accent);
@@ -610,6 +659,7 @@ RUN_CSS = """
   .ailink .btn.ghost{color:var(--accent);background:transparent}
   .aijump{box-shadow:0 6px 18px rgba(0,0,0,.55)}
   .aierr{background:rgba(248,81,73,.10)}
+  .aistall{background:rgba(210,153,34,.12)}
   .aimet{box-shadow:0 1px 2px rgba(0,0,0,.4)}
   .aimett th{color:#9aa7b6}
   .aifigs img{background:#0d141c}
@@ -710,6 +760,158 @@ a.btn.ghost{background:transparent;color:var(--accent)}
 .chart-empty {padding:32px;text-align:center;border:1px dashed var(--line);border-radius:8px;color:var(--mut)}
 @media(max-width:600px) {.chart-panel {padding:10px 4px} .chart-canvas {height:350px} .chart-title,.chart-toolbar {padding-left:8px;padding-right:8px}}
 .dataset-table-scroll {overflow-x:auto;max-width:100%} .dataset-table-scroll table {min-width:680px}
+"""
+
+# 数据分析工作台 /neware/analysis 专属样式（2026-10-29 从预览页正式化）。
+# ★ 这一页**套平台外壳**（208px 侧栏），所以控制面板只有 280px —— 不搬预览版那条
+#   306px 独立 rail，否则页面里会有两条侧栏（正式化待办里明确否掉的做法）。
+# ★ 所有选择器都挂在 `.analysis-page` 下：本段拼在外壳样式**之后**，写 body/全局规则
+#   会连带改掉侧栏、页头和其它页（项目红线：样式只进 *_CSS，不写全局、不写内联 <style>）。
+# ★ 颜色一律走外壳变量（--panel/--line/--fg/--mut/--accent/--tint），深色模式自动跟随；
+#   半透明底色用 color-mix，避免写死一个浅色值在深色下变成一块白斑。
+ANALYSIS_CSS = """
+/* ---- 数据分析工作台 /neware/analysis ---- */
+/* ★ 2026-10-29：平台已有 208px 导航侧栏，这里不再做第二条 280px 左栏；
+   控制项收进页内顶部 .an-toolbar，整页单列、图表占满宽度。 */
+.analysis-page{display:block}
+.analysis-page .an-toolbar{background:var(--panel);border:1px solid var(--line);
+  border-radius:14px;padding:12px 14px;margin:0 0 16px;display:flex;flex-wrap:wrap;
+  gap:12px 20px;align-items:flex-start}
+.analysis-page .an-tool{display:flex;flex-direction:column;gap:6px;min-width:0}
+.analysis-page .an-tool-select{flex:2 1 340px}
+.analysis-page .an-tool-range{flex:1 1 240px}
+.analysis-page .an-tool-curves{flex:1 1 100%}
+.analysis-page .an-tool-meta{flex:1 1 100%;display:flex;flex-wrap:wrap;align-items:baseline;
+  gap:6px 16px;border-top:1px solid var(--line);padding-top:9px;margin-top:2px}
+.analysis-page .an-form{display:flex;flex-wrap:wrap;gap:10px;align-items:flex-end}
+.analysis-page .an-field{flex:1 1 150px;display:flex;flex-direction:column;gap:4px}
+.analysis-page .an-field label{display:flex;justify-content:space-between;align-items:center;
+  color:var(--mut);font-size:11.5px}
+.analysis-page .an-field label span{color:var(--mut);font-weight:400;opacity:.8}
+.analysis-page .an-field select{width:100%;padding:8px 9px;border:1px solid var(--line);
+  border-radius:9px;background:var(--panel);color:var(--fg);font:inherit;font-size:13px;
+  outline:none}
+.analysis-page .an-field select:focus{border-color:var(--accent);
+  box-shadow:0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent)}
+.analysis-page .an-field select:disabled{opacity:.55;cursor:not-allowed}
+.analysis-page .an-ghost{border:1px solid var(--line);background:var(--panel);
+  color:var(--mut);border-radius:8px;padding:7px 10px;font:inherit;font-size:12px;
+  cursor:pointer;align-self:flex-end}
+.analysis-page .an-ghost:hover{border-color:var(--accent);color:var(--accent)}
+.analysis-page .an-curve-grid{display:flex;flex-wrap:wrap;gap:6px 18px;align-items:center}
+.analysis-page .an-group{display:flex;flex-direction:column;gap:7px}
+.analysis-page .an-group-title{font-size:10.5px;letter-spacing:.12em;text-transform:uppercase;
+  color:var(--mut);font-weight:700}
+.analysis-page .an-seg{display:grid;grid-template-columns:1fr 1fr;gap:6px}
+.analysis-page .an-seg button{border:1px solid var(--line);background:var(--panel);
+  color:var(--mut);border-radius:8px;padding:7px 6px;font:inherit;font-size:11.5px;
+  cursor:pointer}
+.analysis-page .an-seg button:hover{border-color:var(--accent);color:var(--fg)}
+.analysis-page .an-seg button.on{background:var(--tint);border-color:var(--accent);
+  color:var(--accent);font-weight:650}
+.analysis-page .an-custom{display:flex;align-items:center;gap:6px}
+.analysis-page .an-custom[hidden]{display:none}
+.analysis-page .an-custom input{width:0;flex:1;min-width:0;border:1px solid var(--line);
+  border-radius:7px;padding:6px 7px;font:inherit;font-size:12px;
+  background:var(--panel);color:var(--fg)}
+.analysis-page .an-custom button{border:0;border-radius:7px;background:var(--tint);
+  color:var(--accent);padding:6px 9px;font:inherit;font-size:11.5px;font-weight:650;
+  cursor:pointer}
+.analysis-page .an-range-note{color:var(--mut);font-size:11px;min-height:1.2em}
+.analysis-page .an-check{display:flex;align-items:center;gap:7px;color:var(--fg);
+  font-size:12.5px;cursor:pointer}
+.analysis-page .an-check input{width:14px;height:14px;accent-color:var(--accent)}
+.analysis-page .an-check-off{opacity:.55;cursor:default}
+.analysis-page .an-note-muted{color:var(--mut);font-size:11.5px;padding-left:21px}
+.analysis-page .an-tool-meta .an-meta-title{font-size:11px;font-weight:700;color:var(--mut)}
+.analysis-page .an-tool-meta dl{display:flex;flex-wrap:wrap;align-items:baseline;
+  gap:4px 14px;margin:0}
+.analysis-page .an-tool-meta dt{color:var(--mut);font-size:11px}
+.analysis-page .an-tool-meta dd{margin:0;color:var(--fg);font-size:11.5px;overflow-wrap:anywhere}
+.analysis-page .an-main{min-width:0}
+.analysis-page .an-head{padding:2px 2px 12px}
+.analysis-page .an-head-row{display:flex;justify-content:space-between;align-items:flex-end;
+  gap:16px;flex-wrap:wrap}
+.analysis-page .an-head h1{margin:0;font-size:23px;color:var(--ink);letter-spacing:-.01em}
+.analysis-page .an-sub{margin:6px 0 0;color:var(--mut);font-size:12.5px}
+.analysis-page .an-head-side{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.analysis-page .an-link{font-size:12.5px;text-decoration:none}
+.analysis-page .an-link:hover{text-decoration:underline}
+.analysis-page .an-chip{display:inline-flex;align-items:center;border-radius:999px;
+  font-size:11px;line-height:1;padding:6px 9px;border:1px solid var(--line);
+  color:var(--mut);background:var(--panel);white-space:nowrap}
+.analysis-page .an-chip.running{background:color-mix(in srgb, var(--ok) 14%, transparent);
+  color:var(--ok);border-color:color-mix(in srgb, var(--ok) 35%, transparent)}
+.analysis-page .an-chip.ended{background:var(--tint);color:var(--fg);
+  border-color:var(--line)}
+.analysis-page .an-chip.unknown{background:color-mix(in srgb, var(--warn) 14%, transparent);
+  color:var(--warn);border-color:color-mix(in srgb, var(--warn) 35%, transparent)}
+.analysis-page .an-notice{display:flex;flex-wrap:wrap;gap:6px 14px;
+  border-left:3px solid var(--accent);background:var(--tint);color:var(--fg);
+  border-radius:0 8px 8px 0;padding:9px 12px;font-size:12px;margin:0 0 14px}
+.analysis-page .an-notice span::before{content:"·";margin-right:6px;color:var(--accent)}
+.analysis-page .an-kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));
+  gap:10px;margin-bottom:16px}
+.analysis-page .an-kpi{background:var(--panel);border:1px solid var(--line);
+  border-radius:12px;padding:13px 14px;min-width:0;
+  box-shadow:0 1px 2px rgba(16,32,56,.05)}
+.analysis-page .an-kpi-k{font-size:11.5px;color:var(--mut)}
+.analysis-page .an-kpi-v{font-size:23px;font-weight:750;letter-spacing:-.03em;margin-top:3px;
+  color:var(--ink)}
+.analysis-page .an-kpi-v span{font-size:12px;font-weight:600;color:var(--mut);
+  margin-left:3px}
+.analysis-page .an-kpi-s{font-size:11px;color:var(--mut);margin-top:4px;white-space:nowrap;
+  overflow:hidden;text-overflow:ellipsis}
+.analysis-page .an-kpi-ret .an-kpi-v{color:var(--accent)}
+.analysis-page .an-kpi-ce .an-kpi-v{color:var(--ok)}
+.analysis-page .an-kpi-dcir .an-kpi-v{color:var(--warn)}
+.analysis-page .an-card{background:var(--panel);border:1px solid var(--line);
+  border-radius:14px;padding:16px 18px 12px;margin-bottom:14px;
+  box-shadow:0 1px 2px rgba(16,32,56,.05)}
+.analysis-page .an-card-head{display:flex;justify-content:space-between;
+  align-items:flex-start;gap:12px;flex-wrap:wrap}
+.analysis-page .an-card-head h2{margin:0;padding:0;border:0;font-size:15px;
+  color:var(--ink);letter-spacing:-.01em}
+.analysis-page .an-card-head p{margin:4px 0 0;color:var(--mut);font-size:11.5px}
+.analysis-page .an-tools{display:flex;align-items:center;gap:6px;flex-wrap:wrap;
+  justify-content:flex-end}
+.analysis-page .an-badge{display:inline-flex;align-items:center;border-radius:999px;
+  background:var(--tint);color:var(--mut);border:1px solid var(--line);
+  font-size:11px;line-height:1;padding:5px 8px;white-space:nowrap}
+.analysis-page .an-badge-alt{color:var(--accent)}
+.analysis-page .an-mini{border:1px solid var(--line);background:var(--panel);
+  color:var(--mut);border-radius:7px;font:inherit;font-size:10.5px;padding:5px 8px;
+  cursor:pointer}
+.analysis-page .an-mini:hover{border-color:var(--accent);color:var(--accent)}
+.analysis-page .an-card-note{margin:9px 0 0;color:var(--warn);font-size:11.5px}
+.analysis-page .an-canvas{height:300px;width:100%;min-width:0}
+.analysis-page .an-empty{height:200px;display:grid;place-items:center;color:var(--mut);
+  border:1px dashed var(--line);border-radius:9px;background:var(--tint);
+  font-size:12px;margin-top:10px;text-align:center;padding:12px}
+.analysis-page .an-empty[hidden]{display:none}
+.analysis-page .an-foot{color:var(--mut);font-size:11px;padding:8px 2px 0}
+.analysis-page .an-empty-box{grid-column:1 / -1;background:var(--panel);
+  border:1px solid var(--line);border-radius:16px;padding:30px 34px;max-width:520px;
+  margin:24px auto;text-align:center;box-shadow:0 1px 2px rgba(16,32,56,.05)}
+.analysis-page .an-empty-box h1{font-size:20px;margin:0 0 8px;color:var(--ink)}
+.analysis-page .an-empty-box p{color:var(--mut);font-size:13px;margin:8px 0}
+.analysis-page .an-btn{display:inline-block;padding:9px 16px;border-radius:8px;
+  background:var(--accent);color:#fff;text-decoration:none;font-size:14px}
+.analysis-page .an-btn:hover{text-decoration:none;filter:brightness(1.08)}
+@media (prefers-color-scheme:dark){
+  .analysis-page .an-btn{color:#0b1a24}
+}
+@media(max-width:1000px){
+  /* 控制条自然换行：选择/范围各占一整行，曲线和来源继续往下排 */
+  .analysis-page .an-tool-select,.analysis-page .an-tool-range{flex-basis:100%}
+  .analysis-page .an-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+@media(max-width:620px){
+  .analysis-page .an-kpis{grid-template-columns:1fr}
+  .analysis-page .an-card{padding:13px 12px 10px}
+  .analysis-page .an-canvas{height:260px}
+  .analysis-page .an-head-row{align-items:flex-start;flex-direction:column}
+}
 """
 
 # 报告页 /reports 专属样式：一张产物表 + 两个文字入口。
@@ -850,6 +1052,15 @@ function aiClose(){
   if (m) m.style.display = 'none';
   var msg = document.getElementById('aimsg2'); if (msg) msg.textContent = '';
 }
+/* 进度页地址：两个入口（首页浮层 / 对话确认）**只在这里拼一次**。
+   之前对话确认成功只跳 /ai/run（不带通道），进度页拿不到"本次对比"的四个通道。 */
+function aiRunHref(v){
+  var q = [];
+  ['a','b','c','d'].forEach(function(k){
+    if (v && v[k]) q.push(k + '=' + encodeURIComponent(v[k]));
+  });
+  return q.length ? ('/ai/run?' + q.join('&')) : '/ai/run';
+}
 function aiStart(){
   var q = {}, roles = ['a','b','c','d'];
   roles.forEach(function(k){ var s = document.getElementById('pick_' + k);
@@ -866,8 +1077,8 @@ function aiStart(){
       if (d.ok){
         /* 成功就直接进进度页；不要把“已开始”写进红色错误行（那是上一轮残留的来源） */
         m.textContent = '';
-        location.href = '/ai/run?a=' + encodeURIComponent(q.a) + '&b=' + encodeURIComponent(q.b)
-                      + '&c=' + encodeURIComponent(q.c) + '&d=' + encodeURIComponent(q.d);
+        /* 服务端把真正起跑的通道回给我们；老服务端没有就从 q 兜底 */
+        location.href = aiRunHref(d.a ? d : q);
         return;
       }
       m.textContent = d.msg || '起不来';
@@ -879,10 +1090,43 @@ function aiEsc(s){
                   .replace(/>/g,'&gt;').replace(/"/g,'&quot;')
                   .replace(/'/g,'&#39;');
 }
+/* ── 助手状态（只读、只查一次；**不轮询**）────────────────────────────────
+   后端只查 QwenPaw 的配置（版本 / 生效模型 / 模型参数 / MCP 工具），
+   不会让模型生成任何东西，连不上也只是 ok=false（页面照常能用）。
+   ★ 工具调用探针只给运维命令行用 —— 它会真占一次模型执行槽，首页永不带。
+   ★ 失败文案用人话：不把 HTTP 状态码之类的程序词摆到用户面前。 */
+function aiHealthSet(cls, text){
+  var el = document.getElementById('aihealth');
+  if (!el) return;
+  el.className = 'aihealth' + (cls ? ' ' + cls : '');
+  el.textContent = text || '';
+  el.hidden = !text;
+}
+function aiHealthCheck(){
+  fetch('/ai/agent/health').then(function(r){
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    return r.json();
+  }).then(function(d){
+    if (d && d.ok){ aiHealthSet('ok', '助手正常'); return; }
+    var bad = (d && d.failed) || [];
+    if (d && d.unreachable){ aiHealthSet('bad', '助手不可达'); return; }
+    if (!bad.length){ aiHealthSet('', '助手状态未知'); return; }
+    /* MCP 工具没同步是运维/注册问题，与模型配置坏掉分开说 */
+    if (bad.length === 1 && bad[0] === 'MCP 工具'){
+      aiHealthSet('warn', 'MCP 未同步'); return;
+    }
+    /* 「体检」不是配置层（例如上一次体检还没结束）—— 说"状态未知"比误报配置异常诚实 */
+    if (bad.length === 1 && bad[0] === '体检'){
+      aiHealthSet('', '助手状态未知'); return;
+    }
+    aiHealthSet('bad', '助手配置异常：' + bad.join('、'));
+  }).catch(function(){ aiHealthSet('', '助手状态未知'); });
+}
 var AIA_T = null, AIA_PEND = '';
 /* 首页一打开就盯着"有没有助手交过来的请求"、并绑好回车发送 */
 try { aiConfirmPoll(); } catch (e) {}
 try { aiBindEnter(); } catch (e) {}
+try { aiHealthCheck(); } catch (e) {}
 /* ★ 只在加载时采样一次：会话中途改系统设置不生效 —— 可接受，不值得为它挂 media 监听。 */
 var AIA_REDUCED = !!(window.matchMedia
       && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
@@ -928,7 +1172,13 @@ function aiConfirmRender(p, running){
     go.disabled = true; go.textContent = "正在开始…";
     fetch('/ai/report-approve', {method: 'POST'}).then(function(r){ return r.json(); })
       .then(function(d){
-        if (d && d.ok){ window.location.href = "/ai/run"; return; }
+        if (d && d.ok){
+          /* ★ 与按钮入口同一个地址拼法：带上真正起跑的四颗通道。
+             原来这里跳裸 /ai/run，进度页拿不到通道、看着像出错（2026-10-26）。 */
+          window.location.href = aiRunHref(d.a ? d
+              : {a: p.ch_a, b: p.ch_b, c: p.ch_c, d: p.ch_d});
+          return;
+        }
         go.disabled = false; go.textContent = "开始生成";
         AIC_SIG = null; aiConfirmRender(null, false);
         var m = document.getElementById('aimsg');
@@ -1251,6 +1501,9 @@ def render_ai_home(root: Path, share_dir) -> bytes:
     body = (
         f"<div class='aihero'><h1>{_esc(BRAND)}</h1>"
         f"<p class='sub'>{_esc(SUB)}</p></div>"
+        # ★ 助手状态：一行小字，标题与输入框之间（不占导航、不抢注意力）。
+        #   服务端只放空壳（hidden），内容由 home_js 的 aiHealthCheck() 一次性拉取。
+        f"<div class='aihealth' id='aihealth' role='status' aria-live='polite' hidden></div>"
         f"<div class='aigq'>"
         # ★ 语音输入：话筒在输入框**之前**（默认 hidden —— 非安全上下文由 aiRecHint() 保持隐藏）
         f"<button id='aimic' type='button' title='语音输入' aria-label='语音输入' hidden>"
@@ -1659,8 +1912,27 @@ function aiPaint(st){
   if (st.state !== 'running') AIRUN_DONE = true;
   if (st.lines && st.lines.length) aiPush(st.lines);
   aiLive(st);
+  aiStall(st);
   if (AIRUN_DONE && st.report) aiLinks(st);
   if (st.state !== 'running' && st.state !== 'idle') aiStick(false);
+}
+/* 「已等待模型」：进程还在、日志却很久没更新 —— 多半排在别人的模型请求后面。
+   ★ 单独一块，**绝不写进 #ainow**：那是"当前阶段"，两块共用一句会互相覆盖，
+     用户就分不清"在写"和"在等"了。只按服务端给的 stalled/ stalled_for_s 说话。 */
+function aiStall(st){
+  var box = document.getElementById('aistall');
+  if (!box) return;
+  if (st && st.stalled){
+    var secs = (typeof st.stalled_for_s === 'number') ? st.stalled_for_s : 0;
+    var mins = Math.max(1, Math.round(secs / 60));      /* "等了多久"：取整到分钟就够 */
+    var quiet = Math.max(1, Math.floor(secs / 60));     /* "多久没更新"：只舍不入，不夸大 */
+    box.hidden = false;
+    box.textContent = '已等待模型 ' + mins + ' 分钟（约 ' + quiet + ' 分钟没更新）'
+                    + '——它可能排在别人的请求后面；可以再等等，或者取消后重跑。';
+  } else {
+    box.hidden = true;
+    box.textContent = '';
+  }
 }
 /* 「正在写」：AI 那一步的正文，边收边写进任务包里的一个小文件；这里每秒取它的尾巴。
    ★ 整块**替换**（不是追加）—— 服务端给的就是"当前这一段正文"，追加会越长越乱。
@@ -1920,6 +2192,7 @@ def render_ai_run(root: Path, share_dir, query: dict) -> bytes:
         f"<button type='button' class='aicancel' id='aicancel' onclick='aiCancel()'>取消任务</button></div>"
         f"{module_bar()}{secs}"
         f"<div id='aierr' class='aierr' style='display:none'></div>"
+        f"<div class='aistall' id='aistall' hidden></div>"
         f"<div id='ailink' class='ailink'></div>"
         f"<button type='button' class='aijump' id='aijump' onclick='aiJump()'>↓ 回到最新</button>"
         f"<script>var AIMODS = {_aimods_json()};{run_js()}</script>")
@@ -2246,8 +2519,7 @@ def render_donghua_reports(root: Path, share, jobs=None) -> bytes:
             f"<td>{_esc(j.get('created') or '—')}</td>"
             f"<td>{_esc(j.get('status') or '—')}</td>"
             f"<td>{open_btn}</td></tr>")
-    body = head + act + ("<div class='banner info'>PDF 本期未启用；"
-                         "需要 PDF 的场合请先用浏览器打印。</div>") + f"""
+    body = head + act + f"""
 <table class='dhrep'><tr><th>报告</th><th>创建时间</th><th>状态</th><th>操作</th></tr>
 {''.join(rows) or "<tr><td colspan='4' class='muted'>还没有报告。</td></tr>"}</table>
 """
@@ -2265,7 +2537,13 @@ DH_WORK_CSS = """
 .dhworkbar select{padding:9px 11px;border:1px solid var(--line);border-radius:9px;
                   background:var(--panel);color:var(--fg);font:inherit;font-size:13px}
 .dhworkbar .grow{flex:1}
-.dhworkbar .btn{margin:0}
+/* 这里是 <button>（表单提交），不是 <a>：a.btn 那套选择器套不到它，
+   得单独给一份，外观与页面上其他 a.btn 一致（2026-10-26 用户要求） */
+.dhworkbar .btn{margin:0;padding:9px 16px;border-radius:8px;border:1px solid var(--accent);
+                background:var(--accent);color:#fff;font:inherit;font-size:14px;
+                font-weight:600;cursor:pointer}
+.dhworkbar .btn:hover{filter:brightness(1.08)}
+@media (prefers-color-scheme:dark){.dhworkbar .btn{color:#0b1a24}}
 .dhframe{display:block;width:100%;height:calc(100vh - 285px);min-height:620px;
          border:1px solid var(--line);border-radius:14px;background:#fff;
          box-shadow:0 8px 28px rgba(13,113,173,.06)}
@@ -2310,7 +2588,6 @@ def render_donghua_workbench(root: Path, datasets=None, jobs=None,
   <label>数据集<select name='dataset_id'>{opts}</select></label>
   <div class='grow'></div>
   <button class='btn' type='submit' name='action' value='run'>生成报告</button>
-  <button class='btn ghost' type='submit' name='action' value='mock'>演示模式</button>
   {report}
 </form>"""
     else:

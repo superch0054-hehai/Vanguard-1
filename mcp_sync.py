@@ -31,6 +31,7 @@ import urllib.request
 from pathlib import Path
 
 import mcp_actions
+import mcp_auth          # 可选共享 token：token 存在时我们的注册要带 X-Lab-Token 头
 
 CLIENT_KEY = "lab-actions"
 CLIENT_NAME = "电池平台动作"
@@ -46,6 +47,14 @@ HTTP_TIMEOUT = 20
 # 期望值：**全部从代码推**，这里一个工具名都不许写死
 # ---------------------------------------------------------------------------
 def expected_client() -> dict:
+    """期望的客户端配置。`headers` 也从**唯一真相**派生（token 文件），不手写第二份。
+
+    ★ 没有 token 文件 → `headers: {}`（并且**先把它下发成 `{}`**，回滚时才能
+      把旧口令从 QwenPaw 那边清掉；否则"删了 token 文件、它还在带一个过期头"，
+      从两边都看不出来）。
+    ★ **这里绝不创建 token**（`read_token()` 只读）：手工跑一次 `--check` 不该
+      产生"悄悄启用了鉴权"的副作用 —— 创建只在 `service.sh` 里做。
+    """
     return {
         "name": CLIENT_NAME,
         "description": "河海电池平台控制台暴露的动作工具（当前只有只读查询）",
@@ -53,8 +62,66 @@ def expected_client() -> dict:
         "transport": "streamable_http",
         "url": DEFAULT_URL,
         "tools": mcp_actions.tool_names(),
+        "headers": _expected_headers(),
         "http_timeout": HTTP_TIMEOUT,
     }
+
+
+def _expected_headers() -> dict:
+    """有 token → 带 `X-Lab-Token`；没有 → 空 dict（保持与升级前一致）。"""
+    tok = mcp_auth.read_token()
+    return {mcp_auth.HEADER: tok} if tok else {}
+
+
+def _norm_headers(h) -> dict:
+    """把头名归一成小写再比。
+
+    ★ HTTP 的头名**本来就不区分大小写**；QwenPaw 那边如果把它规范化成
+      `x-lab-token`，逐字比较就会报"永远消不掉的漂移"，`--apply` 也永远收敛不了
+      （正是本项目最怕的那类假红：看着像坏了、其实数据是对的）。值仍然逐字比较
+      —— token 本身是大小写敏感的。
+    """
+    if not isinstance(h, dict):
+        return {}
+    return {str(k).lower(): v for k, v in h.items()}
+
+
+def _header_value_matches(got, want) -> bool:
+    """比较一个 header 值：**QwenPaw 读回时会把 token 中间打码成 `****`**。
+
+    实测 `GET /api/mcp/...` 返回的头值形如 `_x****…qhh4`（长度不变，中间变星号）。
+    如果逐字比较，`--check` 会永远报“headers 漂移”，`--apply` 也永远收敛不了
+    （2026-10-29 真机踩到）。规则：
+      · 完全相同 → True；
+      · 值里含 `*`/`…` 且长度一致 → 只比**没被打码的位置**；
+      · 整个值都是掩码（`***`）→ 只能确认“有这个头”，按匹配处理
+        （真实 token 是否一致由 agent 工具调用/健康探针兜底）。
+    """
+    if got == want:
+        return True
+    if not isinstance(got, str) or not isinstance(want, str):
+        return False
+    mask_chars = set("*…")
+    if got and set(got) <= mask_chars:
+        return bool(want)
+    if len(got) != len(want) or not any(ch in mask_chars for ch in got):
+        return False
+    return all(g in mask_chars or g == w for g, w in zip(got, want))
+
+
+def _headers_match(got_h, want_h) -> bool:
+    """头名归一 + 值按“可打码”规则比较（见 `_header_value_matches`）。"""
+    g, w = _norm_headers(got_h), _norm_headers(want_h)
+    if set(g) != set(w):
+        return False
+    return all(_header_value_matches(g[k], w[k]) for k in w)
+
+
+def _mask_headers(h) -> str:
+    """漂移信息里**只露头名、不露值** —— token 一个字都不许出现在日志/终端上。"""
+    if not isinstance(h, dict):
+        return repr(h)
+    return "{" + ", ".join(f"{k!r}: '***'" for k in sorted(h)) + "}"
 
 
 def expected_policy() -> dict:
@@ -120,6 +187,14 @@ def diff(base: str) -> list[str]:
     got_tools = cur.get("tools")
     if got_tools != exp_c["tools"]:
         bad.append(f"注册的 tools 白名单：现在是 {got_tools!r}，应为 {exp_c['tools']!r}")
+    # ★ headers 漂移 = 鉴权那一条链断在这里：token 文件有了、QwenPaw 还在空手调
+    #   ⇒ 我们回 401 ⇒ agent "调不到工具"（而两边日志都没有"401"这种显眼字样）。
+    #   比较时把值打码：漂移信息会出现在终端/日志/交接记录里，token 不能跟着走。
+    cur_headers = cur.get("headers")
+    if not _headers_match(cur_headers, exp_c["headers"]):
+        bad.append(f"客户端 headers：现在是 {_mask_headers(cur_headers)}，"
+                   f"应为 {_mask_headers(exp_c['headers'])}"
+                   "（token 文件与 QwenPaw 的注册必须同步；跑 --apply 即可）")
     try:
         pol = get_policy(base)
     except urllib.error.HTTPError as e:
@@ -154,6 +229,8 @@ def apply(base: str, settle_tries: int = 8, settle_wait: float = 0.5) -> list[st
     ★ 下发之后**要等它落地再回读**：QwenPaw 的配置写入/重载不是瞬时的 ——
       实测（2026-10-16）PUT 返回 200、紧接着回读**还是旧值**，于是 `--apply` 自己报了
       "还有漂移"（假警报，看着像没生效）。等一会儿再读就对了。
+    ★ body 就是 `expected_client()` 整份（含 `headers`）—— 没有 token 时下发的是
+      `headers: {}`，**正好把回滚前的旧口令清掉**。别为了"少改一个字段"把它摘掉。
     """
     exp_c, exp_p = expected_client(), expected_policy()
     done: list[str] = []
@@ -165,7 +242,7 @@ def apply(base: str, settle_tries: int = 8, settle_wait: float = 0.5) -> list[st
         # ★ 更新接口的 body 是**平铺**的 MCPClientUpdateRequest（不是包一层 client）——
         #   实测：`PUT /api/mcp/{key}` 直接收 {name, url, tools, …}。
         _req(base, "/api/mcp/" + CLIENT_KEY, "PUT", dict(exp_c))
-        done.append(f"更新客户端 {CLIENT_KEY}（name/url/tools 白名单等）")
+        done.append(f"更新客户端 {CLIENT_KEY}（name/url/tools 白名单/headers 等）")
     # ★ 顺序有关系：**先改客户端（工具白名单）再下发策略**。而且改完客户端要稍等一下 ——
     #   实测（2026-10-16）：客户端一更新会触发它那边重新构建驱动，**把我刚写进去的策略覆盖回旧的**
     #   （表现：白名单有 3 个工具、策略里只有 2 个；再 PUT 一次就对了）。所以下面会重试一次。

@@ -17,6 +17,12 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
+# 测试隔离：盒子上 ~/batterylab/.mcp_token 是真的（/mcp 要求 X-Lab-Token），
+# 但它不能影响测试里的 mcp_sync 断言（假 QwenPaw 没有 headers → 会误报漂移）。
+# 必须在 import console 之前设置：mcp_auth 在 import 时就算好 TOKEN_FILE。
+os.environ.setdefault("MCP_TOKEN_FILE",
+                      str(Path(__file__).with_name("_mcp_token_disabled")))
+
 import console
 import grid_live
 import ui_ai
@@ -55,11 +61,21 @@ def _dark_blocks(css: str) -> str:
 def start_server(port: int, env: dict | None = None):
     # ★ 传**绝对路径**：真机上 --share-dir 就是绝对路径，而假入口脚本是被 bash 直接执行的，
     #   相对路径（且带反斜杠）在 Git-Bash 下找不到文件 —— 用绝对路径才与真机同形。
+    # ★ MCP token 隔离：盒子上 ~/batterylab/.mcp_token 是真的（/mcp 要求 X-Lab-Token），
+    #   测试进程若继承它，test_mcp_actions 的裸 POST 会 401。这里显式指向一个不存在的
+    #   临时文件 → 测试里的 console 不启用鉴权，和本地/盒子行为一致。
+    _disabled_token = (DATA / "_mcp_token_disabled").resolve()
+    try:
+        _disabled_token.unlink()
+    except FileNotFoundError:
+        pass
+    _env = {"MCP_TOKEN_FILE": str(_disabled_token)}
+    _env.update(env or {})
     return subprocess.Popen(
         [sys.executable, "console.py", "--data-dir", str(DATA.resolve()),
          "--share-dir", str(SHARE.resolve()), "--port", str(port)],
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-        env=dict(os.environ, **(env or {})))
+        env=dict(os.environ, **_env))
 
 
 def wait_up(base: str) -> bool:
@@ -207,6 +223,18 @@ def test_shell() -> int:
     c.ok(home.count("data:image/png;base64,") == 1, "★ 校徽整页只内嵌一份")
     c.ok("个人中心" not in home, "★ 没有假「个人中心」")
     c.ok("<footer" in home and "河海大学" in home, "页脚仍在")
+    c.ok("只读界面" not in home.split("<footer", 1)[-1],
+         "★ 页脚不再写「只读界面」（用户 2026-10-26 要求删掉）")
+    # 待确认条是 flex 容器，会把 hidden 的 display:none 盖掉 —— 空壳会显示成一条蓝框长条
+    c.ok(".aiconfirm[hidden],.aiconfirm:empty{display:none}" in home,
+         "★ 空的待确认条不再渲染成一条蓝框长条")
+    c.ok("#aiquick{border-top:1px solid var(--line)" in home,
+         "★ 对话框与「快捷操作」之间改为一根细线")
+    # ★ 两个入口必须跳到同一个带参数的进度页：按钮和对话确认都走 aiRunHref()
+    c.ok(home.count("aiRunHref(") >= 3,
+         "★ 按钮与对话确认共用同一个进度页地址拼法（定义 + 两处调用）")
+    c.ok('window.location.href = "/ai/run"' not in home,
+         "★ 对话确认不再跳裸 /ai/run（那会丢掉四个通道）")
     # 没 bind() 时必须明确报错，而不是到渲染时才莫名其妙地崩
     saved, ui_ai._C = ui_ai._C, None
     try:
@@ -291,6 +319,8 @@ def test_portal() -> int:
     ]).decode("utf-8")
     c.ok("打开报告" in rj and "/api/jobs/j1/report" in rj,
          "★ 东华报告库列出已完成任务并给出打开入口")
+    c.ok("PDF 本期未启用" not in rj,
+         "★ 东华报告库不再挂「PDF 本期未启用」提示条（用户 2026-10-26 要求删掉）")
     ro = ui_ai.render_donghua_reports(DATA, SHARE, None).decode("utf-8")
     c.ok("表征服务未启动" in ro, "★ 8095 离线时东华报告库给人话")
     c.ok("表征服务未启动" in dh and "dh_service.sh start" in dh,
@@ -326,6 +356,10 @@ def test_portal() -> int:
          "★ 东华侧栏新增「运行台」并高亮")
     c.ok("电化学表征数据集" in wb and "PBSF 对比报告" not in wb,
          "★ 运行台显示名不再出现 PBSF 对比报告")
+    c.ok("演示模式" not in wb and "value='run'" in wb,
+         "★ 运行台只剩「生成报告」，演示模式按钮已去掉（用户 2026-10-26）")
+    c.ok(".dhworkbar .btn{" in wb and "background:var(--accent)" in wb.split(".dhworkbar .btn{", 1)[-1].split("}", 1)[0],
+         "★ 生成报告（button 提交）与页面上其他按钮同款外观")
     return c.report()
 
 
@@ -390,6 +424,8 @@ def test_routes() -> int:
              "★ 快照带工步时间（relativetime 秒）", str(live[0].get("stepTimeS")))
         c.ok("工步 STEP" in grid and "stepTimeS" in grid and "电流 CURR" not in grid,
              "★ 实时格子六项参数：SOH/工步+时间/循环/电压/容量/能量，去掉电流")
+        c.ok("<h2>通道实时信息</h2>" in grid and "<h2>实时格子</h2>" not in grid,
+             "★ 看板区块标题叫「通道实时信息」")
         code7, frame = get(base + "/donghua/workbench/frame")
         c.ok(code7 == 200 and '<body class="embed">' in frame
              and "/donghua/workbench/static/app.css" in frame
@@ -436,6 +472,16 @@ def test_routes() -> int:
              "★ 控制区只有四个低风险动作")
         c.ok("ctlAsk('stop'" not in grid and "ctlAsk('start'" not in grid,
              "★ 控制区没有 start/stop")
+        c.ok("CTL_PREVIEW_ACTIONS" in grid and "启动" in grid and "暂停" in grid
+             and "接续" in grid and "ctl-preview" in grid,
+             "★ 控制区新增「启动/暂停/接续」三个界面按钮")
+        _pv = grid.split("function ctlPreview", 1)[-1].split("async function ctlInit", 1)[0]
+        c.ok("ctlPreview(ch, label)" in grid
+             and "ctlAsk(ch, 'start'" not in grid
+             and "ctlAsk(ch, 'pause'" not in grid
+             and "ctlAsk(ch, 'continue'" not in grid
+             and "fetch" not in _pv and "ctlAsk" not in _pv and "暂未接入设备" in _pv,
+             "★★ 三个新按钮只写界面提示，不发请求、不进控制队列")
         old_stamp = (datetime.now().astimezone()
                      - timedelta(seconds=120)).isoformat(timespec="seconds")
         grid_live.write_snapshot(DATA, fresh_rows, updated_at=old_stamp)
@@ -760,6 +806,10 @@ def test_run_start() -> int:
         _c1c, js1c = post(base + "/ai/run?a=10-1&b=10-2&c=10-3")
         c.ok(_json_of(js1c) is not None and _json_of(js1c).get("ok") is False,
              "★ c/d 只给一个也被拒绝", js1c)
+        _c1d, js1d = post(base + "/ai/run?a=10-1&b=99-99&c=10-3&d=10-4")
+        c.ok(_json_of(js1d) is not None and _json_of(js1d).get("ok") is False
+             and "不可用" in _json_of(js1d).get("msg", ""),
+             "★★ 按钮入口也不许起不存在的通道（与对话入口同一条校验）", js1d)
         st0 = _json_of(get(base + "/report/status")[1])
         c.ok(st0 is not None and st0.get("state") == "idle",
              "★ 三次非法请求后状态仍是 idle（没有任务被起）",
@@ -776,6 +826,9 @@ def test_run_start() -> int:
         _c3, js3 = post(base + "/ai/run?a=10-1&b=10-2&c=10-3&d=10-4")
         d3 = _json_of(js3)
         c.ok(d3 is not None and d3.get("ok") is True, "★ 合法四通道 → 起任务成功", js3)
+        c.ok(d3 and [d3.get(k) for k in ("a", "b", "c", "d")]
+             == ["10-1", "10-2", "10-3", "10-4"],
+             "★ 成功响应回传真正起跑的四颗通道（前端据此拼同一个进度页地址）", str(d3)[:120])
         st = {}
         for _ in range(450):                      # 90 秒：拉 bash 慢的机器上也够（原来 30 秒）
             st = _json_of(get(base + "/report/status?since=0")[1]) or {}
@@ -1488,6 +1541,9 @@ def test_agent_action_confirm() -> int:
         r_go = json.loads(post(base + "/ai/report-approve")[1])
         st = console.report_state(DATA)
         c.ok(r_go.get("ok") is True, "★ 「开始生成」→ 起任务成功", str(r_go)[:80])
+        c.ok([r_go.get(k) for k in ("a", "b", "c", "d")]
+             == [_SHORT_A, _SHORT_B, _SHORT_C, _SHORT_D],
+             "★ 确认成功也回传四颗通道（与按钮入口同一个响应形状）", str(r_go)[:120])
         c.ok(st.get("state") == "running" and st.get("ch_a") == _SHORT_A
              and st.get("requested_by") == "agent" and st.get("source") in console.REPORT_SOURCES,
              "★ 起的是请求里那两个通道；谁提的记在状态里（source 只能 live/official/auto）",
@@ -1500,13 +1556,24 @@ def test_agent_action_confirm() -> int:
 
         # ④ 通道现在不可用（请求是旧的/被删过）→ 确认时**重新校验**、当场作废
         _clear_report_state()
-        M.write_pending(DATA, {"ch_a": _SHORT_A, "ch_b": "99-99", "requested_at": "", "source": "agent"})
+        M.write_pending(DATA, {"ch_a": _SHORT_A, "ch_b": "99-99",
+                               "ch_c": _SHORT_C, "ch_d": _SHORT_D,
+                               "requested_at": "", "source": "agent"})
         r_bad = json.loads(post(base + "/ai/report-approve")[1])
         c.ok(r_bad.get("ok") is False and "不可用" in r_bad.get("msg", ""),
              "★★ 确认时**重新校验通道**（不信任请求文件）→ 坏的当场作废",
              str(r_bad)[:90])
         c.ok(console.report_state(DATA).get("state") != "running"
              and not M.read_pending(DATA), "作废后没起任务、请求也清了", "")
+        # ④b 请求只有两颗（老格式/登记时漏了倍率那对）→ 确认时同样拒绝，不许出半份报告
+        _clear_report_state()
+        M.write_pending(DATA, {"ch_a": _SHORT_A, "ch_b": _SHORT_B,
+                               "requested_at": "", "source": "agent"})
+        r_two = json.loads(post(base + "/ai/report-approve")[1])
+        c.ok(r_two.get("ok") is False and "四颗" in r_two.get("msg", ""),
+             "★★ 对话确认也必须四颗（与 agent 登记规则一致）", str(r_two)[:90])
+        c.ok(console.report_state(DATA).get("state") != "running"
+             and not M.read_pending(DATA), "两颗请求被拒后也没起任务", "")
         # ⑤ 没有请求时点确认 → 说清"已处理过"，不许起任务
         _clear_report_state()
         r_none = json.loads(post(base + "/ai/report-approve")[1])
@@ -1615,6 +1682,22 @@ def test_agent_client() -> int:
         c.ok(ev3 and ev3[0][0] == "error" and ev3[0][1] == "AGENT_UNREACHABLE",
              "★ 连不上 → AGENT_UNREACHABLE（上层据此降级）", str(ev3))
 
+        # ★ 409 = QwenPaw 同一会话上一轮还没收尾（真机追问时见过）。不能报成"连不上"。
+        def http409(*a, **k):
+            raise urllib.error.HTTPError("http://x", 409, "Conflict", {}, None)
+        urllib.request.urlopen = http409
+        ev409 = list(A.frames("问题"))
+        c.ok(ev409 and ev409[0][0] == "error" and ev409[0][1] == "AGENT_BUSY"
+             and "开始新对话" in ev409[0][2],
+             "★★ 409 会话忙 → AGENT_BUSY，并告诉用户点「开始新对话」", str(ev409))
+
+        def http500(*a, **k):
+            raise urllib.error.HTTPError("http://x", 500, "Server Error", {}, None)
+        urllib.request.urlopen = http500
+        ev500 = list(A.frames("问题"))
+        c.ok(ev500 and ev500[0][0] == "error" and ev500[0][1] == "AGENT_HTTP_500",
+             "★ 其它 HTTP 错误带出真实状态码（不再笼统说连不上）", str(ev500))
+
         urllib.request.urlopen = fake([
             d({"object": "content", "type": "text", "delta": True, "text": "半句话"})])
         ev4 = list(A.frames("问题"))
@@ -1642,6 +1725,35 @@ def test_agent_client() -> int:
             d({"object": "response", "status": "completed"})])
         ev7 = list(A.frames("问题"))
         c.ok(ev7 == [("done", "只有完整值")], "只有完整值时也能给出回答", str(ev7))
+
+        # ★ 退化输出（2026-10-27 真机又出现）：模型重复感叹号到 max_tokens。
+        #   上限把时长压到 ~22 秒，但那 1024 个字符不该送到页面 —— 开头护栏直接报错。
+        c.ok(A._degenerate_prefix("！！！！！！！！！！！！") is True
+             and A._degenerate_prefix("!!!!!!!!!!!!") is True
+             and A._degenerate_prefix("好的，我来查一下 10-1 的数据。") is False
+             and A._degenerate_prefix("……") is False,
+             "★ 退化判定：连续标点判退化，正常中文/短省略号不误伤")
+        urllib.request.urlopen = fake([
+            d({"object": "content", "type": "text", "delta": True, "text": "！！！！"}),
+            d({"object": "content", "type": "text", "delta": True, "text": "！！！！"}),
+            d({"object": "content", "type": "text", "delta": True, "text": "！！！！"}),
+            d({"object": "response", "status": "completed"})])
+        evd = list(A.frames("问题"))
+        c.ok([x[0] for x in evd] == ["error"] and evd[0][1] == "AGENT_DEGENERATED",
+             "★★ 退化输出：一个字符都不外发，直接 AGENT_DEGENERATED（页面降级）", str(evd))
+        urllib.request.urlopen = fake([
+            d({"object": "content", "type": "text", "delta": False, "text": "！！！！！！！！！！！！！！！！"}),
+            d({"object": "response", "status": "completed"})])
+        evd2 = list(A.frames("问题"))
+        c.ok(evd2 and evd2[0][0] == "error" and evd2[0][1] == "AGENT_DEGENERATED",
+             "★ 只有完整值时也挡退化", str(evd2))
+        urllib.request.urlopen = fake([
+            d({"object": "content", "type": "text", "delta": True, "text": "……"}),
+            d({"object": "content", "type": "text", "delta": True, "text": "好的"}),
+            d({"object": "response", "status": "completed"})])
+        evp = list(A.frames("问题"))
+        c.ok(evp == [("delta", "……好的"), ("done", "……好的")],
+             "★ 开头是少量标点、随后出现正文 → 合并放行（不误杀）", str(evp))
     finally:
         urllib.request.urlopen = real
     return c.report()
@@ -1928,7 +2040,7 @@ def add_figures() -> None:
     fig.mkdir(parents=True, exist_ok=True)
     # ★ 2026-10-23：真实产物现在用规范名（页面角色名只用于配色），夹具照真机写。
     for n in ("对比_长循环", "对比_倍率", "对比_首效VQ", "对比_平均电压",
-              "dQdV_1% Q④", "dQdV_STD"):
+              "dQdV_1% PBSF", "dQdV_STD"):
         (fig / f"{n}.svg").write_text(
             "<svg xmlns='http://www.w3.org/2000/svg' width='10' height='10'/>", encoding="utf-8")
 

@@ -910,9 +910,9 @@ def test_role_labels_canonical(c: Checker) -> None:
     """页面启动路径（角色名）与命令行路径（规范名）必须得到同一套体系信息。
 
     为什么单列一组：`console.py` 起报告时传的是「长循环实验样」「长循环对比样」，
-    而报告表 1 的体系信息只对 STD vs 1% Q④ 成立。以前 `_is_std_q_pair` 只认
-    STD/Q，页面路径因此整表降级成「待实验室提供」—— 同一份数据两条启动路径两种
-    报告，而且验收闸门抓不到（不是整行【…】占位）。
+    而报告表 1 的体系信息只对 STD vs 1% PBSF（历史标签 1% Q④ 仍认）成立。以前
+    `_is_std_q_pair` 只认 STD/Q，页面路径因此整表降级成「待实验室提供」—— 同一份
+    数据两条启动路径两种报告，而且验收闸门抓不到（不是整行【…】占位）。
     """
     import report_pack as RP
 
@@ -929,6 +929,11 @@ def test_role_labels_canonical(c: Checker) -> None:
     c.ok("待实验室提供" not in json.dumps(role["system"], ensure_ascii=False),
          "★ 角色名路径不再降级成「待实验室提供」",
          json.dumps(role["system"], ensure_ascii=False))
+    c.ok(role["variable"]["experimental_short"] == "1% PBSF"
+         and "PBSF" in (role["variable"].get("type") or "")
+         and "Q④" not in (role["variable"].get("type") or ""),
+         "★★ 报告里的实验样品名与变量都写 1% PBSF（不再写 Q④）",
+         f"{role['variable']['experimental_short']} / {role['variable'].get('type')}")
 
     # 对调：实验样放在哪个位置都该得到同一套体系（按角色判，不按座次）
     swapped = RP.build_global_context(
@@ -937,8 +942,18 @@ def test_role_labels_canonical(c: Checker) -> None:
          "★ 两个标签对调后仍是同一套体系（按角色而不是位置）",
          json.dumps(swapped["system"], ensure_ascii=False))
     _swapped = RP.canonical_labels({"A": "对比样", "B": "长循环实验样"})
-    c.ok(_swapped == {"A": "STD", "B": "1% Q④"},
+    c.ok(_swapped == {"A": "STD", "B": "1% PBSF"},
          "★ 归一跟着标签值走，不跟着 A/B 座次走", str(_swapped))
+    # ★ 2026-10-26：新报告的规范名统一写 1% PBSF（旧 Q④ 仍认，见下一组）
+    _pbsf = RP.canonical_labels({"A": "长循环实验样", "B": "长循环对比样"})
+    c.ok(_pbsf == {"A": "1% PBSF", "B": "STD"},
+         "★★ 角色名归一到 1% PBSF（新报告不再写 Q④）", str(_pbsf))
+    _pbsf_ctx = RP.build_global_context(
+        {"A": "STD", "B": "1% PBSF"}, cells, 2.0, gen)
+    c.ok(_pbsf_ctx["system"] == canon["system"]
+         and "待实验室提供" not in json.dumps(_pbsf_ctx["system"], ensure_ascii=False),
+         "★★ 规范名 PBSF 也能填齐体系信息（不是只认旧 Q④）",
+         json.dumps(_pbsf_ctx["system"], ensure_ascii=False))
     # 规范名还要能反推角色，否则配色只能在“页面/命令行”其中一条路径正确
     c.ok(RP.role_hint("1% Q④") == "实验样" and RP.role_hint("STD") == "对比样",
          "★ 规范名能反推出实验/对比角色（配色不靠座次）",
@@ -975,11 +990,11 @@ def test_role_labels_figures(c: Checker) -> None:
         return
 
     want = [
-        "对比_长循环_1% Q④_vs_STD.svg",
-        "对比_倍率_1% Q④_vs_STD.svg",
-        "对比_首效VQ_1% Q④_vs_STD.svg",
-        "对比_平均电压_1% Q④_vs_STD.svg",
-        "dQdV_1% Q④.svg",
+        "对比_长循环_1% PBSF_vs_STD.svg",
+        "对比_倍率_1% PBSF_vs_STD.svg",
+        "对比_首效VQ_1% PBSF_vs_STD.svg",
+        "对比_平均电压_1% PBSF_vs_STD.svg",
+        "dQdV_1% PBSF.svg",
         "dQdV_STD.svg",
     ]
     figs = OUT_ROLE / "图"
@@ -995,9 +1010,8 @@ def test_role_labels_figures(c: Checker) -> None:
          "★ 角色名启动也是完整 6 张图",
          str(len(list(figs.glob("*.svg")))))
     ctx = json.loads((OUT_ROLE / "global_context.json").read_text(encoding="utf-8-sig"))
-    c.ok(ctx["figures"]["pair1"] == "1% Q④_vs_STD",
-         "★ 上下文里的图名与生成文件逐字一致",
-         str(ctx["figures"]["pair1"]))
+    c.ok(ctx["figures"]["pair1"] == "1% PBSF_vs_STD",
+         "★ 上下文里的图名与生成文件逐字一致", str(ctx["figures"]["pair1"]))
     # 配色：规范名本身不含"实验/对比"，必须靠显式 role 才能保住 B5 的红/蓝
     import report_pack as RP
     import figures as _F
@@ -1252,8 +1266,8 @@ def main() -> int:
                         "electrolyte_control": None, "electrolyte_experimental": None,
                         "ions": None},
              "variable": {"type": "电解液添加剂（PBSF，1 wt%）",
-                          "control_short": "长循环实验样",
-                          "experimental_short": "长循环对比样",
+                          "control_short": "STD",
+                          "experimental_short": "1% PBSF",
                           "experimental_dosage": "1 wt%"},
              "test_conditions": {"temperature": "28 ℃", "humidity": None,
                                  "voltage_window": "0.01~2.0 V（设定窗口）",
@@ -1265,6 +1279,9 @@ def main() -> int:
     _f21 = _R.chapter2_frag("S21A", _ctx2)
     c.ok("None" not in _f21 and "待实验室提供" in _f21 and "实验组" in _f21,
          "★ B9：体系缺信息时 S21A 收敛为「待实验室提供」，绝不印字面 None", _f21[:120])
+    c.ok("STD 组为 基础电解液（未加添加剂，对照组）" in _f21
+         and "1% PBSF 组为 基础电解液 + 添加剂" in _f21,
+         "★★ 规范名也按角色判实验/对照（PBSF 不会写成「未加添加剂」）", _f21[:180])
     _f22 = _R.chapter2_frag("S22", _ctx2)
     c.ok("28 ℃" in _f22 and "0.01~2.0 V" in _f22 and "（未提供）" not in _f22
          and "待实验室提供" in _f22,

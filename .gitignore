@@ -47,3 +47,4 @@ donghua_report/**/*.dat
 
 # 东华就绪快照
 dh_state/
+.mcp_token

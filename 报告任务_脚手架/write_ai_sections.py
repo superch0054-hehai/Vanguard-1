@@ -27,8 +27,10 @@ import argparse
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
+import time
 import urllib.request
 from pathlib import Path
 
@@ -67,6 +69,78 @@ NO_NUMBER_RULE = """\
 你写了数字，数据一变它就成了过期的假数）。要引用数据就写「见表 X」「见图 X」。
 允许出现的只有：章节号与图表号（4.1、表 4、图 3）、变量定义（1 wt%、PBSF）、样本量口径（n = 1、单颗电芯）。
 """
+
+# 「本轮 AI 写作失败」的现场（都相对任务包）：
+#   旧段挪进 _stale_ai/<时间戳>/（归档而不是删除 —— 要能回看上一轮模型写了什么），
+#   失败原因写进 _ai_failed.json（一份，只描述**本轮**）。
+STALE_AI_DIR = "_stale_ai"
+AI_FAILED_NAME = "_ai_failed.json"
+
+
+def invalidate_ai_paragraphs(pkg: Path, blocks, reason: str) -> list[str]:
+    """把指定 AI 段落从 `段落/` 移到 `_stale_ai/<时间戳>/`，并写 `_ai_failed.json`。
+
+    ★ 为什么必须"移走"而不是"留在原地"：`report_build --keep-paragraphs` 会保留上一轮
+      AI 段；本轮模型失败时若不移走，`render.py` 会把**旧 AI 判断**和新数据装订成一份
+      看起来正常的报告（2026-10-26 真机事故：新数据 + 旧 AI，从产物上看不出来）。
+      移走之后 `render.py` 会如实报「段落文件缺失」，外层验收闸门当场 rc=1 ——
+      这是既有的显式失败路径，我们只是让缺段**显形**，而不是拿旧判断冒充新判断。
+
+    ★ 白名单只认 `AI_BLOCKS`：传进来的名字若不是 AI 段（例如 `S01` 这类程序段），
+      **一律不动** —— 程序段本来就要按新数据重填，误删它会让报告缺一整节。
+
+    ★ 归档而不是删除：被移走的是上一轮模型写的东西，出问题时要能回看、能比对。
+      重复调用是安全的（文件已经不在就跳过）；同一秒内再次归档也不会覆盖前一次。
+
+    blocks 可以是 dict（取键）、list/tuple，或单个字符串；返回实际移走的块名列表。
+    """
+    pkg = Path(pkg)
+    par = pkg / "段落"
+    if isinstance(blocks, dict):
+        wanted = list(blocks.keys())
+    elif isinstance(blocks, str):
+        wanted = [blocks]
+    else:
+        wanted = list(blocks or [])
+    allowed = {str(b) for b in AI_BLOCKS}
+    wanted = [str(b) for b in wanted if str(b) in allowed]
+
+    arch = pkg / STALE_AI_DIR / time.strftime("%Y%m%d_%H%M%S")
+    moved: list[str] = []
+    for bid in wanted:
+        src = par / f"{bid}.txt"
+        if not src.is_file():
+            continue
+        try:
+            arch.mkdir(parents=True, exist_ok=True)
+            dest = arch / src.name
+            n = 1
+            while dest.exists():              # 同一秒内重复调用：不覆盖上一次的归档
+                n += 1
+                dest = arch / f"{bid}~{n}.txt"
+            shutil.move(str(src), str(dest))
+            moved.append(bid)
+        except OSError as e:
+            # 移不走就**大声说**（旧 AI 段留在包里正是这次要堵的洞），但不在这里抛：
+            # 调用方已经在失败路径上，抛出去会把退出码变成另一个数，外层闸门就看不到
+            # 这段它本来准备好的失败原因了。
+            print(f"⚠️ 旧 AI 段移不走（{bid}）：{type(e).__name__}: {e}", file=sys.stderr)
+
+    info = {
+        "reason": reason,
+        "blocks": moved,
+        "at": time.strftime("%Y-%m-%d %H:%M:%S"),
+        "archived_to": f"{STALE_AI_DIR}/{arch.name}",
+    }
+    try:
+        (pkg / AI_FAILED_NAME).write_text(
+            json.dumps(info, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+    except OSError as e:
+        print(f"⚠️ 写 {AI_FAILED_NAME} 失败：{type(e).__name__}: {e}", file=sys.stderr)
+    if moved:
+        print(f"  ✗ 已移出 {len(moved)} 段旧 AI 段落（{reason}）：{'、'.join(moved)}",
+              file=sys.stderr)
+    return moved
 
 
 def _read(p: Path) -> str:
@@ -571,12 +645,17 @@ def _write_sections(pkg: Path, args) -> int:
     if args.dry_run:
         return 0
 
+    # ★ 上一轮的失败标记不能留到这一轮：这一轮若成功、旧标记还在，读的人会以为这次也失败了
+    #   （"从结果上看不出来"正是本项目最贵的一类错）。归档目录 _stale_ai/ 保留作历史。
+    (pkg / AI_FAILED_NAME).unlink(missing_ok=True)
+
     try:
         out = _leased_call(lambda: call_model_resilient(prompt, pkg, len(todo)),
                            job=pkg.name)
     except Exception as e:                       # 模型不可用不该让整条链断掉（保命③）
         if type(e).__name__ == "LeaseBusy":
             print(f"❌ 35B 报告租约等待失败：{e}", file=sys.stderr)
+            invalidate_ai_paragraphs(pkg, AI_BLOCKS, "租约等待失败")
             return 2
         print(f"⚠️ 调模型失败（{type(e).__name__}: {str(e)[:120]}）—— 跳过 AI 撰写，"
               "报告将只有程序段", file=sys.stderr)
@@ -585,14 +664,29 @@ def _write_sections(pkg: Path, args) -> int:
                   f"而本脚本请求的是 {MODEL}。"
                   f"改法：设 MODEL_NAME，或看 模型运维/模型切换.sh（启动脚本里挂别名）。",
                   file=sys.stderr)
+        # ★ 关键：失败时**不许**把上一轮的 AI 段留在包里（见 invalidate_ai_paragraphs）
+        invalidate_ai_paragraphs(pkg, AI_BLOCKS, f"调模型失败：{type(e).__name__}")
         return 0
     try:
         blocks = parse_blocks(out)
     except Exception as e:
         print(f"⚠️ 解析模型输出失败：{str(e)[:120]}（原样存 /tmp/ai_raw.txt 供排查）", file=sys.stderr)
-        Path("/tmp/ai_raw.txt").write_text(out, encoding="utf-8")
+        try:
+            Path("/tmp/ai_raw.txt").write_text(out, encoding="utf-8")
+        except OSError as _we:
+            # 盒子（Linux）上这行一定能写；Windows 本地没有 /tmp 时也不能因此**跳过**
+            # 下面的作废动作 —— 否则旧 AI 段就悄悄留在包里了。
+            print(f"   （原始输出没存下来：{type(_we).__name__}）", file=sys.stderr)
+        invalidate_ai_paragraphs(pkg, AI_BLOCKS, "模型输出解析失败")
         return 0
     got = {k: v for k, v in blocks.items() if k in todo}
+    # ★ 模型漏返回的段同样危险：`--keep-paragraphs` 会让上一轮的旧段留在包里，而
+    #   split_batch 只校验它**收到**的段 ⇒ 旧判断静悄悄冒充这一轮。这里点名作废它们。
+    missing = [b for b in todo if b not in got]
+    if missing:
+        print(f"⚠️ 模型没有返回 {len(missing)} 段：{'、'.join(missing)}"
+              "（旧段落会被移走，让缺段显式暴露）", file=sys.stderr)
+        invalidate_ai_paragraphs(pkg, missing, "模型没有返回这些段落")
     # ★ 2026-10-12：术语归一 —— 正文/表格统一「库伦效率」，模型偶写「库仑」会与表格
     #   不一致（用户实指出）。这里做一次定点替换，只动这四个字，不碰别的。
     got = {k: (v.replace("库仑效率", "库伦效率") if isinstance(v, str) else v)
@@ -615,7 +709,14 @@ def _write_sections(pkg: Path, args) -> int:
             return 0
         bad = re.findall(r"✗ (\w+): (.+)", r.stdout or "")
         if not bad or attempt == 2:
-            print("⚠️ 仍有不合格段落（已尽力），报告会照常生成，请看上面的原因", file=sys.stderr)
+            # ★ 不合格的 AI 段**不能留在包里**：render 只认"文件在不在"，
+            #   留着它就会把没过校验的正文（甚至上一轮的旧判断）装进这一轮的新数据。
+            #   只移坏块（解析不出坏块时说明 split_batch 本身异常，整批 todo 都不可信），
+            #   其它这轮新写、且过了校验的段照留。
+            bad_bids = [bid for bid, _msg in bad]
+            invalidate_ai_paragraphs(pkg, bad_bids or todo, "最终校验未过")
+            print("⚠️ 仍有不合格段落（已尽力）：不合格的 AI 段已移出任务包 —— "
+                  "渲染时会按「段落文件缺失」当场失败，不会拿旧 AI 段充数", file=sys.stderr)
             return 0
         repair = {bid: [msg.strip()] for bid, msg in bad}
         print(f"  ↻ {len(repair)} 段未过自动校验 → 已自动回灌重写：{'、'.join(repair)}")
@@ -627,10 +728,13 @@ def _write_sections(pkg: Path, args) -> int:
             got.update(got2)
             batch.write_text(json.dumps(got, ensure_ascii=False, indent=1), encoding="utf-8")
         except Exception as e:
+            # 重写没成功 ⇒ 这几段仍是**没过校验**的正文，必须移出包（其余段照留）。
             if type(e).__name__ == "LeaseBusy":
                 print(f"❌ 重写时 35B 报告租约等待失败：{e}", file=sys.stderr)
+                invalidate_ai_paragraphs(pkg, repair, "重写时租约等待失败")
                 return 2
             print(f"⚠️ 重写调用失败：{str(e)[:120]}", file=sys.stderr)
+            invalidate_ai_paragraphs(pkg, repair, f"重写调用失败：{type(e).__name__}")
             return 0
     return 0
 

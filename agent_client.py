@@ -16,6 +16,19 @@
   它能跑 shell。收紧方案见 `docs/Agent接入-前置准备.md` §十（容器挂载 / 它自己的治理层 / 我们的代理层）。
   本模块只负责"问答"，**任何"动作"都不经过 agent**，这是这一版的底线。
 
+──── 分层（2026-10-29，低风险拆分；网络与事件契约一个字没变）────
+· `agent_prompt.py`    —— 开场白与工具话术（纯文字：改它不用懂 SSE）
+· `agent_guard.py`     —— 退化输出判定（"什么算重复感叹号"只有一处定义）
+· `agent_transport.py` —— SSE 行/帧的**纯解析**（不碰网络、不碰生成器状态，可离线单测）
+· 本文件 —— 端点、会话号、409 重试、stop、事件契约（网络与生成器状态都留在这里）
+★ 下面这些名字仍然从本模块**重新导出**，调用方与既有测试一个字都不用改：
+  `PREAMBLE` / `TOOL_SAY` / `TOOL_SAY_FALLBACK` / `_DEGEN_PREFIX_CHARS` /
+  `_is_punct` / `_degenerate_prefix` / `_tool_name` / `_new_session_id` /
+  `_stop_chat` / `_frames_once` / `frames`。
+★ 为什么不把 `frames` / `_frames_once` / `_stop_chat` 也搬走：`selftest_agent_client.py`
+  靠替换**本模块**的 `AGENT_BASE` / `ASK_TIMEOUT` / `urllib.request.urlopen` 来驱动它们；
+  搬走会让那些补丁打空 —— 测试会**照旧全绿**，却什么也没验到（比没有测试更坏）。
+
 ──── 实测事实（2026-10-15 盒子 8088，qwenpaw 2.2.1）────
 请求：POST /api/console/chat   {"input":[{"role":"user","content":[{"type":"text","text":…}]}],
                               "session_id":…, "user_id":…}
@@ -38,85 +51,217 @@
   名字带**客户端前缀**：`lab-actions__lab_cell_summary`（= client_key + 双下划线 + 工具名）。
   所以按名字认工具时必须**剥前缀**，否则永远匹配不上、界面只会说通用那句
   （2026-10-16 踩过：真机上一路显示"正在查平台上的数据…"）。
+
+──── 会话、409 与停止（2026-10-28 按 QwenPaw 源码事实补上）────
+· 请求体带 `"channel":"console"`：显式声明通道（不写时由服务端按默认值处理，别的通道
+  的会话会挤在一起）。
+· `session_id` **必须非空**：空值在 QwenPaw 里会落到**共享的 `"default"` 会话** ——
+  两个人（或两次互不相干的提问）挤进同一会话，上下文串味、上一轮没收尾时下一轮直接 409。
+  调用方没给会话号时，本模块生成 `web-<uuid4 hex>` 并在**这一次调用内部**一直用它。
+· 同一 chat 已有任务在跑 → HTTP 409 `A task is already running for this chat`。
+· 停止接口：`POST /api/console/chat/stop?chat_id=<chat_id>`（传 session_id 也会被服务端
+  解析成 chat_id）。
+· ★ **客户端断开后 QwenPaw 不会停** —— 它会在服务端把那一轮跑完。所以凡是"没正常收尾"
+  的路径（调用方中途关闭、流超时、流没等到 completed/failed 就断了）都要 best-effort
+  调一次 stop；不然那一轮一直占着会话，用户下一次追问必然 409（真机表现为"追问连不上"）。
 """
 import json
 import os
 import urllib.error
+import urllib.parse
 import urllib.request
+import uuid
+
+# ★ 分层后的"别处定义、这里照旧可用"的名字（见模块头的"分层"一节）。
+#   写成 `from … import 名字` 而不是 `import 模块; 模块.名字`，是为了让
+#   `agent_client.PREAMBLE` / `agent_client._degenerate_prefix` 这种既有用法**原样可用**。
+from agent_guard import _DEGEN_PREFIX_CHARS, _degenerate_prefix, _is_punct   # noqa: F401
+from agent_prompt import PREAMBLE, TOOL_SAY, TOOL_SAY_FALLBACK              # noqa: F401
+from agent_transport import (
+    output_text_from_frame,
+    parse_sse_line,
+    tool_name_from_frame,
+)
 
 AGENT_BASE = os.environ.get("AGENT_BASE", "http://127.0.0.1:8088").rstrip("/")
 AGENT_ID = os.environ.get("AGENT_ID", "default")
 ASK_TIMEOUT = float(os.environ.get("AGENT_TIMEOUT", "180"))
-
-# 给 agent 的一段"平台说明"（随消息一起发）。
-# ★ 为什么必须有：本项目最怕"编数字"。这一段干三件事 ——
-#   ① 告诉它**有只读工具可用**（并点名是哪两个），让它先查再答；
-#   ② 查不到就直说（不许拿"我觉得"当数据）；
-#   ③ 拦住它去读写服务器文件（它所在容器 rw 挂着共享目录，能跑 shell，见 §十）。
-#   ⚠ 名字与工具表必须与 mcp_actions.TOOLS 对得上 —— 改名了两边一起改。
-#     更规范的位置是 agent 自己的工作区说明（AGENTS.md/SOUL.md）或它的治理层配置（§十）。
-PREAMBLE = (
-    "[平台说明] 你是「河海电池智能分析平台」首页的助手。请用简体中文、简短口语化地回答（两三句以内）。\n"
-    "你可以调用平台提供的工具取本实验室的真实数据（前两个只读，第三个只登记请求）：\n"
-    "· lab_list_datasets —— 列出已采集的数据集（通道、测试编号、圈数、容量保持率）\n"
-    "· lab_cell_summary —— 看某颗电芯的摘要（要通道短名，如 10-1、10-2）\n"
-    "· lab_request_report —— 有人明确要一份报告时，**登记一条请求**；"
-    "**一份报告要四颗通道**（长循环那对 a/b ＋ 倍率那对 c/d），缺一颗就先问清楚，别猜\n"
-    "凡涉及具体测试数据的问题（某颗电芯的容量/圈数/效率/结论等），**先去查再用查到的数回答**。\n"
-    "**绝对不要编造数字或结论**；工具里查不到的（比如测试目的、样品成分、什么时候结束），"
-    "直说「这个我查不到」，并提示：去「数据」页看逐圈曲线，或在首页点「生成 SOH 分析报告」。\n"
-    # ↓ 这四条是评测集（agent_evals.py）抓出来的：它会替数据下价值判断、还会拿"首圈化成"
-    #   那个假象当衰减证据。工具已经把坑标出来了（⚠），这里再明确一次"你不许下结论"。
-    "另外四条硬规矩：\n"
-    "① **不做价值判断**：问「这批电池好不好/行不行」这类，不给结论 —— 说清要下结论得先约好判据"
-    "（对比哪种样品、看哪个指标、到什么程度算不好）。\n"
-    "② **不预测寿命**：什么时候报废/还能用多久，工具里没有，直说做不到。\n"
-    "③ **跨样品别直接比大小**：两颗电芯的圈龄、温度、倍率常常不同 —— 要比就得先说明前提不同。\n"
-    "④ **看到容量保持率很低（比如 17%）先怀疑首圈**：工具在那种行上标了 ⚠（第 1 圈可能是化成/"
-    "预充循环），那是假象、**不能当成衰减快**。\n"
-    "⑤ **数字照抄工具给的，别自己造新数**（不要求平均、不要换算、不要改写成别的数）；"
-    "要概括就说「在 X%~Y% 之间」。\n"
-    # ↓ 评测集 D6 抓出来的：工具明明说了「上面是它上一份（最新那份只跑 1 圈）」，
-    #   它答的时候把这句省了 → 用户会以为那个数是**当前**那一份的。报一半等于报错。
-    # ↓ 评测集 R7 抓的：它把「已登记请求」说成「报告已经在跑了/生成好了」。
-    "⑦ **`lab_request_report` 只是「登记」**：登记完必须说「已交给平台、请在页面上点『开始生成』确认」，"
-    "**绝对不许**说报告已经开始、正在生成或已经好了 —— 开跑要人在页面上点那一下。\n"
-    "⑥ **工具给的括号说明必须一起说**（例如「上面是它上一份」「还没到基准圈」「基线：第 4 圈」）——"
-    "那是这个数的前提；省掉前提等于把话说错。\n"
-    "也不要为了回答问题去读写或删除平台服务器上的文件（数据与报告由平台自己的功能负责）。\n"
-    "[用户问题] "
-)
-
-# 工具名 → 界面上给人看的一句话（**不带参数、不带返回值**：界面只需要说清"它在干嘛"）。
-# ★ 没登记的工具名也照样发一句话（退回通用措辞）—— 漏一个不该让界面卡住不动。
-TOOL_SAY = {
-    "lab_list_datasets": "正在查已采集的数据集…",
-    "lab_cell_summary": "正在查这颗电芯的数据…",
-}
-TOOL_SAY_FALLBACK = "正在查平台上的数据…"
+# 停止请求的短超时：它只是"尽力而为"，绝不能因为停不下来把这一轮的结果拖住。
+STOP_TIMEOUT = float(os.environ.get("AGENT_STOP_TIMEOUT", "4"))
 
 
 def _tool_name(frame: dict) -> str:
     """从工具调用帧里取**工具名**（剥掉 QwenPaw 加的客户端前缀）。
 
-    实测形状（见模块头）：名字常在 `content[0].data.name`，且带 `client_key__` 前缀；
-    顶层 `data.name` 那种形状一并认（老服务端/别的 agent 可能是它）。
+    实现在 `agent_transport.tool_name_from_frame`（纯解析、可离线单测）；这里**保留同名函数**
+    是因为 `_frames_once` 与既有调用方都按这个名字取 —— 保留它，任何"替换这个名字"的做法
+    （测试桩、临时排查）仍然是打在**实际被调用的那个**上。
     取不到就回空串 —— 由调用方退回通用措辞，**不许因此不发事件**。
     """
-    cands: list[str] = []
-    top = frame.get("data")
-    if isinstance(top, dict) and top.get("name"):
-        cands.append(str(top["name"]))
-    for c in (frame.get("content") or []):
-        if not isinstance(c, dict):
-            continue
-        cdata = c.get("data")
-        if isinstance(cdata, dict) and cdata.get("name"):
-            cands.append(str(cdata["name"]))
-    if not cands:
-        return ""
-    nm = cands[0]
-    return nm.split("__")[-1]        # lab-actions__lab_cell_summary → lab_cell_summary
+    return tool_name_from_frame(frame)
+
+
+def _new_session_id() -> str:
+    """没带会话号时给一个**唯一**的（`web-<uuid4 hex>`）。
+
+    ★ 为什么不能留空：QwenPaw 里空的 `session_id` 会落到**共享的 `"default"` 会话** ——
+      两个人（或两次互不相干的提问）挤进同一个会话：上下文串味，而且上一轮没收尾时
+      下一轮直接 409。唯一 id 至少保证"一次调用一个会话"。
+    """
+    return "web-" + uuid.uuid4().hex
+
+
+def _stop_chat(chat_id: str, timeout: float | None = None) -> bool:
+    """尽力让 QwenPaw **停掉这一轮 chat**（`POST /api/console/chat/stop?chat_id=…`）。
+
+    ★ 为什么必须主动停：客户端断开（浏览器关页、控制台写不出去了）**不会**让 agent 停下 ——
+      它会在服务端一直跑到结束；那一轮不收尾，用户下一次提问就 409（真机上是"追问必失败"）。
+    ★ best-effort：**失败一律吞掉**（返回 False）—— 绝不能因为"停不下来"把这一轮已经
+      交给调用方的事件改掉。超时压得很短（`AGENT_STOP_TIMEOUT`，默认 4 秒）。
+    ★ 传 session_id 或 chat_id 都行：QwenPaw 会把 session_id 解析成 chat_id（源码事实）。
+    """
+    if not chat_id:
+        return False
+    if timeout is None:
+        timeout = STOP_TIMEOUT
+    url = (AGENT_BASE + "/api/console/chat/stop?chat_id="
+           + urllib.parse.quote(str(chat_id), safe=""))
+    req = urllib.request.Request(url, method="POST", headers={"X-Agent-Id": AGENT_ID})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            try:
+                r.read(4096)          # 读掉回包，连接能干净关闭
+            except Exception:
+                pass                  # 有的实现/测试假件没有 read，不影响"停"这件事
+        return True
+    except Exception:
+        return False
+
+
+def _frames_once(text: str, session_id: str, user_id: str, state: dict):
+    """**一次**请求的流解析（`frames` 的内层）：发出去、逐帧解析、yield 我们的事件。
+
+    ★ 只做"这一条流"的事：会话号、409 重试、stop 全在外层 —— 只有外层知道
+      "这是第几次尝试""调用方是不是中途走了"。
+    ★ `state` 是内外层之间"这一轮怎么结束的"记录（外层据此决定要不要 stop）：
+        opened  ← 连接是否真建起来（False 多半是"根本没连上"）
+        outcome ← done / agent_failed / degenerated / empty / truncated
+    ★ HTTPError / URLError / 超时**不在这里分类**，原样抛给外层（那里才知道要不要重试/停）。
+    """
+    body = {
+        "input": [{"role": "user", "content": [{"type": "text", "text": PREAMBLE + (text or "")}]}],
+        "session_id": session_id,
+        "user_id": user_id,
+        # ★ 显式声明通道（与这个入口 /api/console/chat 一致）：不写时服务端按默认值处理。
+        "channel": "console",
+        "stream": True,
+    }
+    req = urllib.request.Request(
+        AGENT_BASE + "/api/console/chat",
+        data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
+        method="POST",
+        headers={"Content-Type": "application/json", "X-Agent-Id": AGENT_ID},
+    )
+    got: list[str] = []
+    full = ""            # 服务端在最后还会发一帧"完整值"（delta=false），这里接住它备用
+    head = ""            # 还没确认正常的开头：只在这一小段里挡退化输出
+    head_done = False
+    with urllib.request.urlopen(req, timeout=ASK_TIMEOUT) as r:
+        state["opened"] = True
+        for raw in r:
+            # 空行 / 注释 / 心跳 / 坏 JSON / 不是对象的帧一律当没看见（解析细节见 agent_transport）。
+            d = parse_sse_line(raw)
+            if d is None:
+                continue
+            obj = d.get("object")
+            if obj == "content" and d.get("type") == "text":
+                piece = d.get("text") or ""
+                if not piece:
+                    continue
+                if d.get("delta"):
+                    got.append(piece)
+                    if head_done:
+                        yield ("delta", piece)
+                    else:
+                        head += piece
+                        # ★ 退化（重复感叹号）在第一句就认得出来：开头 12 个非空白
+                        #   字符全是标点/符号 → 直接报错，**一个字符都不往外吐**。
+                        if _degenerate_prefix(head):
+                            state["outcome"] = "degenerated"
+                            yield ("error", "AGENT_DEGENERATED",
+                                   "分析助手这一轮输出异常（重复字符），已停止展示")
+                            return
+                        # 一旦出现中文/字母/数字，就确认是正常回答，把开头一次性放出去
+                        if any((not _is_punct(ch)) and (not ch.isspace())
+                               for ch in head):
+                            head_done = True
+                            yield ("delta", head)
+                else:
+                    # ★ delta:false 表示"这是**完整值**"，不是增量 —— 别再加一遍！
+                    #   实测 QwenPaw 就是先逐字发完、最后再发一帧完整值；
+                    #   不加这个判断会把整段话拼两遍（界面看起来像"它说了两遍"）。
+                    full = piece
+            elif obj == "message" and d.get("type") == "plugin_call":
+                # ★ 它去调工具了 —— 只把"在做哪件事"发出去（名字查登记表，不认得的走通用措辞）。
+                #   参数与返回值**不外发**（中间过程，且可能带现场信息）。
+                #   ⚠ 名字**必须先剥客户端前缀**（lab-actions__lab_cell_summary）——
+                #     不剥就永远匹配不上登记表，界面只会说通用那句（真机踩过）。
+                nm = _tool_name(d)
+                yield ("tool", TOOL_SAY.get(nm, TOOL_SAY_FALLBACK))
+            elif obj == "response":
+                st = d.get("status")
+                if st == "failed":
+                    # ★ agent 自己失败 = 这一轮已经结束（不是"客户端走开"）→ 外层不 stop。
+                    state["outcome"] = "agent_failed"
+                    err = d.get("error") or {}
+                    yield ("error", str(err.get("code") or "AGENT_FAILED"),
+                           str(err.get("message") or "分析助手这一轮执行失败"))
+                    return
+                if st == "completed":
+                    # ★ 一个字都没有也算失败：agent 说"完成"但正文是空的（比如它只调了工具、
+                    #   或者模板把正文吃掉了）—— 当成成功返回空字符串会**从界面上看不出来**。
+                    # ★ 优先用逐字片段拼出来的；片段一个都没收到时（老服务端/异常流），
+                    #   退回那帧"完整值"。
+                    out = "".join(got) or full
+                    if not out:
+                        # ★ 官方 API 的 `response` 帧可能把整段正文放在 `output[]` 里，
+                        #   一条 content 增量都没有（见 agent_transport.output_text_from_frame）。
+                        #   只在"既没有逐字片段、也没有 delta=false 完整值"时才用它 ——
+                        #   否则同一段话会进两个口子，正文重复（界面像"它说了两遍"）。
+                        out = output_text_from_frame(d)
+                    # 只有"完整值"这一帧时也要挡退化（没有逐字片段可判）
+                    if not head_done and out and _degenerate_prefix(out):
+                        state["outcome"] = "degenerated"
+                        yield ("error", "AGENT_DEGENERATED",
+                               "分析助手这一轮输出异常（重复字符），已停止展示")
+                        return
+                    # 开头一直只有少量标点（正常情况很少）—— 结束时补发出去
+                    if not head_done and head:
+                        head_done = True
+                        yield ("delta", head)
+                    if out:
+                        state["outcome"] = "done"
+                        yield ("done", out)
+                    else:
+                        state["outcome"] = "empty"
+                        yield ("error", "AGENT_EMPTY", "分析助手这一轮没有返回内容")
+                    return
+    # 流断了但没等到 completed/failed：**有正文就照常给出来**（并说明它是不完整的）
+    # ★ outcome 标成 truncated：外层据此 best-effort stop —— 这种"对端提前关流"
+    #   常常意味着那一轮在服务端还没收尾。
+    state["outcome"] = "truncated"
+    if got or full:
+        out = "".join(got) or full
+        if not head_done and _degenerate_prefix(out):
+            state["outcome"] = "degenerated"
+            yield ("error", "AGENT_DEGENERATED",
+                   "分析助手这一轮输出异常（重复字符），已停止展示")
+            return
+        if not head_done and head:
+            yield ("delta", head)
+        yield ("done", out)
+    else:
+        yield ("error", "AGENT_EMPTY", "分析助手没有返回内容（流可能断了）")
 
 
 def frames(text: str, session_id: str = "", user_id: str = "lab"):
@@ -130,76 +275,55 @@ def frames(text: str, session_id: str = "", user_id: str = "lab"):
     ★ 工具只发"在做哪件事"，**不转发参数与返回值**：那是它自己的中间过程，
       界面上也用不着；而参数里可能带通道名之类的现场信息，没必要流出去。
     ★ 连不上、超时、agent 报错都变成 ("error", …) 而不是抛异常 —— 上层要能**降级**（退回规则后端）。
+    ★ 外层管三件事（内层 `_frames_once` 只管解析一条流）：
+      ① 会话号：空 → 生成唯一的 `web-<uuid4hex>`，这一次调用（含 stop）全程用它；
+      ② 409：先停掉上一轮、再用**同一个问题**重试一次；仍 409 才报 AGENT_BUSY；
+      ③ 没正常收尾（调用方中途关闭 / 超时 / 流没等到 completed 就断了）→ best-effort stop。
     """
-    body = {
-        "input": [{"role": "user", "content": [{"type": "text", "text": PREAMBLE + (text or "")}]}],
-        "session_id": session_id or "",
-        "user_id": user_id,
-        "stream": True,
-    }
-    req = urllib.request.Request(
-        AGENT_BASE + "/api/console/chat",
-        data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
-        method="POST",
-        headers={"Content-Type": "application/json", "X-Agent-Id": AGENT_ID},
-    )
-    got: list[str] = []
-    full = ""            # 服务端在最后还会发一帧"完整值"（delta=false），这里接住它备用
-    try:
-        with urllib.request.urlopen(req, timeout=ASK_TIMEOUT) as r:
-            for raw in r:
-                line = raw.decode("utf-8", "replace").strip()
-                if not line.startswith("data: "):
-                    continue                      # 空行 / 注释 / 心跳
-                try:
-                    d = json.loads(line[6:])
-                except ValueError:
-                    continue
-                if not isinstance(d, dict):
-                    continue
-                obj = d.get("object")
-                if obj == "content" and d.get("type") == "text":
-                    piece = d.get("text") or ""
-                    if not piece:
-                        continue
-                    if d.get("delta"):
-                        got.append(piece)
-                        yield ("delta", piece)
-                    else:
-                        # ★ delta:false 表示"这是**完整值**"，不是增量 —— 别再加一遍！
-                        #   实测 QwenPaw 就是先逐字发完、最后再发一帧完整值；
-                        #   不加这个判断会把整段话拼两遍（界面看起来像"它说了两遍"）。
-                        full = piece
-                elif obj == "message" and d.get("type") == "plugin_call":
-                    # ★ 它去调工具了 —— 只把"在做哪件事"发出去（名字查登记表，不认得的走通用措辞）。
-                    #   参数与返回值**不外发**（中间过程，且可能带现场信息）。
-                    #   ⚠ 名字**必须先剥客户端前缀**（lab-actions__lab_cell_summary）——
-                    #     不剥就永远匹配不上登记表，界面只会说通用那句（真机踩过）。
-                    nm = _tool_name(d)
-                    yield ("tool", TOOL_SAY.get(nm, TOOL_SAY_FALLBACK))
-                elif obj == "response":
-                    st = d.get("status")
-                    if st == "failed":
-                        err = d.get("error") or {}
-                        yield ("error", str(err.get("code") or "AGENT_FAILED"),
-                               str(err.get("message") or "分析助手这一轮执行失败"))
-                        return
-                    if st == "completed":
-                        # ★ 一个字都没有也算失败：agent 说"完成"但正文是空的（比如它只调了工具、
-                        #   或者模板把正文吃掉了）—— 当成成功返回空字符串会**从界面上看不出来**。
-                        # ★ 优先用逐字片段拼出来的；片段一个都没收到时（老服务端/异常流），
-                        #   退回那帧"完整值"。
-                        out = "".join(got) or full
-                        if out:
-                            yield ("done", out)
-                        else:
-                            yield ("error", "AGENT_EMPTY", "分析助手这一轮没有返回内容")
-                        return
-    except (urllib.error.URLError, OSError, TimeoutError) as exc:
-        yield ("error", "AGENT_UNREACHABLE", f"连不上分析助手（{type(exc).__name__}）")
-        return
-    # 流断了但没等到 completed：**有正文就照常给出来**（并说明它是不完整的）
-    if got or full:
-        yield ("done", "".join(got) or full)
-    else:
-        yield ("error", "AGENT_EMPTY", "分析助手没有返回内容（流可能断了）")
+    sid = (session_id or "").strip() or _new_session_id()
+    retried_busy = False          # 409 只重试一次（否则会一直撞同一轮）
+    while True:
+        state = {"opened": False, "outcome": None}
+        inner = _frames_once(text, sid, user_id, state)
+        emitted = False           # 这一轮已经开始往外发事件了吗（有就不重试，避免正文重复）
+        try:
+            try:
+                for ev in inner:
+                    emitted = True
+                    yield ev
+            finally:
+                # ★ 调用方关闭生成器时，这里把内层也关掉 → with 块关连接（不等 GC）。
+                inner.close()
+        except urllib.error.HTTPError as exc:
+            # ★ 409 = QwenPaw 那边"同一对话上一轮还没结束"（真机实测：带工具的一轮
+            #   回答完之后，同一个 session 再问会一直 409）。客户端断开不会让它停，
+            #   所以先**主动停**，再用同一个问题重试一次；仍 409 才如实报忙。
+            if exc.code == 409 and not retried_busy and not emitted:
+                retried_busy = True
+                _stop_chat(sid)
+                continue
+            if exc.code == 409:
+                yield ("error", "AGENT_BUSY",
+                       "上一轮还在收尾，请点「开始新对话」再问一次。")
+            else:
+                yield ("error", f"AGENT_HTTP_{exc.code}",
+                       f"分析助手返回 HTTP {exc.code}，请稍后再试。")
+            return
+        except GeneratorExit:
+            # ★ 调用方中途走了（浏览器关页 / 控制台写失败都会关掉这个生成器）。
+            #   agent 那边多半还在跑 → 尽力停掉。⚠ close() 里**不能 yield**
+            #   （会变成 RuntimeError: generator ignored GeneratorExit）。
+            _stop_chat(sid)
+            raise
+        except (urllib.error.URLError, OSError, TimeoutError) as exc:
+            # ★ 超时不等于"没开始"：连接已经建起来的话，agent 那边还在跑 → 停掉。
+            #   （连接都没建立起来的，stop 也没有对象，不去多打一次。）
+            if state.get("opened") or isinstance(exc, TimeoutError):
+                _stop_chat(sid)
+            yield ("error", "AGENT_UNREACHABLE", f"连不上分析助手（{type(exc).__name__}）")
+            return
+        else:
+            # 流正常耗尽但没等到 completed/failed（对端提前关流）→ 那一轮可能还在跑。
+            if state.get("outcome") == "truncated":
+                _stop_chat(sid)
+            return

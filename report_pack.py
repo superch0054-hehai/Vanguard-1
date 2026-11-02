@@ -464,11 +464,13 @@ def first_cycle(cur1: dict | None, cs: list[dict],
 
 # ★ 2026-10-18：页面启动路径传的是**角色名**（`console.py` 的 LABEL_A/B 默认值
 #   「长循环实验样」「长循环对比样」），命令行路径传的是**规范样品名**
-#   （`STD` / `1% Q④`）。两条路径必须得到同一份报告 —— 角色名在这里一次映射到
+#   （`STD` / `1% PBSF`）。两条路径必须得到同一份报告 —— 角色名在这里一次映射到
 #   规范名，`_is_std_q_pair` 与表 1 的体系信息都只认规范名。
 #   ⚠ 只在这里映射，别在 `_is_std_q_pair` 或渲染层再按名字猜。
+#   ★ 2026-10-26 用户要求：报告里的添加剂名统一写 **1% PBSF**（不再写 1% Q④）。
+#     历史数据/旧命令里的 `1% Q④` 仍认（向后兼容），但新报告的规范名是 PBSF。
 ROLE_TO_LABEL = {
-    "长循环实验样": "1% Q④",
+    "长循环实验样": "1% PBSF",
     "长循环对比样": "STD",       # console.py 的实际默认值
     "对比样": "STD",             # 简写（命令行/人工传参时可能这么写）
 }
@@ -483,17 +485,18 @@ def canonical_labels(labels: dict[str, str]) -> dict[str, str]:
 def role_hint(label: str) -> str:
     """规范名 → 角色名（只用于**配色**，不参与体系/正文判断）。
 
-    为什么需要：报告正文/图名统一用规范名（`1% Q④` / `STD`），但 B5 的
+    为什么需要：报告正文/图名统一用规范名（`1% PBSF` / `STD`），但 B5 的
     “实验样红、对比样蓝”只能靠角色判断。规范名本身不含“实验/对比”，
     直接传给 `figures.cmp_color()` 会被当成“判不出角色”而按座次配色 ——
     页面路径（10-1 是实验样）和命令行路径（A 是 STD）就会一红一蓝对调。
     ★ 认不出（自定义样品名）就原样返回，`figures` 仍按座次兜底。
+    ★ 旧标签 `1% Q④` 仍认（历史数据/旧命令）。
     """
     s = str(label or "").strip()
     if "实验" in s or "对比" in s:
         return s
     up = s.upper().replace(" ", "")
-    if "Q④" in up or "Q4" in up:
+    if "PBSF" in up or "Q④" in up or "Q4" in up:
         return "实验样"
     if up.startswith("STD"):
         return "对比样"
@@ -501,14 +504,15 @@ def role_hint(label: str) -> str:
 
 
 def _is_std_q_pair(labels: dict[str, str]) -> bool:
-    """这一对样品是不是"基础电解液 STD vs 1% Q④ 添加剂"？
+    """这一对样品是不是"基础电解液 STD vs 1% PBSF 添加剂"？
 
     为什么值得判断：体系/变量信息来自协会《…第二版》报告（Na‖HC、醚类电解液、
-    1 wt% Q④），**只对这两个样品成立**。任意换两个通道时不能把别人的电解液
+    1 wt% 添加剂），**只对这两个样品成立**。任意换两个通道时不能把别人的电解液
     写进表 1 —— 那是"张冠李戴"，从结果上看不出来。
+    ★ 2026-10-26：规范名改成 PBSF；旧标签 `1% Q④` 仍认（历史数据/旧命令）。
     """
     tx = " ".join(labels.values()).upper()
-    return ("STD" in tx) and ("Q" in tx)
+    return ("STD" in tx) and ("PBSF" in tx or "Q④" in tx or "Q4" in tx)
 
 
 # ★ 2026-10-10 修改清单 B1：电压窗口改用**设定窗口**。
@@ -559,7 +563,7 @@ SYSTEM_STD_Q = {
     "separator": "Whatman GF/A 玻璃纤维",
     "current_collector": "铝箔（Al）",
     "electrolyte_control": "二乙二醇二甲醚 + NaPF₆ + NaOTf（基础电解液）",
-    "electrolyte_experimental": "基础电解液 + 1 wt% Q④（含氟分子）",
+    "electrolyte_experimental": "基础电解液 + 1 wt% PBSF（含氟分子）",
     "ions": "Na⁺",
 }
 # ★ 2026-10-10 修改清单 B1/B2：本批实验的**设定条件**由用户给定，不再挂在
@@ -578,12 +582,72 @@ TEST_COND = {
 }
 
 
+def _control_exp_keys(labels: dict[str, str], keys: list[str]) -> tuple[str, str]:
+    """一对通道里谁是**对照**、谁是**实验**：按 role_hint 判，判不出保持原顺序。
+
+    为什么不能按 chs[0]/chs[1]：页面路径传 10-1=长循环实验样、10-2=长循环对比样，
+    命令行路径通常传 10-1=STD、10-2=1% PBSF —— 两条路的 A/B 位置是反的。按座次
+    会把实验样当成对照组，表 1/正文就会出现“1% PBSF 组为基础电解液（未加添加剂，
+    对照组）”这种反话（2026-10-26 在真机产物里发现）。
+    """
+    if not keys:
+        return "", ""
+    if len(keys) == 1:
+        return keys[0], ""
+    a, b = keys[0], keys[1]
+    ra, rb = role_hint(labels.get(a, "")), role_hint(labels.get(b, ""))
+    # role_hint 对角色名原样返回（「长循环实验样」「倍率对比样」），所以按**包含**
+    # 实验/对比来判，不能只认「实验样」这个短名。
+    a_exp = ("实验" in ra)
+    b_exp = ("实验" in rb)
+    if a_exp and not b_exp:
+        return b, a
+    return a, b
+
+
+# ★ 2026-10-29：活性物质质量的**来源标记**（跟着数据走，不只活在命令行里）。
+#   为什么必须记：质量是比容量的分母（mAh·g⁻¹ = mAh ÷ g），默认 2 mg 是**假设值**。
+#   分母错了整条比容量曲线就整体错一个比例，而报告里从数字上看不出来 ——
+#   所以"这个 2 是从哪来的"要和数据一起落进契约，谁接手都能一眼判断该不该信。
+MASS_SOURCE_MAP = "map"              # --mass-map 按通道/测试号给的
+MASS_SOURCE_CLI = "cli"              # --mass-mg 按位置给的
+MASS_SOURCE_DEFAULT = "default-2mg"  # 都没给，按默认 2 mg 暂算
+MASS_SOURCE_UNKNOWN = "unknown"      # 老调用方没传来源（保持旧调用兼容）
+
+# 老字段 mass.note 的原文照旧保留（历史脚本/断言可能读它）；判断该不该信这个数
+# 请看 mass_source / mass_assumed —— 那条"暂定值"在来源是 map/cli 时已经过时。
+LEGACY_MASS_NOTE = "暂定值（2026-10-01 用户给定），待测试记录确认"
+
+
+def mass_note_text(mass_mg: float, mass_source: str) -> str:
+    """把"质量是多少、从哪来"写成一句人话（报告与日志共用这一处措辞）。
+
+    ★ 默认来源必须写清"未提供 / 暂算"：只写一个 2 mg 会让人以为这是实测值。
+    """
+    try:
+        num = f"{float(mass_mg):g}"
+    except (TypeError, ValueError):
+        num = str(mass_mg)
+    if mass_source == MASS_SOURCE_DEFAULT:
+        return f"活性物质质量未提供，按 {num} mg 暂算；比容量仅供参考"
+    if mass_source == MASS_SOURCE_MAP:
+        return f"活性物质质量 {num} mg（来自 --mass-map 的通道/测试号配置）"
+    if mass_source == MASS_SOURCE_CLI:
+        return f"活性物质质量 {num} mg（来自命令行 --mass-mg）"
+    return f"活性物质质量 {num} mg（来源未标注）"
+
+
 def build_global_context(labels: dict[str, str], cells: dict[str, dict],
-                         mass_mg: float, generated: str, variable_type: str | None = None, dosage: str | None = None) -> dict:
+                         mass_mg: float, generated: str, variable_type: str | None = None, dosage: str | None = None,
+                         mass_source: str = MASS_SOURCE_UNKNOWN,
+                         mass_notes: list[str] | None = None) -> dict:
     # ★ 唯一收口点：先把标签归一（角色名 → 规范样品名）。页面启动路径与命令行
     #   路径因此得到同一套 system 信息 —— 不许在下游再按名字猜一次。
     labels = canonical_labels(labels)
     chs = sorted(labels)
+    # ★ 对照/实验按**角色**判，不按通道座次（两条启动路径的 A/B 位置相反）
+    kc1, ke1 = _control_exp_keys(labels, chs[:2])
+    kc2, ke2 = _control_exp_keys(labels, chs[2:4])
     std_q = _is_std_q_pair(labels)
     reach = [max((c["cycle_range"][1] for c in cells.values()
                   if c.get("cycle_range")), default=0)]
@@ -605,15 +669,15 @@ def build_global_context(labels: dict[str, str], cells: dict[str, dict],
             # 由 --variable 传进来（默认本批的 PBSF）。**不再靠标签猜** ——
             # 以前是写死的 if std_q，换个实验就变成"数据不足"，而且从结果上看不出来。
             "type": (variable_type or DEFAULT_VARIABLE) if (variable_type or not std_q)
-                    else "电解液添加剂（含氟分子 Q④，1 wt%）",
-            "control_short": labels[chs[0]] if len(chs) > 1 else chs[0],
-            "control_name": f"通道 {chs[0]}（{labels[chs[0]]}）" if len(chs) > 1 else chs[0],
-            "experimental_short": labels[chs[1]] if len(chs) > 1 else chs[0],
-            "experimental_name": f"通道 {chs[1]}（{labels[chs[1]]}）" if len(chs) > 1 else chs[0],
+                    else "电解液添加剂（含氟分子 PBSF，1 wt%）",
+            "control_short": labels.get(kc1, kc1),
+            "control_name": (f"通道 {kc1}（{labels[kc1]}）" if kc1 else ""),
+            "experimental_short": labels.get(ke1, ke1),
+            "experimental_name": (f"通道 {ke1}（{labels[ke1]}）" if ke1 else ""),
             "experimental_dosage": dosage or DEFAULT_DOSAGE,
-            # 对②（倍率那一对）的名字；只有两颗时留空
-            "pair2_control_short": labels.get(chs[2], "") if len(chs) > 2 else "",
-            "pair2_experimental_short": labels.get(chs[3], "") if len(chs) > 3 else "",
+            # 对②（倍率那一对）的名字；同样按角色判对照/实验
+            "pair2_control_short": labels.get(kc2, "") if kc2 else "",
+            "pair2_experimental_short": labels.get(ke2, "") if ke2 else "",
         },
         "test_conditions": {
             # ★ 2026-10-10 B1/B2：设定条件**无条件**写入（不再是 std_q 时候才给）。
@@ -638,7 +702,15 @@ def build_global_context(labels: dict[str, str], cells: dict[str, dict],
         "statistics": {"n_parallel": 1, "significance_thresholds": THRESHOLDS,
                        # 倍率统计用：标称容量 = 300 mAh/g × 活性物质质量（g）
                        "nominal_mah": NOMINAL_MAH_PER_G * mass_mg / 1000.0},
-        "mass": {"mass_mg": mass_mg, "note": "暂定值（2026-10-01 用户给定），待测试记录确认"},
+        "mass": {"mass_mg": mass_mg,
+                 # 老字段原样保留（值/名都不动）；它描述的是"默认假设"时代的约定
+                 "note": LEGACY_MASS_NOTE,
+                 # ▼ 2026-10-29 溯源三件套：这个数是多少、从哪来、是不是假设值
+                 "mass_source": mass_source,
+                 "mass_assumed": mass_source == MASS_SOURCE_DEFAULT,
+                 "mass_note": mass_note_text(mass_mg, mass_source),
+                 # 逐通道说明（不同通道可能用不同质量，单值 mass_mg 说不全）
+                 "mass_notes": list(mass_notes or [])},
         "generated": generated,
         "generator": f"report_pack {VERSION}",
     }

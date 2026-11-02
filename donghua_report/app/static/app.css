@@ -1247,3 +1247,5 @@ body.embed .sidebar{display:none!important}
 body.embed .app-shell{display:block!important}
 body.embed .main{margin-left:0!important;min-height:100vh}
 body.embed .main .topbar{position:static}
+/* 嵌入模式的侧栏由平台提供，里面没有「演示模式」按钮 —— 那条指向它的提示不该再出现 */
+body.embed .empty-hint{display:none}

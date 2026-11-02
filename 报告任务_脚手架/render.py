@@ -128,12 +128,17 @@ def bd(bid):
 
 
 def _is_exp(label: str) -> bool:
-    """是不是实验样 —— 按**角色名**判（本批样品名就是角色名，2026-10-09 拍板）。
+    """这个样品名是不是**实验组**？
 
-    ⚠ 不能用 ctx.variable 的 control_/experimental_ 前缀判：那两个键是"对①的第一颗/
-    第二颗"的意思，本批第一颗恰好叫"长循环实验样"—— 按键名判会**正好判反**。
+    ★ 不能只找「实验」两个字：规范样品名是 `1% PBSF`（历史名 `1% Q④`），
+      它不含「实验」，只按中文词判会把实验组写成「基础电解液（未加添加剂，
+      对照组）」（2026-10-26 在真机产物里发现的反话）。
     """
-    return "实验" in str(label or "")
+    s = str(label or "")
+    if "实验" in s:
+        return True
+    up = s.upper().replace(" ", "")
+    return ("PBSF" in up) or ("Q④" in up) or ("Q4" in up)
 
 
 def _elyte_of(label: str, dose: str) -> str:
@@ -223,7 +228,12 @@ def render(ctx, labels):
     out = out.replace("{{DOC_META_SPANS}}",
                       "<span>报告生成：{}</span><span>数据来源：{}</span>"
                       .format(ctx.get("generated", ""), src_label))
-    note = ("活性物质质量为暂定值 2 mg；效率口径为充电÷放电（负极半电池，"
+    # ★ 质量说明必须跟着上下文走：默认 2 mg、--mass-mg、--mass-map 三种来源
+    #   写法不同；逐通道质量不同时用 per-channel 说明，不能一律写“暂定值 2 mg”。
+    _mass = ctx.get("mass") or {}
+    _mnotes = [str(x).strip() for x in (_mass.get("mass_notes") or []) if str(x).strip()]
+    _mtext = "；".join(_mnotes) if _mnotes else (_mass.get("mass_note") or "活性物质质量未提供，按 2 mg 暂算；比容量仅供参考")
+    note = (_mtext.rstrip("。；") + "；效率口径为充电÷放电（负极半电池，"
             "方向以程序给出的数据为准）。")
     if ctx.get("data_source") == "live":
         note = "阶段性报告：仍有测试在进行，数据随采集更新。" + note

@@ -48,13 +48,17 @@ done
 # ── 要部署的清单（显式列出，避免把 docs/ 之类也推上去） ──────────────────────
 keep=""
 RUNTIME_PY="probe.py figures.py report_pack.py report_build.py make_share.py
-collector.py console.py ui_ai.py agent_client.py mcp_actions.py mcp_sync.py agent_evals.py control.py neware_client.py reconcile.py validate.py
+collector.py console.py ui_ai.py ui_analysis.py agent_client.py agent_prompt.py agent_guard.py agent_transport.py mcp_actions.py mcp_sync.py mcp_auth.py agent_evals.py control.py neware_client.py reconcile.py validate.py
 export_review.py dump_raw.py td_ingest.py td_export.py td_health.py asr_once.py report_lease.py
-battery_grid_web.py grid_live.py control_queue.py"
+battery_grid_web.py grid_live.py control_queue.py agent_health.py"
 TESTS="selftest.py selftest_cli.py selftest_collector.py selftest_console.py selftest_donghua.py
 selftest_control.py selftest_export.py selftest_figures.py selftest_make_share.py
 selftest_reconcile.py selftest_report.py selftest_service.py selftest_ui_ai.py
-selftest_validate.py selftest_tdengine.py selftest_battery_grid_web.py selftest_control_queue.py"
+selftest_validate.py selftest_tdengine.py selftest_battery_grid_web.py selftest_control_queue.py
+selftest_agent_health.py selftest_agent_config.py selftest_agent_client.py
+selftest_report_safety.py selftest_agent_transport.py selftest_mcp_auth.py
+selftest_report_mass.py selftest_collector_state.py selftest_observability.py
+selftest_agent_eval.py selftest_report_history.py selftest_analysis.py"
 SHARE_TOOLS_PY="probe.py figures.py report_pack.py report_build.py"
 ASSETS="battery_grid_web.html"
 # 报告脚本（render / validate_paragraphs / compose_paragraphs）**只允许存在一处**：

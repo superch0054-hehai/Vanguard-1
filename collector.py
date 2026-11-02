@@ -20,6 +20,9 @@
 * **幂等**：同一 `(通道, testid)` 只采一次，重启后不重复采
 * **数据一律落盘到 DATA_DIR**，容器化时把这个目录挂出来就行
 * **心跳写 status.json** —— 否则服务静默卡死你发现不了
+* **连接状态是一个显式状态机**（`CONNECTING / READY / DEGRADED / RECONNECTING /
+  STOPPED`）：每次**变化**打一行 `[连接状态] OLD -> NEW（原因）`，稳态不打 ——
+  这样"现在连没连上、在不在恢复"一眼可读，而不是只能翻几条日志去猜
 
 用法
 ----
@@ -78,6 +81,26 @@ VERSION = "1.0"
 
 # 认为"测试已经结束"的状态
 DONE_STATUSES = {"finish", "stop", "protect"}
+
+# ---------------------------------------------------------------------------
+# 连接状态机
+# ---------------------------------------------------------------------------
+# 为什么要有它：采集器是 BTS 502 的**唯一客户端**，长连接超时后可能进入
+# “命令发得出去、回包交替为空”的半死状态。恢复策略本来散在 `poll_once`、
+# `live_pass`、主循环三处，排障时只能翻日志猜“现在到底连没连上、在不在恢复”。
+# 现在收成一个字段：每次**变化**打一行 `[连接状态] OLD -> NEW（原因）`。
+# ★ 状态只用于观测：是否采集、要不要跳过，仍由原有数据判据（空回包、水位、锁）
+#   决定，所以行为与改动前等价 —— 状态不参与业务分支。
+CONN_CONNECTING = "CONNECTING"      # 还没有可用连接（刚启动 / 首次连接中）
+CONN_READY = "READY"                # 连接可用，最近一轮设备回答正常
+CONN_DEGRADED = "DEGRADED"          # 收到异常回包（空状态/全 unknown），还没断开
+CONN_RECONNECTING = "RECONNECTING"  # 已主动断开，等主循环下一轮重连
+CONN_STOPPED = "STOPPED"            # 主动收工（服务退出 / 一轮跑完）
+CONN_STATES = (CONN_CONNECTING, CONN_READY, CONN_DEGRADED,
+               CONN_RECONNECTING, CONN_STOPPED)
+
+# 连续几轮异常才主动断开重连。2 = "不是一次抖动，但也别等到十分钟"。
+ANOMALY_LIMIT = 2
 
 # ★ 桶不一致时的统一处置提示。**不要指向会删掉的临时脚本** ——
 #   长期有效的指引写在 AGENTS.md §五之三（故障速查），一次性的处理记录在桶内 `_repair/`。
@@ -279,6 +302,8 @@ class Manifest:
 # ---------------------------------------------------------------------------
 
 class Collector:
+    ANOMALY_LIMIT = ANOMALY_LIMIT      # 类属性：测试与运维读同一个数（不硬编码 2）
+
     def __init__(self, cfg: Config) -> None:
         self.cfg = cfg
         self.root: Path = cfg.data_dir
@@ -296,10 +321,104 @@ class Collector:
         self.next_incremental: datetime | None = None
         # 实时快照：只在错误内容变化时打日志，避免设备断线时每 10 秒刷屏。
         self._last_live_error: str = ""
-        # 连续异常轮次：BTS 长连接超时后可能进入“每条命令都收到空响应”的
-        # 半死状态（2026-10-23 实测 02:23 超时后一直空白，重启才恢复）。
-        # 连续 2 轮异常就主动断开重连，别让它假装“设备没数据”。
+        # ★ 连接状态机（2026-10-29）：纯观测，不参与业务分支（见文件头常量注释）。
+        #   初始 CONNECTING —— 进程刚起来、还没有可用连接。
+        self.conn_state: str = CONN_CONNECTING
+        # 连续异常轮数**按证据来源分开数**：状态轮询 30 秒一轮、看板快照 10 秒一轮。
+        # 共用一本账时，一次成功的轮询会把两次快照异常“洗白”，
+        # “连续两轮异常就断开重连”这条自愈路径就永远走不到（2026-10-23 真机教训）。
+        self._poll_anomalies: int = 0
+        # BTS 长连接超时后可能进入“每条命令都收到空响应”的半死状态
+        # （2026-10-23 实测 02:23 超时后一直空白，重启才恢复）。
         self._live_anomalies: int = 0
+
+    # -- 连接状态机 --------------------------------------------------------
+
+    @staticmethod
+    def _why_brief(text: str, limit: int = 80) -> str:
+        """状态原因只留一句话：折掉换行、超长截断。
+
+        状态日志会被反复读，也可能被贴进工单；协议帧里可能带几百字节原始报文，
+        不许整段塞进来（本项目本来也不打印任何凭证）。
+        """
+        one = " ".join(str(text).split())
+        return one if len(one) <= limit else one[:limit - 1] + "…"
+
+    def _set_state(self, new: str, why: str) -> bool:
+        """切连接状态，**只在真的变化时**打一行日志。返回是否发生了转换。
+
+        稳态不打印是刻意的：轮询 30 秒一次、快照 10 秒一次，每轮都打一句会把日志
+        淹掉，反而看不出“哪一刻开始不对劲”。
+        """
+        if new not in CONN_STATES:
+            raise ValueError(f"未知连接状态：{new!r}")
+        if new == self.conn_state:
+            return False
+        old = self.conn_state
+        self.conn_state = new
+        log(f"[连接状态] {old} -> {new}（{self._why_brief(why)}）")
+        return True
+
+    def _mark_healthy(self, kind: str) -> None:
+        """这一路证据（poll / live）本轮正常：清掉它的连续异常计数。
+
+        DEGRADED 只有在**两本账都清零**时才回 READY：只清一本的话，30 秒一次的
+        健康轮询会周期性把 10 秒一次的故障刷成“正常”，日志上就再也看不出
+        “其实一直没好”。
+        """
+        if kind == "poll":
+            self._poll_anomalies = 0
+        elif kind == "live":
+            self._live_anomalies = 0
+        else:
+            raise ValueError(f"未知的异常来源：{kind!r}")
+        if (self.conn_state == CONN_DEGRADED
+                and not (self._poll_anomalies or self._live_anomalies)):
+            self._set_state(CONN_READY, "设备回答恢复正常")
+
+    def _note_anomaly(self, kind: str, why: str) -> bool:
+        """记一轮“设备没有正常回答”，到阈值就主动断开。返回是否已断开。
+
+        ★ 计数单位是**轮**，不是“每条失败的命令”：同一轮里四路全空也只算一次。
+          否则一次半死连接会在同一轮里瞬间凑够阈值，把“两轮确认”变成“立刻断开”。
+        """
+        if kind == "poll":
+            self._poll_anomalies += 1
+            count = self._poll_anomalies
+        elif kind == "live":
+            self._live_anomalies += 1
+            count = self._live_anomalies
+        else:
+            raise ValueError(f"未知的异常来源：{kind!r}")
+        brief = self._why_brief(why)
+        self._set_state(CONN_DEGRADED, f"{brief}（连续第 {count} 轮）")
+        if count >= self.ANOMALY_LIMIT:
+            self._reconnect(f"连续 {count} 轮异常：{brief}")
+            return True
+        return False
+
+    def _degrade(self, why: str) -> None:
+        """标 DEGRADED，但**不计入**断开重连的连续轮数。
+
+        用在“某一条命令 / 某一个通道出错、本轮其余部分仍然正常”的地方
+        （例如每日增量里某个通道 inquiredf 报错）：状态要如实变差，
+        但不能因为一次局部失败就把大家共用的那条连接拆掉 —— 那会改业务结果。
+        """
+        self._set_state(CONN_DEGRADED, why)
+
+    def _reconnect(self, why: str) -> None:
+        """主动断开，交给主循环下一轮 `connect()`。
+
+        只关传输层，**不动桶 / 水位 / 锁**：恢复连接不该让已经落盘的数据有任何变化
+        （下一轮增量按水位续拉，不会重复）。
+        """
+        changed = self._set_state(CONN_RECONNECTING, why)
+        if changed:
+            log(f"主动断开连接，准备重连：{self._why_brief(why)}", "WARN")
+        self.disconnect()
+        # 新连接从零开始数：不清零的话，重连后的第一轮异常会立刻二次断开。
+        self._poll_anomalies = 0
+        self._live_anomalies = 0
 
     # -- 基础 -------------------------------------------------------------
 
@@ -316,8 +435,18 @@ class Collector:
         log(f"已连接 {self.cfg.transport}"
             + (f" {self.cfg.host}:{self.cfg.port}" if self.cfg.transport == "tcp" else "")
             + f"，历史已采 {len(self.collected)} 份数据集")
+        # 新连接从零开始数异常轮：留旧账会让重连后的第一轮异常立刻二次断开。
+        self._poll_anomalies = 0
+        self._live_anomalies = 0
+        self._set_state(CONN_READY, f"{self.cfg.transport} 连接已建立")
 
-    def disconnect(self) -> None:
+    def disconnect(self, why: str = "") -> None:
+        """关闭传输层。`why` 只在**主动收工**时给（服务退出 / 一轮跑完）。
+
+        通讯失败后的重连状态由调用方先 `_reconnect()` 设好，这里不猜 ——
+        同一个方法既被“恢复连接”用、也被“正常退出”用，混在一起就会把
+        一次正常收工记成故障。
+        """
         if self.transport is not None:
             try:
                 self.transport.close()
@@ -325,6 +454,8 @@ class Collector:
                 pass
         self.transport = None
         self.client = None
+        if why:
+            self._set_state(CONN_STOPPED, why)
 
     def discover(self) -> None:
         """确定要盯哪些通道。"""
@@ -355,12 +486,16 @@ class Collector:
         # ★ 2026-10-23：长连接超时后可能进入“命令能发、回包是空”的半死状态。
         #   以前这里会把空结果当成“所有通道都没状态”，心跳 working_now=0，
         #   却既不报错也不重连；现在把它当通讯异常，交给主循环断开重连。
+        #   ★ 2026-10-29：先记一次异常轮（状态 → DEGRADED）再抛 —— 让“这一轮
+        #     为什么被判成异常”在日志里有据可查，而不是只有主循环那句通讯出错。
         if not rows:
+            self._note_anomaly("poll", "状态查询返回空（连接可能已错位）")
             raise NewareError("状态查询返回空（连接可能已错位）")
         for r in rows:
             key = f"{r['devtype']}-{r['devid']}-{r['subdevid']}-{r['chlid']}"
             now[key] = r["status"]
         if self.channels and not any(ch.key in now for ch in self.channels):
+            self._note_anomaly("poll", "状态查询没有返回本项目的任何通道")
             raise NewareError("状态查询没有返回本项目的任何通道（连接可能已错位）")
 
         # 找出"从测试中变成结束"的通道
@@ -380,6 +515,9 @@ class Collector:
             self._note_running_testids(working)
 
         self.last_status = now
+        # 状态查询拿到了、也覆盖了本项目的通道 —— 这一路证据算健康
+        # （后面的 finish_pass 是单通道业务，成功与否不改“连接好不好”的结论）。
+        self._mark_healthy("poll")
 
         count = 0
         for ch, status in finished:
@@ -1121,6 +1259,9 @@ class Collector:
                 checks = NewareClient.parse_inquiredf(self.client.inquiredf([ch], 0))
                 if not checks:
                     log(f"  [live] {ch.key}：inquiredf 没返回，跳过", "WARN")
+                    # 只标状态、不计轮数：这是单通道的空回包，本轮其他通道照走；
+                    # 要不要断开重连由 30 秒那轮状态查询来判（它才是连接健康的裁决者）。
+                    self._degrade(f"增量读取 {ch.key}：inquiredf 没返回")
                     continue
                 c = checks[0]
                 testid = str(c.get("testid") or "")
@@ -1223,6 +1364,9 @@ class Collector:
 
             except NewareError as exc:
                 log(f"  [live] {ch.key}：增量读取失败（{exc}），下轮重试", "ERROR")
+                # 只标状态、不计轮数：一次单通道通讯失败不该把其他通道共用的
+                # 那条连接拆掉（那会改业务结果）。连接是否真的坏了由状态轮询判。
+                self._degrade(f"增量读取 {ch.key} 通讯失败")
             except Exception as exc:      # noqa: BLE001
                 log(f"  [live] {ch.key}：未预期异常 {exc}，下轮重试", "ERROR")
         return added_total
@@ -1266,29 +1410,29 @@ class Collector:
     # -- 实时快照（四通道看板） -------------------------------------------
 
     @staticmethod
-    def _snapshot_unhealthy(rows: list[dict[str, Any]]) -> bool:
-        """整份快照是否“设备根本没回答”——这种结果不许覆盖上一份好快照。
+    def _snapshot_problem(rows: list[dict[str, Any]]) -> str:
+        """整份快照“设备根本没回答”的判据 —— 返回原因，空串 = 这份快照有效。
 
-        判据：
-        * 不是四行 / 四行连 `deviceStatus` 都是 unknown → 状态查询没结果；
+        判据（与原来的布尔版完全一致，只是把原因说出来，好让状态日志一眼看出
+        是哪一条命令没回来）：
+        * 不是四行 → 状态查询没结果；
+        * 四行连 `deviceStatus` 都是 unknown → 状态查询没结果；
         * 四行都没有 `updateAt` → 实时值查询没结果。
         只缺一两路（例如某通道真离线）仍是有效快照，照常写，页面会单独标警告。
         """
         if len(rows) != len(grid_live.LIVE_CHANNELS):
-            return True
+            return f"只拿到 {len(rows)} 路通道（应为 {len(grid_live.LIVE_CHANNELS)} 路）"
         if all(str(row.get("deviceStatus") or "unknown") == "unknown"
                for row in rows):
-            return True
-        return all(row.get("updateAt") is None for row in rows)
+            return "四路 deviceStatus 全 unknown（状态查询没结果）"
+        if all(row.get("updateAt") is None for row in rows):
+            return "四路 updateAt 全空（实时值查询没结果）"
+        return ""
 
     def _live_failed(self, message: str) -> bool:
         """快照异常：不写空白快照；连续两轮就断开重连（修长连接半死）。"""
-        self._live_anomalies += 1
         self._note_live_error(message)
-        if self._live_anomalies >= 2:
-            log("实时快照连续两轮异常 → 主动断开重连", "WARN")
-            self.disconnect()
-            self._live_anomalies = 0
+        self._note_anomaly("live", message)
         return False
 
     def live_pass(self) -> bool:
@@ -1302,19 +1446,24 @@ class Collector:
         """
         if self.cfg.dry_run or self.cfg.live_interval <= 0:
             return False
-        assert self.client is not None
+        if self.client is None:
+            # 连接正在恢复（重连由主循环负责）。这里既不写快照也不记异常 ——
+            # 把“正在重连”再算成一次故障，会让连续异常计数失真。
+            return False
         try:
             rows = grid_live.build_snapshot(self.client, self.root)
         except Exception as exc:      # noqa: BLE001
             return self._live_failed(f"实时快照生成失败：{type(exc).__name__}")
-        if self._snapshot_unhealthy(rows):
-            return self._live_failed("设备状态/实时值未返回，保留上一份快照")
+        problem = self._snapshot_problem(rows)
+        if problem:
+            return self._live_failed(f"{problem}，保留上一份快照")
         try:
             grid_live.write_snapshot(self.root, rows)
         except OSError as exc:
+            # 写盘失败是磁盘的事，不是连接的 —— 只提示，不计异常轮。
             self._note_live_error(f"快照写入失败：{exc}")
             return False
-        self._live_anomalies = 0
+        self._mark_healthy("live")
         problem = next((str(row.get("message")) for row in rows
                         if row.get("message")), "")
         self._note_live_error(problem)
@@ -1413,6 +1562,10 @@ class Collector:
                     req, "failed", ok=False,
                     error=f"{type(exc).__name__}: {exc}"[:300])
                 self._control_audit("failed", req, error=result["error"])
+                if isinstance(exc, NewareError):
+                    # 只标状态、不计轮数：一条控制命令失败不等于连接坏了，
+                    # 但它确实说明“这条连接现在不干净”，日志里不该是空白。
+                    self._degrade(f"控制命令 {req.get('action')} 通讯失败")
 
             self._control_finish(req, result)
             handled += 1
@@ -1472,6 +1625,10 @@ class Collector:
             "watched_channels": len(self.channels),
             "collected_datasets": len(self.collected),
             "working_now": sum(1 for v in statuses.values() if v == "working"),
+            # 连接状态跟着心跳走：运维不必翻日志就能看出“连没连上、在不在恢复”。
+            "conn_state": self.conn_state,
+            "consecutive_anomalies": {"poll": self._poll_anomalies,
+                                      "live": self._live_anomalies},
             "statuses": statuses,
         }
         try:
@@ -1501,7 +1658,8 @@ class Collector:
             self.poll_once()          # 先拿一次状态，last_status 就绪
             self.live_pass()          # 顺手刷新看板快照（dry-run 时自动跳过）
             self._run_incremental_safely()
-            self.disconnect()
+            # 手动一轮跑完是**主动收工**，不是故障：状态记 STOPPED 而不是 RECONNECTING。
+            self.disconnect("一轮增量跑完，退出")
             return 0
 
         next_poll = 0.0
@@ -1542,13 +1700,15 @@ class Collector:
                 return 0
             except NewareError as exc:
                 log(f"通讯出错：{exc}", "ERROR")
+                # 先记状态再断开：日志顺序就是事故事实顺序
+                # （READY -> DEGRADED 在 poll_once 里已经记过，这里是 -> RECONNECTING）。
+                self._reconnect(f"通讯出错：{exc}")
                 log(f"  {self.cfg.reconnect_delay:g} 秒后重连…")
-                self.disconnect()
                 time.sleep(self.cfg.reconnect_delay)
             except Exception as exc:      # noqa: BLE001
                 import traceback
                 log(f"未预期异常：{exc}\n{traceback.format_exc()}", "ERROR")
-                self.disconnect()
+                self._reconnect(f"未预期异常 {type(exc).__name__}")
                 time.sleep(self.cfg.reconnect_delay)
 
 
@@ -1596,7 +1756,9 @@ def main() -> int:
     try:
         return collector.run()
     finally:
-        collector.disconnect()
+        # 进程要退出了：不管上一刻是 READY 还是 RECONNECTING，最后的状态都是 STOPPED
+        # —— 已经没有“下一轮重连”了，日志不该留下一个会被误读成“还在恢复”的状态。
+        collector.disconnect("服务退出")
 
 
 if __name__ == "__main__":

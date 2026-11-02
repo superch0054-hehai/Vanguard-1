@@ -13,15 +13,19 @@
   python3 report_build.py --ch-a 10-1 --ch-b 10-2
   python3 report_build.py --ch-a 10-3 --ch-b 10-7 --label-a 改性 --label-b 基线 \
       --mass-mg 2,1.8
+  python3 report_build.py --ch-a 10-1 --ch-b 10-2 --mass-map 质量表.json
 
-质量：默认 2 mg（暂定值，2026-10-01 用户给定）。可给一个值（两通道共用）
-或两个值（分别对应两通道）。**这数是比容量的分母，必须来自测试记录。**
+质量（活性物质质量 = 比容量的分母）：默认 2 mg，是**假设值**（2026-10-01 用户给定）。
+取值优先级：`--mass-map` 的精确 key > `--mass-mg` 按位置给的值 > 默认 2 mg。
+实际用了多少、从哪来，逐通道写进日志与 `global_context.json` 的 `mass` 段
+（`mass_source` / `mass_assumed` / `mass_note`），不让人对着一个 2 mg 猜它是不是实测值。
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import shutil
 import sys
@@ -31,10 +35,15 @@ from pathlib import Path
 import figures as F
 import report_pack as RP
 
-VERSION = "1.1"
+VERSION = "1.2"
 HERE = Path(__file__).resolve().parent
 # 静态脚手架（与通道无关，每次组装原样复制）：提示词/模板/render.py
 SCAFFOLD = HERE / "报告任务_脚手架"
+
+# 活性物质质量的默认值：**只在没人给真实质量时**才用它（见 MASS_SOURCE_DEFAULT）。
+DEFAULT_MASS_MG = 2.0
+# --mass-map 里"通道|测试号"那个分隔符（与 testid= 的等号区分开，避免和目录名混淆）
+MASS_MAP_SEP = "|"
 
 
 
@@ -73,6 +82,101 @@ def _snap_rates(rates: list) -> list:
     return rates
 
 
+# ---------------------------------------------------------------------------
+# 活性物质质量：来源溯源（2026-10-29）
+# ---------------------------------------------------------------------------
+# 为什么单开一个 --mass-map：--mass-mg 只能按"第几个通道"给，一旦通道顺序变了、
+# 或者只想给某一颗电芯补真实质量，就只能整串重排 —— 而质量是比容量的分母，
+# 给错一个位置就是整条曲线错一个比例，且**从报告的数字上看不出来**。
+# map 的 key 直接绑通道（必要时绑到测试号），跟通道顺序无关，改一颗不影响别的。
+
+class MassMapError(Exception):
+    """--mass-map 文件本身有问题（文件不在 / JSON 坏 / 值非法）。
+
+    单独一个异常类型，是为了让上层**当场 rc=2 退出**：质量出错不能静默回退到
+    默认 2 mg —— 那等于把分母错掉却照样出一份"看着正常"的报告。
+    """
+
+
+def short_channel(channel: str) -> str:
+    """'27-188-10-1' → '10-1'（已经是短名的原样返回）。"""
+    return "-".join(str(channel).strip().split("-")[-2:])
+
+
+def load_mass_map(path) -> dict[str, float]:
+    """读 `--mass-map`（JSON：key → mg）。path 为空 → 空表（= 没给）。
+
+    key 可写四种形状，越精确越优先（见 mass_map_lookup）：
+      "10-1" / "27-188-10-1" / "10-1|282" / "27-188-10-1|282"
+
+    校验从严：文件不在、JSON 解析不了、顶层不是对象、key 为空或去空白后重名、
+    值不是**正数**（bool/字符串/0/负数/NaN 都算非正数）—— 一律抛 MassMapError。
+    """
+    if path in (None, ""):
+        return {}
+    p = Path(str(path))
+    if not p.is_file():
+        raise MassMapError(f"--mass-map 文件不存在：{p}")
+    try:
+        raw = json.loads(p.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError) as e:
+        raise MassMapError(f"--mass-map 读不出来（{p}）：{e}") from e
+    if not isinstance(raw, dict):
+        raise MassMapError("--mass-map 顶层必须是 JSON 对象（key → mg），实际是 "
+                           f"{type(raw).__name__}")
+    out: dict[str, float] = {}
+    for k, v in raw.items():
+        key = str(k).strip()
+        if not key:
+            raise MassMapError("--mass-map 里有空 key")
+        # bool 是 int 的子类：`true` 会被当成 1 —— 必须显式挡掉
+        if isinstance(v, bool) or not isinstance(v, (int, float)):
+            raise MassMapError(f"--mass-map 的 {key} 值必须是数字（mg），实际是 {v!r}")
+        if not math.isfinite(float(v)) or float(v) <= 0:
+            raise MassMapError(f"--mass-map 的 {key} 值必须是正数（mg），实际是 {v!r}")
+        if key in out:
+            raise MassMapError(f"--mass-map 的 key 去空白后重名：{key}")
+        out[key] = float(v)
+    return out
+
+
+def mass_map_lookup(mass_map: dict[str, float], channel_full: str,
+                    testid) -> tuple[float | None, str | None]:
+    """→ (mg, 命中的 key)；一个都没命中 → (None, None)。
+
+    **精确 key 优先**：`全名|testid` > `短名|testid` > `全名` > `短名`。
+    带测试号的那两种只对**实际用到的那个测试**生效 —— 换了测试号就不该沿用
+    上一轮的载量（同通道不同批次的极片质量本来就可能不同）。
+    """
+    if not mass_map:
+        return None, None
+    full = str(channel_full).strip()
+    short = short_channel(full)
+    keys: list[str] = []
+    if testid is not None:
+        keys += [f"{full}{MASS_MAP_SEP}{testid}", f"{short}{MASS_MAP_SEP}{testid}"]
+    keys += [full, short]
+    for k in keys:
+        if k in mass_map:
+            return mass_map[k], k
+    return None, None
+
+
+def resolve_channel_mass(mass_map: dict[str, float], channel_full: str, testid,
+                         cli_mass: float, cli_given: bool) -> tuple[float, str, str | None]:
+    """这颗电芯到底用多少 mg、来源是什么 → (mass_mg, source, map_key)。
+
+    优先级（用户 2026-10-29 定）：`--mass-map` 精确 key > `--mass-mg` 按位置 > 默认 2 mg。
+    source ∈ {"map", "cli", "default-2mg"}（与 report_pack 的 MASS_SOURCE_* 同值）。
+    """
+    mg, key = mass_map_lookup(mass_map, channel_full, testid)
+    if key is not None:
+        return float(mg), RP.MASS_SOURCE_MAP, key
+    if cli_given:
+        return float(cli_mass), RP.MASS_SOURCE_CLI, None
+    return float(cli_mass), RP.MASS_SOURCE_DEFAULT, None
+
+
 def main() -> int:
     p = argparse.ArgumentParser(description="任选两通道，一键重建报告任务包")
     p.add_argument("--ch-a", required=True, help="通道 A（如 10-1 或 27-188-10-1）")
@@ -95,10 +199,15 @@ def main() -> int:
                    help="取数范围：auto=优先没跑完的桶；live=只用进行中的；"
                         "official=只用已结束的（两套报告都出，各自注明状态）")
     p.add_argument("--variable", default=None,
-                   help="本批实验的变量（进表 1 与 4.2 机制段）；不填则用 report_pack 的本批默认值（电解液添加剂 PBSF 1 wt%）")
-    p.add_argument("--dosage", default=None, help="变量用量，如 1 wt%")
-    p.add_argument("--mass-mg", default="2",
-                   help="活性物质质量 mg：一个值两通道共用，或逗号分隔各给各的（默认 2）")
+                   help="本批实验的变量（进表 1 与 4.2 机制段）；不填则用 report_pack 的本批默认值（电解液添加剂 PBSF 1 wt%%）")
+    p.add_argument("--dosage", default=None, help="变量用量，如 1 wt%%")
+    p.add_argument("--mass-mg", default=None,
+                   help="活性物质质量 mg：一个值两通道共用，或逗号分隔各给各的"
+                        "（默认 2；**没给时用的是假设值**，报告里会写明）")
+    p.add_argument("--mass-map", default=None,
+                   help="活性物质质量的 JSON 表（key → mg）。key 可写 10-1 / 27-188-10-1 "
+                        "/ 10-1|282 / 27-188-10-1|282；带测试号的优先。"
+                        "优先级：mass-map 精确 key > --mass-mg 按位置 > 默认 2 mg")
     p.add_argument("--nominal-mah", type=float, default=None,
                    help="标称容量（mAh）—— 倍率图把电流换算成 C 倍率用；不给则标 mA")
     p.add_argument("--dqdv-cycles", default="1,10,50,100,200,300",
@@ -125,17 +234,35 @@ def main() -> int:
 
     data_dir = Path(args.data_dir)
     out = Path(args.out)
-    mass_parts = [float(x) for x in str(args.mass_mg).split(",")]
+    # ★ 默认值仍然是 2 mg、行为不变；但"给没给"要能分辨 —— 没给才敢说"这是假设值"。
+    mass_arg = str(DEFAULT_MASS_MG) if args.mass_mg is None else str(args.mass_mg)
+    mass_given = args.mass_mg is not None
+    try:
+        mass_parts = [float(x) for x in mass_arg.split(",")]
+    except ValueError:
+        print("--mass-mg 必须是数字（一个值两通道共用，或逗号分隔给两个）", file=sys.stderr)
+        return 2
     if len(mass_parts) == 1:
         mass_parts = mass_parts * 2
     if len(mass_parts) != 2:
         print("--mass-mg 要么 1 个值，要么 2 个值（逗号分隔）", file=sys.stderr)
+        return 2
+    # ★ 质量表**先读先校验**（在任何取数/删包之前）：文件有问题就当场 rc=2，
+    #   绝不带着一个"其实没用上"的质量表继续往下跑。
+    try:
+        mass_map = load_mass_map(args.mass_map)
+    except MassMapError as e:
+        print(f"❌ {e}", file=sys.stderr)
         return 2
 
     # ---- 1. 逐通道解析 + 算指标 ----
     dqdv_cycles = [int(x) for x in str(args.dqdv_cycles).split(",") if x.strip()]
     cells: dict[str, dict] = {}
     labels: dict[str, str] = {}
+    # 每颗电芯实际用的质量与来源：{通道全名: (mass_mg, source, 命中的 map key)}
+    masses: dict[str, tuple[float, str, str | None]] = {}
+    map_unmatched: list[str] = []      # 给了质量表、但这颗通道没命中（只提示，不报错）
+    map_used: set[str] = set()
     _slots = ((args.ch_a, args.label_a or args.ch_a, args.testid_a),
               (args.ch_b, args.label_b or args.ch_b, args.testid_b),
               (args.ch_c, args.label_c or args.ch_c, args.testid_c),
@@ -145,15 +272,34 @@ def main() -> int:
             continue
         key = normalize_channel(entry)
         _mi = len(cells) if len(cells) < len(mass_parts) else len(mass_parts) - 1
-        cell = RP.load_cell(data_dir, key, mass_parts[_mi], dqdv_cycles,
+        cli_mass = mass_parts[_mi]
+        # ★ 先按命令行/默认值取一次数：mass-map 的精确 key 要带上**实际用到的 testid**，
+        #   而 testid 只有在 load_cell 选完桶（不指定时取最新那个）之后才知道。
+        cell = RP.load_cell(data_dir, key, cli_mass, dqdv_cycles,
                             args.source, testid=want_tid)
         if not cell or cell.get("error"):
             why = (cell.get("error")
                    if cell else "找不到数据目录。该通道得有测试数据（live 或正式）")
             print(f"  ❌ 通道 {entry}：{why}", file=sys.stderr)
             continue
+        mass_mg, mass_source, map_key = resolve_channel_mass(
+            mass_map, key, cell.get("testid"), cli_mass, mass_given)
+        if mass_source == RP.MASS_SOURCE_MAP:
+            map_used.add(map_key)
+            if abs(mass_mg - cli_mass) > 1e-12:
+                # 质量是比容量的分母：数值真的变了就必须**重算一遍**，不能只改上下文里的字
+                # —— 否则报告里写着 1.7 mg、曲线还是按 2 mg 算出来的（错在比例上，看不出来）。
+                cell = RP.load_cell(data_dir, key, mass_mg, dqdv_cycles,
+                                    args.source, testid=want_tid)
+                if not cell or cell.get("error"):
+                    why = (cell.get("error") if cell else "按质量表重算时找不到数据目录")
+                    print(f"  ❌ 通道 {entry}：{why}", file=sys.stderr)
+                    continue
+        elif mass_map:
+            map_unmatched.append(key)
         cells[key] = cell
         labels[key] = label
+        masses[key] = (mass_mg, mass_source, map_key)
         # ★ 2026-10-11：演示日志说"人话"—— 不打绝对路径、不打"缺哪些圈"（负面信息），
         #   说做了什么：载入谁的数、截至何时、覆盖多少圈、dQ/dV 取了哪些圈。
         _cut = str(cell.get("progress_updated") or "—")[:16].replace("T", " ")
@@ -161,8 +307,31 @@ def main() -> int:
         _rng = f" · 第 {_r[0]}~{_r[1]} 圈" if (len(_r) == 2 and _r[0] is not None) else ""
         _dq = cell.get("dqdv_cycles_drawn") or []
         _dqs = f" · dQ/dV 取第 {'、'.join(str(c) for c in _dq)} 圈" if _dq else ""
-        _short = "-".join(str(key).split("-")[-2:])
-        print(f"  ✓ {label}（通道 {_short}）· 数据截至 {_cut}{_rng}{_dqs}")
+        _short = short_channel(key)
+        # ★ 2026-10-29：质量的来源必须逐通道说清 —— 默认值要写"未提供真实质量"，
+        #   只写一个 2 mg 会让人以为那是实测值。
+        _mass_src = {
+            RP.MASS_SOURCE_MAP: f"--mass-map 键 {map_key}",
+            RP.MASS_SOURCE_CLI: "命令行 --mass-mg",
+            RP.MASS_SOURCE_DEFAULT: "默认 2 mg（未提供真实质量）",
+        }[mass_source]
+        print(f"  ✓ {label}（通道 {_short}）· 数据截至 {_cut}{_rng}{_dqs}"
+              f" · 活性物质质量 {mass_mg:g} mg（{_mass_src}）")
+
+    if mass_map:
+        if map_unmatched:
+            print("  · 活性物质质量：以下通道未在 --mass-map 中命中 → "
+                  + "、".join(short_channel(k) for k in map_unmatched)
+                  + "（按命令行/默认值）")
+        _unused = [k for k in mass_map if k not in map_used]
+        if _unused:
+            print("  · --mass-map 里这些 key 没有任何通道命中：" + "、".join(_unused))
+    _assumed = [short_channel(k) for k, v in masses.items()
+                if v[1] == RP.MASS_SOURCE_DEFAULT]
+    if _assumed:
+        print(f"  ⚠️ 活性物质质量：{'、'.join(_assumed)} 未提供真实质量，"
+              "按默认 2 mg 暂算 —— 比容量仅供参考（可用 --mass-map 按通道补真实质量）",
+              file=sys.stderr)
 
     if len(cells) < 2:
         print("可用的通道不足 2 个 —— 每个通道都得有测试数据", file=sys.stderr)
@@ -170,23 +339,43 @@ def main() -> int:
 
     # ★ 2026-10-23：**显示名与配色角色分开**。
     #   页面启动传的是角色名（长循环实验样/长循环对比样），命令行可能传规范名
-    #   （1% Q④/STD）。报告正文、图名、渲染模板必须统一用**规范名**；
-    #   而 figures 的红/蓝配色要靠角色名判断（B5）。所以：
+    #   （1% PBSF/STD；历史命令里的 1% Q④ 仍认）。报告正文、图名、渲染模板必须统一用
+    #   **规范名**；而 figures 的红/蓝配色要靠角色名判断（B5）。所以：
     #     labels      = 规范名 → 图名 / 图注 / 上下文 / 渲染
     #     role_labels = 角色名 → fig_cells["role"] → figures 选色
     #   以前只在 build_global_context 内部归一，fig_cells 仍用角色名 →
-    #   图 5/6 生成 dQdV_长循环实验样.svg，而 render 找 dQdV_1% Q④.svg（真机踩过）。
-    #   role_hint 还兜住命令行传规范名（STD / 1% Q④）的情况：颜色不靠 A/B 座次。
+    #   图 5/6 生成 dQdV_长循环实验样.svg，而 render 找 dQdV_1% PBSF.svg（真机踩过）。
+    #   role_hint 还兜住命令行传规范名（STD / 1% PBSF）的情况：颜色不靠 A/B 座次。
     raw_labels = dict(labels)
     labels = RP.canonical_labels(raw_labels)
     role_labels = {k: RP.role_hint(v) for k, v in raw_labels.items()}
 
     # ---- 2. 数据契约 ----
     generated = datetime.now().strftime("%Y-%m-%d %H:%M")
-    ctx = RP.build_global_context(labels, cells, mass_parts[0], generated,
-                                variable_type=args.variable, dosage=args.dosage)
     # 产物名要能一眼看出"这是哪两颗的"（身份放文件名，不放目录 —— 见 AGENTS.md 七之四）
     _keys = list(cells)
+    # 契约里那个单值 mass_mg 取**第一颗**实际用的质量（与旧行为一致：没 map 时
+    # 它就是 mass_parts[0]）；逐通道的真实值/来源另用 mass_notes 与 per_channel 带上。
+    _primary_mass, _primary_source, _ = masses[_keys[0]]
+    _mass_notes = []
+    for _k in cells:
+        _m, _s, _hit = masses[_k]
+        _src_zh = {
+            RP.MASS_SOURCE_MAP: f"--mass-map 键 {_hit}",
+            RP.MASS_SOURCE_CLI: "命令行 --mass-mg",
+            RP.MASS_SOURCE_DEFAULT: "默认 2 mg（未提供真实质量）",
+        }[_s]
+        _mass_notes.append(
+            f"通道 {short_channel(_k)}（测试 {cells[_k].get('testid')}）："
+            f"{_m:g} mg，来源 {_src_zh}")
+    ctx = RP.build_global_context(labels, cells, _primary_mass, generated,
+                                variable_type=args.variable, dosage=args.dosage,
+                                mass_source=_primary_source, mass_notes=_mass_notes)
+    # 逐通道的质量与来源：单值 mass_mg 说不全（两颗可能用不同质量），合并/复核要用
+    ctx["mass"]["per_channel"] = [
+        {"channel": _k, "short": short_channel(_k), "testid": cells[_k].get("testid"),
+         "mass_mg": masses[_k][0], "source": masses[_k][1], "map_key": masses[_k][2]}
+        for _k in cells]
     ctx["selection"] = {
         "ch_a": _keys[0], "ch_b": _keys[1],
         "short_a": "-".join(_keys[0].split("-")[-2:]),
@@ -260,7 +449,7 @@ def main() -> int:
     _l2 = [labels[k] for k in (fmap.get("ch2") or list(cells)[2:4]) if k in labels]
     p1 = [_by_lab[x] for x in _l1 if x in _by_lab]
     p2 = [_by_lab[x] for x in _l2 if x in _by_lab] or p1
-    mass_flag = mass_parts[0] / 1000.0
+    mass_flag = _primary_mass / 1000.0
     figs = {
         "对比_长循环_" + vs1: F.chart_long_cycle(f"{vs1}　（长循环）", p1,
                                                  mass_g=mass_flag),
@@ -272,10 +461,15 @@ def main() -> int:
     # 图注用**裸 cell**（dropped_cycles 在它上面；fig_cells 是给画图用的另一种形状）
     drop_txt = "、".join(f"{labels[k]} 第 {'、'.join(map(str, cells[k]['dropped_cycles']))} 圈"
                         for k in cells if cells[k].get("dropped_cycles"))
+    # ★ 2026-10-29：图注写**每颗实际用的**质量（不是命令行里那个位置值）——
+    #   有 map 覆盖时两者会不同，图注若照旧写"2 mg"就是一句假话。
     caps = ["活性物质质量：" + "、".join(
-                f"{labels[k]} {mass_parts[min(n, len(mass_parts) - 1)]:g} mg"
-                for n, k in enumerate(cells))
-            + "（暂定值，待测试记录确认）"]
+                f"{labels[k]} {masses[k][0]:g} mg"
+                + ("（默认假设）" if masses[k][1] == RP.MASS_SOURCE_DEFAULT else "")
+                for k in cells)
+            + ("（暂定值，待测试记录确认）"
+               if any(v[1] == RP.MASS_SOURCE_DEFAULT for v in masses.values())
+               else "（来源见报告数据口径）")]
     if drop_txt:
         caps.append(f"末圈未走完（进行中），已从图上剔除：{drop_txt}")
     for f in figs.values():

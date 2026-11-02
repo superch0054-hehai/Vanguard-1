@@ -52,6 +52,9 @@
     .ctl-btns button { border:1px solid #2563eb; color:#fff; background:#2563eb;
                        border-radius:7px; padding:8px 12px; font:inherit; cursor:pointer }
     .ctl-btns button:disabled { opacity:.5; cursor:not-allowed }
+    /* 启动/暂停/接续：只做界面演示，不发请求 —— 用虚线框和浅色与真控制区分开 */
+    .ctl-btns button.ctl-preview { border:1px dashed #94a3b8; background:#fff; color:#475569 }
+    .ctl-btns button.ctl-preview:hover { background:#f1f5f9 }
     .ctl-status { color:#64748b; font-size:12.5px; margin-top:8px; min-height:1.2em }
     .ctl-disabled { border:1px dashed #cbd5e1; border-radius:10px; padding:14px 16px;
                     color:#64748b; background:#f8fafc; margin-top:12px }
@@ -75,11 +78,11 @@
       <div class="stat"><span>警告 / 停止</span><strong id="warning">0</strong></div>
       <div class="stat"><span>异常 / 离线</span><strong id="error">0</strong></div>
     </section>
-    <div class="section-head"><h2>实时格子</h2><span class="hint" id="last-updated">每 10 秒读取一次采集器快照</span></div>
+    <div class="section-head"><h2>通道实时信息</h2><span class="hint" id="last-updated">每 10 秒读取一次采集器快照</span></div>
     <section class="grid" id="cards" aria-label="电池通道列表"></section>
     <section class="ctl" id="control" aria-label="控制实验通道">
       <div class="section-head"><h2>控制实验通道</h2>
-        <span class="hint">仅 10-6 / 10-7 / 10-8 · 点灯、清标记、声光复位</span></div>
+        <span class="hint">仅 10-6 / 10-7 / 10-8 · 点灯、清标记、声光复位（启动/暂停/接续为界面按钮，未接设备）</span></div>
       <div id="ctlArea"><div class="ctl-status">正在读取控制配置…</div></div>
     </section>
     <div class="foot">绿：测试正常运行 · 黄：暂停、停止、完成或实时值缺失 · 红：保护、异常或离线。数据由采集器每 10 秒从设备读取一次并写入快照；本页只读快照，因此刷新页面不会增加设备连接，也不会向设备发送任何命令。SOH 来自相同测试号的已采集摘要，不是实时测量值；暂无摘要时显示 “—”。工步时间来自设备当前工步的相对时间，按“时:分:秒”显示；电压/容量/能量显示协议原值，单位以现场协议配置为准。</div>
@@ -97,6 +100,11 @@
     const CONTROL_ACTIONS = [
       ["light_on", "点灯"], ["light_off", "熄灭"],
       ["clearflag", "清标记"], ["resetalarm", "声光复位"]
+    ];
+    /* ★ 启动 / 暂停 / 接续：用户 2026-10-26 要求先加按钮，**不接后端**。
+       它们只在本页写一句提示，绝不调用 ctlAsk / fetch —— 不碰设备、不入控制队列。 */
+    const CTL_PREVIEW_ACTIONS = [
+      ["start", "启动"], ["pause", "暂停"], ["continue", "接续"]
     ];
     const ctlBusy = new Map();
     const ctlText = new Map();
@@ -130,8 +138,8 @@
         const note = document.createElement("p");
         note.className = "ctl-note";
         note.textContent = st === "working"
-          ? "正在跑测试，点灯/熄灭已禁用；不提供启动/停止测试。"
-          : "低风险演示通道；不提供启动/停止测试。";
+          ? "正在跑测试，点灯/熄灭已禁用；启动/暂停/接续是界面按钮，不会操作设备。"
+          : "低风险演示通道；启动/暂停/接续是界面按钮，不会操作设备。";
         left.append(h, note);
         const btns = document.createElement("div");
         btns.className = "ctl-btns";
@@ -144,6 +152,16 @@
           b.disabled = lightBlocked || ctlBusy.get(ch) === action;
           if (lightBlocked) b.title = "通道正在测试，设备会拒绝点灯";
           b.onclick = () => ctlAsk(ch, action, label);
+          btns.appendChild(b);
+        });
+        CTL_PREVIEW_ACTIONS.forEach(([action, label]) => {
+          const b = document.createElement("button");
+          b.type = "button";
+          b.textContent = label;
+          b.className = "ctl-preview";
+          b.dataset.preview = action;
+          b.title = "界面按钮：暂未接入设备控制";
+          b.onclick = () => ctlPreview(ch, label);
           btns.appendChild(b);
         });
         row.append(left, btns);
@@ -160,6 +178,11 @@
       ctlText.set(ch, text);
       const el = document.getElementById("ctlStatus_" + ch);
       if (el) el.textContent = text;
+    }
+
+    function ctlPreview(ch, label) {
+      /* 只写界面提示：不确认、不发请求、不进控制队列（用户明确"不做背后功能"）。 */
+      ctlStatus(ch, label + "：界面按钮，暂未接入设备控制。");
     }
 
     async function ctlInit() {

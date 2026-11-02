@@ -50,8 +50,11 @@ import grid_live
 import control_queue
 from probe import soh_preview, bucket_finished, RETENTION_BASELINE_CYCLE   # 口径都出自 probe
 import agent_client
+import agent_health       # 助手健康检查（只读；页面上的「助手正常/异常」用它）
 import mcp_actions
+import mcp_auth          # /mcp 的可选共享 token（没有 token 文件时 = 完全开放，旧行为）
 import ui_ai
+import ui_analysis       # 数据分析工作台（正式页 /neware/analysis，套平台外壳）
 VERSION = "1.0"
 DEFAULT_PORT = 8090
 DEFAULT_DATA_DIR = "./data"
@@ -966,12 +969,17 @@ def render_dataset(root: Path, rec: dict) -> bytes:
 
     steps_html = '<div class="dataset-table-scroll" tabindex="0" aria-label="工步明细，可横向滚动">' + steps_html + '</div>'
     band = soh.get("cycle_range") or ["—", "—"]
+    # 「分析工作台」入口：键是 `channel|testid` —— testid 不唯一（同批启动的通道会共用），
+    # 所以链接里必须带上通道全名，否则点进去可能落到别人的数据集上。
+    analysis_href = ("/neware/analysis?ds="
+                     + quote(f"{rec.get('channel')}|{rec.get('testid')}"))
     body = f"""
 <h1>数据集详情</h1>
 <div class="sub">河海大学 · 电池实验室 ｜ 单颗电芯的指标、曲线与明细</div>
 <div class="sub">
   <a href="/">← 返回列表</a> ｜ 通道 <code>{esc(rec.get('channel'))}</code>
   ｜ 测试编号 <b>{esc(rec.get('testid'))}</b>
+  ｜ <a href="{analysis_href}">分析工作台</a>
 </div>
 
 <h2>基本信息</h2>
@@ -1548,7 +1556,26 @@ class Handler(BaseHTTPRequestHandler):
 
         ★ 只读、白名单、审计都在那一层；本路由不认识任何"动作"，也不做任何判断。
         ★ 回一个 JSON（MCP 的 streamable HTTP 允许 JSON 响应；我们不用它做流式）。
+        ★ 鉴权在最前面（见下）：**没有 token 文件时等同于开放**，旧部署升级代码
+          不会突然断；有 token 文件则必须带 `X-Lab-Token`。
         """
+        # ------------------------------------------------------------------
+        # 可选共享 token（P0-5）。为什么放在解析 JSON **之前**：
+        #   鉴权不该依赖请求体是否合法 —— 否则"发一段垃圾就能试出对方在不在"
+        #   这类探测会绕过闸门先走到协议层。
+        # 为什么**先读掉 body 再回 401**：照 `/neware/grid/api/channels/` 那条的
+        #   处理 —— 不读就把连接直接关掉，客户端（QwenPaw / 别人的 MCP 客户端）
+        #   只看到"连接被重置"，会误判成我们的服务挂了、进而整条链路重试。
+        # ------------------------------------------------------------------
+        if not mcp_auth.check(self.headers):
+            try:
+                n = int(self.headers.get("Content-Length") or 0)
+                if n > 0:
+                    self.rfile.read(min(n, 65536))
+            except (ValueError, OSError):
+                pass
+            self._json({"error": "unauthorized"}, 401)
+            return
         try:
             n = int(self.headers.get("Content-Length") or 0)
             msg = json.loads((self.rfile.read(n) or b"{}").decode("utf-8"))
@@ -1646,6 +1673,13 @@ class Handler(BaseHTTPRequestHandler):
                         "scanned_at": _sum.get("scanned_at")}))
         elif path == "/neware":
             self._send(ui_ai.render_ai_home(self.data_dir, self.share_dir))
+        elif path == "/neware/analysis":
+            # ★ 数据分析工作台（正式页）：套平台外壳、保留 208px 侧栏。
+            #   数据全部来自桶里的 steps.csv 现算（不读 manifest 缓存的圈数），
+            #   只读 —— 不改报告链路、不改数据桶、不碰测试机。
+            #   `ds` / `cmp` 都是 `channel|testid`（testid 不唯一，必须带通道）。
+            self._send(ui_analysis.render_analysis(
+                self.data_dir, q.get("ds", ""), q.get("cmp", "")))
         elif path == "/neware/data":
             self._send(render_home(self.data_dir, self.share_dir))
         elif path in ("/neware/grid", "/neware/grid/"):
@@ -1727,6 +1761,12 @@ class Handler(BaseHTTPRequestHandler):
             pend = mcp_actions.read_pending(self.data_dir)
             st = report_state(self.data_dir)
             self._json({"pending": pend, "running": st.get("state") == "running"})
+        elif path == "/ai/agent/health":
+            # ★ 助手健康快照（只读）。默认只查配置，**不打扰模型**；
+            #   `?deep=1` 才追加工具调用探针（短超时，超时就报 ok=false）。
+            #   连不上也返回 200 + ok=false —— 首页要能显示「助手不可达」。
+            _deep = (q.get("deep") or "").strip().lower() in ("1", "true", "yes")
+            self._json(agent_health_snapshot(deep=_deep))
         elif path == "/report/status":
             self._json(report_status(self.data_dir, self.share_dir, int(q.get("since") or 0)))
         elif path == "/report/file":
@@ -1735,6 +1775,10 @@ class Handler(BaseHTTPRequestHandler):
             self._serve_report(q.get("a", ""), q.get("b", ""),
                                q.get("c", ""), q.get("d", ""),
                                dl=bool(q.get("dl")))
+        elif path == "/report/raw":
+            # ★ 历史归档**按文件名直开**：归档名带时间戳，通道还原不回去 ——
+            #   走 /report/file 会掉进"退最新一份"，点历史却打开最新（正是要修的毛病）。
+            self._serve_report_raw(q.get("name", ""), dl=bool(q.get("dl")))
         else:
             self._send(page("没找到", "<h1>404</h1><p><a href='/ai'>回到首页</a></p>"), 404)
 
@@ -1762,6 +1806,52 @@ class Handler(BaseHTTPRequestHandler):
         f = find_report(self.share_dir, a, b, c, d)
         if f is None:
             self._send(page("没找到", "<h1>还没有生成过报告</h1>"), 404)
+            return
+        try:
+            data = f.read_bytes()
+        except OSError as exc:
+            self._send(page("读不了", f"<h1>{exc}</h1>"), 500)
+            return
+        if dl:
+            self._download(data, f.name, "text/html; charset=utf-8")
+        else:
+            self._send(data, 200, "text/html; charset=utf-8")
+
+    def _serve_report_raw(self, name: str, dl: bool = False):
+        """按**文件名**发一份报告（历史归档用；`GET /report/raw?name=…`）。
+
+        ★ 为什么不走 find_report：归档名里带时间戳，通道还原不回去；而 find_report
+          找不到精确名会**退最新一份** —— 点历史那份却打开最新的，正是这个功能要修的毛病。
+        ★ 安全（`name` 来自查询串，等于用户输入）：
+          ① 只认 basename —— 挡住 `../x`、`a/b`、`a\\b`，否则就是一个任意路径参数；
+          ② 只认报告名 `SOH分析报告*.html` —— 那片目录里还躺着模板、CSV、日志；
+          ③ 只找**报告目录顶层**，且 resolve() 后父目录必须就是其中一个报告目录
+             （共享目录可写，一个指到外面的符号链接也不该被发出去）。
+        """
+        if not self.share_dir:
+            self._send(page("没找到", "<h1>还没有报告</h1>"), 404)
+            return
+        name = (name or "").strip()
+        bad = (not name or name != Path(name).name
+               or "/" in name or "\\" in name or ".." in name
+               or not (name.startswith("SOH分析报告") and name.endswith(".html")))
+        if bad:
+            # ★ 400 而不是 404：这是"参数不合法"，不是"文件不在这里"。
+            self._send(page("打不开", "<h1>文件名不对</h1>"), 400)
+            return
+        share = Path(self.share_dir)
+        bases = {d.resolve() for d in report_dirs(share)}
+        f = None
+        for dr in report_dirs(share):
+            cand = dr / name
+            try:
+                if cand.is_file():
+                    f = cand.resolve()
+                    break
+            except OSError:
+                continue
+        if f is None or f.parent not in bases:
+            self._send(page("没找到", "<h1>没有这份报告</h1>"), 404)
             return
         try:
             data = f.read_bytes()
@@ -1810,10 +1900,22 @@ class Handler(BaseHTTPRequestHandler):
         if u0.path == "/ai/run":
             # ★ 首页浮层确认后走这里：与 /report/start 同一个 report_start()，
             #   校验与"一次只准一个"的规矩完全共用（不另起一套）。
+            _a, _b = q0.get("a", "").strip(), q0.get("b", "").strip()
+            _c, _d = q0.get("c", "").strip(), q0.get("d", "").strip()
+            # ★ 两个入口（这里 / 对话确认）共用同一套通道校验；否则同一个请求
+            #   走按钮能起、走对话被拒，或者反过来（2026-10-26 用户要求一致）。
+            _vok, _vmsg = validate_report_choice(self.data_dir, _a, _b, _c, _d)
+            if not _vok:
+                self._json({"ok": False, "msg": _vmsg})
+                return
             ok, msg = report_start(self.data_dir, self.share_dir,
-                                   q0.get("a", "").strip(), q0.get("b", "").strip(),
-                                   "auto", q0.get("c", "").strip(), q0.get("d", "").strip())
-            self._json({"ok": ok, "msg": msg})
+                                   _a, _b, "auto", _c, _d)
+            # ★ 成功时把真正起跑的四个通道回给前端：两个入口都据此拼同一个
+            #   /ai/run?a=..&b=..&c=..&d=..，不再各自拼（对话那条曾漏参数）。
+            payload = {"ok": ok, "msg": msg}
+            if ok:
+                payload.update({"a": _a, "b": _b, "c": _c, "d": _d})
+            self._json(payload)
             return
         if u0.path == "/ai/report-approve":
             # ★★ 人点了「开始生成」——**这才是真正开跑的唯一入口**（agent 那条路到不了这里）。
@@ -1826,19 +1928,20 @@ class Handler(BaseHTTPRequestHandler):
             # ★ 四颗都要：两条对（长循环 a/b、倍率 c/d）—— 只给两颗会出一份**没有倍率那对**
             #   的报告，而闸门抓不到（不是占位符）。实测踩过（用户一眼看出来的）。
             four = [str(pend.get(k, "")).strip() for k in ("ch_a", "ch_b", "ch_c", "ch_d")]
-            known = {short_channel(str(r.get("channel") or ""))
-                     for r in load_manifest(self.data_dir)}
-            if len(set(four)) != 4 or any(x not in known for x in four):
+            # ★ 与按钮入口共用同一套校验（四颗、不重复、真存在）。
+            _vok, _vmsg = validate_report_choice(self.data_dir, *four, require_four=True)
+            if not _vok:
                 mcp_actions.clear_pending(self.data_dir)
-                self._json({"ok": False,
-                            "msg": f"请求里的通道现在不可用（{'、'.join(four)}），已作废。"})
+                self._json({"ok": False, "msg": _vmsg})
                 return
             # ★ source 必须是入口脚本认的那三个值之一（否则它当场 rc=2）；谁提的另记
             ok, msg = report_start(self.data_dir, self.share_dir, four[0], four[1], "auto",
                                    ch_c=four[2], ch_d=four[3], requested_by="agent")
+            payload = {"ok": ok, "msg": msg}
             if ok:
                 mcp_actions.clear_pending(self.data_dir)
-            self._json({"ok": ok, "msg": msg})
+                payload.update({"a": four[0], "b": four[1], "c": four[2], "d": four[3]})
+            self._json(payload)
             return
         if u0.path == "/ai/report-reject":
             # 人点了「先不用」——把请求删掉，什么都不做
@@ -1922,6 +2025,12 @@ def short_channel(key: str) -> str:
 #   （产物目录名不在这里写死 —— 唯一出处是 ui_ai.REPORT_DIRS，见 report_dirs()。）
 REPORT_LOG_NAME = "报告生成.log"
 REPORT_STATE_NAME = "报告生成.json"
+
+# 报告"停滞"阈值（秒）：任务还写着 running、日志却这么久没更新，就当它卡住了。
+# ★ 为什么用环境变量：35B 只有一条执行槽，模型排队时间会随别人的请求变长；
+#   阈值要能按现场调整，不该为了改一个数去改代码、重新部署。
+# ★ 它只产出"提示"，**绝不改 state / rc / finished** —— 判死仍由进程探活与日志收尾标记负责。
+REPORT_STALL_S = int(os.environ.get("REPORT_STALL_S", "300"))
 
 # ⚠ 元组第二个字段（"人话标签"）**已经没人消费**了：进度页的模块名现在来自
 #   `ui_ai.MODULE_BY_MARK`（那边才是唯一出处），`report_status` 只回 stage 索引与日志行。
@@ -2014,6 +2123,88 @@ def find_report(share_dir: Path | None, a: str, b: str, c: str = "", d: str = ""
     cands = sorted((p for dr in dirs for p in dr.glob("SOH分析报告*.html")),
                    key=lambda x: x.stat().st_mtime, reverse=True)
     return cands[0] if cands else None
+
+
+# ---------------------------------------------------------------------------
+# 历史报告归档（2026-10-29 加）
+#
+# 为什么需要：产物名是**确定性**的（`SOH分析报告_<通道串>[-正式数据集].html`），同一组
+# 通道每跑一次就盖掉上一份 ⇒ 报告库永远只剩最新一份（用户 2026-10-26 问过）。归档 =
+# 起新任务**之前**把当前那份复制成带时间戳的文件，库里就能同时列出"当前 + 历史"。
+#
+# ★★ 为什么归档不写回 canonical 的同一个目录：`换通道出报告.sh` 的 TASK 就是
+#   `报告任务/`，而 `report_build.py` 第一步是 `shutil.rmtree(报告任务)` 再重建任务包
+#   （render.py 随后把新报告写回这里）。放进 `报告任务/` 的归档会在新任务启动后几秒内
+#   被删掉 —— 那样"历史"只剩正式数据集那半，而**从结果上还看不出来**（页面上一切正常）。
+#   所以归档统一落到另一个顶层报告目录（`报告任务-正式数据集/`）：它同样在
+#   ui_ai.REPORT_DIRS 里（报告库的 glob 扫得到），又不会被这条流水线重建。
+# ---------------------------------------------------------------------------
+ARCHIVE_TS_FMT = "%Y%m%d_%H%M%S"
+
+
+def _archive_dest_dir(share_dir: Path) -> Path:
+    """归档落到哪个报告目录：**不是**会被报告生成器整目录重建的那一个。
+
+    ★ 报告流水线只有一条（`换通道出报告.sh`），它重建的固定是 `报告任务/`；
+      `报告任务-正式数据集/` 里的东西不会被动。
+    ★ 万一报告目录只剩一个（配置被改过），退回它 —— 归档仍然写出，只是下次生成会清掉。
+    """
+    dirs = report_dirs(share_dir)
+    for d in dirs:
+        if d.name != REPORT_TASK_DIR:
+            return d
+    return dirs[0] if dirs else share_dir
+
+
+def archive_existing_reports(share_dir: Path | None, ch_a: str, ch_b: str,
+                             ch_c: str = "", ch_d: str = "") -> list[Path]:
+    """把这两个/四个通道**当前的 canonical 报告**复制成带时间戳的历史归档。
+
+    返回这次真正写出的归档路径（没有可归档的就返回空列表）。
+
+    ★ **只复制、不删除也不改写 canonical**：新任务跑完会自己写一份新的，
+      旧的那份已经在这里留下来了。
+    ★ 归档名 = `SOH分析报告_<通道串>_<YYYYmmdd_HHMMSS>[-正式数据集].html`
+      （时间戳插在 `.html` 前、`-正式数据集` 仍在最后 —— 与 canonical 同一套命名骨架，
+      报告库的 `SOH分析报告*.html` glob 扫得到，ui_ai._report_link 也认得出它该直开）。
+    ★ 同一秒内重复调用（理论上不会：一次只准一个任务）→ 追加 `~2`、`~3`…
+      **绝不覆盖**已有归档：归档的意义就是不可变。
+    ★ 用 copy2 保留原报告的 mtime：报告页那列"生成时间"说的是"这份报告什么时候出的"，
+      而文件名里的时间戳说的是"什么时候被归档的"，两者本来就不一定是同一秒。
+    ★ 任何一步失败只打警告并跳过 —— 历史是增强，不该挡住出报告。
+    """
+    if not share_dir or not ch_a or not ch_b:
+        return []
+    share = Path(share_dir)
+    nm = "_vs_".join([x for x in (ch_a, ch_b, ch_c, ch_d) if x])
+    stamp = datetime.now().strftime(ARCHIVE_TS_FMT)
+    dest = _archive_dest_dir(share)
+    made: list[Path] = []
+    for src_dir in report_dirs(share):
+        for tail in ("", "-正式数据集"):
+            src = src_dir / f"SOH分析报告_{nm}{tail}.html"
+            if not src.is_file():
+                continue
+            dst = None
+            for i in range(1, 1000):
+                sfx = "" if i == 1 else "~" + str(i)
+                cand = dest / f"SOH分析报告_{nm}_{stamp}{sfx}{tail}.html"
+                if not cand.exists():
+                    dst = cand
+                    break
+            if dst is None:
+                print(f"[WARN] 历史报告归档跳过（同名归档已达上限）：{src.name}",
+                      file=sys.stderr)
+                continue
+            try:
+                dest.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(src, dst)
+            except OSError as exc:
+                print(f"[WARN] 历史报告归档失败（不影响本次生成）：{src} → {dst}：{exc}",
+                      file=sys.stderr)
+                continue
+            made.append(dst)
+    return made
 
 
 # ★ 取消任务的收尾标记。report_cancel() 写完它才算"取消完成"；
@@ -2167,6 +2358,17 @@ def report_state(data_dir: Path) -> dict:
                 _tail = "".join(_lp.read_text(encoding="utf-8", errors="replace").splitlines(True)[-20:])
             except OSError:
                 _tail = ""
+        # ★ 「停滞」提示：进程还在、日志却很久没动，多半是在等模型排队。
+        #   它只加字段，**不动 state 判定** —— 长步骤（比如一次性写完 21 段）也可能静默几分钟，
+        #   把"安静"当成"失败"会误杀正常任务；让页面如实说"等了多久"比替用户做决定更稳。
+        _stalled, _stalled_for = False, 0
+        if _lp.exists():
+            try:
+                _age = time.time() - _lp.stat().st_mtime
+            except OSError:
+                _age = 0.0
+            if _age >= REPORT_STALL_S:
+                _stalled, _stalled_for = True, int(_age)
         if CANCEL_MARK in _tail:
             st["state"] = "cancelled"
             st["finished"] = True
@@ -2187,6 +2389,15 @@ def report_state(data_dir: Path) -> dict:
             if not _alive:
                 st["state"] = "done"      # 进程没了 → 就当结束（兜底，不看 rc）
                 st["finished"] = True
+        # ★ 只有**最终仍是 running** 才带停滞字段：日志里已经写了收尾标记 / 进程已经没了时，
+        #   旧日志的年龄说明不了任何事（那是上一轮留下的），套上去就是假提示。
+        if st.get("state") == "running":
+            st["stalled"] = _stalled
+            st["stalled_for_s"] = _stalled_for
+            if _stalled:
+                _minutes = max(1, _stalled_for // 60)
+                st["stall_hint"] = (f"报告进程还在，但日志已 {_minutes} 分钟没更新；"
+                                    "可能在等模型排队")
         return st
     # ⚠ 此处**不可达**（上面 `state == "running"` 的分支已经 return 过）。保留只是为了
     #   语义兜底，别当它是活的判断 —— 免得下一个人误以为还有第二条 running 收尾路径。
@@ -2199,6 +2410,45 @@ def report_state(data_dir: Path) -> dict:
 # 入口脚本只认这三个来源（实测：传别的它当场 rc=2 退出 —— 2026-10-16 把 "agent-request"
 # 传进去就被拒了）。所以"谁提的"**不能塞进这个参数**，要另记（见 requested_by）。
 REPORT_SOURCES = ("live", "official", "auto")
+
+
+def validate_report_choice(data_dir: Path, ch_a: str, ch_b: str,
+                           ch_c: str = "", ch_d: str = "",
+                           require_four: bool = False) -> tuple[bool, str]:
+    """报告四个通道的校验 —— **按钮入口与对话确认共用这一处**。
+
+    为什么要抽出来：原来 `/ai/run` 只查"空/重复/缺一对"，而对话确认还查
+    "通道真不真存在"。同一个选择走两条入口会得到不同结果（而且按钮那条会起一个
+    注定失败的任务）。现在两条路都先过这里，再看 report_start 的"一次只准一个"。
+
+    `require_four=True`：对话那条必须四颗（agent 登记时也要求四颗）；
+    按钮入口保留老的两通道调用（只给 a/b）可用 —— 历史流程仍合法。
+    """
+    vals = [str(x or "").strip() for x in (ch_a, ch_b, ch_c, ch_d)]
+    if not vals[0] or not vals[1]:
+        return False, "长循环那一对的两个通道都要选。"
+    if bool(vals[2]) != bool(vals[3]):
+        return False, "倍率那一对的两个通道要么都选、要么都不选。"
+    if require_four and not (vals[2] and vals[3]):
+        return False, ("报告要四颗通道：长循环那对（实验样 / 对比样）"
+                       "＋ 倍率那对（实验样 / 对比样）。")
+    given = [x for x in vals if x]
+    dup = sorted({x for x in given if given.count(x) > 1})
+    if dup:
+        return False, f"四个通道不能重复：{'、'.join(dup)} 重复了。"
+    known = short_channels(data_dir)
+    bad = [x for x in given if x not in known]
+    if bad:
+        return False, (f"请求里的通道现在不可用（{'、'.join(bad)}）。"
+                       f"本实验室目前在用的通道是："
+                       f"{'、'.join(known) if known else '（一份数据都还没有）'}。")
+    return True, ""
+
+
+def short_channels(data_dir: Path) -> list[str]:
+    """当前 manifest 里真实存在的通道短名（给报告入口校验用）。"""
+    return sorted({short_channel(str(r.get("channel") or ""))
+                   for r in load_manifest(data_dir)})
 
 
 def report_start(data_dir: Path, share_dir: Path | None, ch_a: str, ch_b: str,
@@ -2238,6 +2488,12 @@ def report_start(data_dir: Path, share_dir: Path | None, ch_a: str, ch_b: str,
                        f"开始于 {ui_ai.human_ts(st.get('started_at'))}）—— 等它跑完再点。")
     log_p, state_p = report_paths(data_dir)
     log_p.parent.mkdir(parents=True, exist_ok=True)
+    # ★ 历史报告：新任务会覆盖同名 canonical，先把**现在这份**留成带时间戳的归档。
+    #   放在真正 Popen 之前（覆盖发生在新任务里）；归档失败只告警、不阻止出报告。
+    try:
+        archive_existing_reports(share_dir, ch_a, ch_b, ch_c, ch_d)
+    except Exception as exc:   # 历史是增强，任何意外都不该让"生成报告"起不来
+        print(f"[WARN] 历史报告归档异常（不影响本次生成）：{exc}", file=sys.stderr)
     # ★ PYTHONUNBUFFERED：不缓冲，否则日志会憋到最后一次性冒出来，进度就白做了
     env = dict(os.environ, PYTHONUNBUFFERED="1")
     # 对②（倍率那对）用环境变量传下去，不动位置参数
@@ -2351,6 +2607,97 @@ def report_status(data_dir: Path, share_dir: Path | None, since: int = 0) -> dic
                          st.get("ch_c") or "", st.get("ch_d") or "")
         st["report"] = _p is not None
     return st
+
+
+# ---------------------------------------------------------------------------
+# 助手健康快照（GET /ai/agent/health）
+#
+# 为什么要有这一层（不是直接调 agent_health 的 CLI）：
+#   · `agent_health.py` 是给运维**手工**跑的：它故意用宽超时（配置 8 秒/项、
+#     模型探针 60 秒），因为"慢"本身就是它要报告的一种故障。页面加载不能等
+#     8 秒 × 4 项，所以这里只做**薄适配** —— 复用它的检查函数与汇总，不复制
+#     任何检查逻辑；只在调用期间把两个模块级超时换成页面能接受的短值。
+#   · 体检项是串行读 QwenPaw 的四个接口；同一时刻只允许一份体检处于"短超时"
+#     状态（threaded HTTP server 里并发改模块常量会互相踩），用锁串行化。
+#   · ★ 连不上 / 任何意外都变成 `ok=false` 的 JSON（HTTP 仍是 200）——
+#     首页要能显示「助手不可达」，而不是一个 500 或一片空白。
+#   · ★ 默认**不跑模型探针**（等价 `--skip-probe`）：探针会真的让模型生成一次，
+#     占住唯一的执行槽；只有显式 `?deep=1` 才跑，而且 UI 永不带它。
+# ---------------------------------------------------------------------------
+AGENT_HEALTH_BASE = (os.environ.get("AGENT_HEALTH_BASE", "").strip()
+                     or agent_health.DEFAULT_BASE)
+AGENT_HEALTH_MODEL_BASE = (os.environ.get("AGENT_HEALTH_MODEL_BASE", "").strip()
+                           or agent_health.DEFAULT_MODEL_BASE)
+AGENT_HEALTH_AGENT = os.environ.get("AGENT_HEALTH_AGENT", "").strip() or "default"
+HEALTH_HTTP_TIMEOUT = 0.8      # 每个配置接口最多 0.8 秒（本机/局域网，慢成这样已经算坏了）
+HEALTH_PROBE_TIMEOUT = 1.6     # ?deep=1 的探针：1.6 秒没回就当失败，不让页面挂住
+# 预算：4 项配置 × 0.8 + 深探针 1.6 = 4.8 秒 ≤ 5 秒（selftest_observability 钉着这条算术）
+HEALTH_LOCK_WAIT = 1.0         # 上一次体检还没完就如实说"忙"，不让请求排在后面等
+# ★ 注意是 Lock 而不是 RLock：体检函数不会重入；锁只在短超时窗口内持有。
+HEALTH_LOCK = threading.Lock()
+
+
+def agent_health_snapshot(deep: bool = False) -> dict:
+    """一次只读健康快照（给 `/ai/agent/health` 用）。
+
+    `deep=False`（默认）只查 QwenPaw 的版本 / 生效模型 / 模型参数 / MCP 工具；
+    `deep=True` 才追加工具调用探针（会真请求模型）。**任何异常都不外抛**。
+    """
+    def _now() -> str:
+        # 页面上的时间一律这个形状（与 ui_ai.human_ts 一致，不带 ISO 的 T）
+        return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+    out = {"ok": False, "checks": [], "failed": [], "deep": bool(deep),
+           "unreachable": False, "generated_at": _now()}
+
+    if not HEALTH_LOCK.acquire(timeout=HEALTH_LOCK_WAIT):
+        # 上一次体检还没结束：如实说，不排队等（页面不能因此挂住）
+        out["checks"] = [{"name": "体检", "ok": False,
+                          "detail": "上一次体检还没结束（助手响应太慢）"}]
+        out["failed"] = ["体检"]
+        return out
+    try:
+        old_http, old_probe = agent_health.HTTP_TIMEOUT, agent_health.PROBE_TIMEOUT
+        agent_health.HTTP_TIMEOUT = HEALTH_HTTP_TIMEOUT
+        agent_health.PROBE_TIMEOUT = HEALTH_PROBE_TIMEOUT
+        try:
+            res = agent_health.run_checks(
+                base=AGENT_HEALTH_BASE, model_base=AGENT_HEALTH_MODEL_BASE,
+                agent=AGENT_HEALTH_AGENT, skip_probe=not deep)
+        finally:
+            # ★ 一定还原：CLI 与将来的其它调用者仍用它们自己的宽超时
+            agent_health.HTTP_TIMEOUT = old_http
+            agent_health.PROBE_TIMEOUT = old_probe
+    except Exception as exc:                                   # noqa: BLE001
+        # 体检函数自己承诺不抛；这里再兜一层，保证页面永远拿到一个 JSON
+        out["checks"] = [{"name": "体检", "ok": False,
+                          "detail": f"{type(exc).__name__}: {exc}"}]
+        out["failed"] = ["体检"]
+        return out
+    finally:
+        HEALTH_LOCK.release()
+
+    # `--skip-probe` 会留一条 `ok: None, skipped: true` —— 不是失败，也不是通过，
+    # 不放进 checks（否则页面/脚本会把它当成一项结果）。
+    checks = [c for c in (res.get("checks") or []) if c.get("ok") is not None]
+    if not checks:
+        # 体检没给任何一项 = 它的契约变了/坏了 —— 不能因为"没有失败项"就说正常
+        out["checks"] = [{"name": "体检", "ok": False,
+                          "detail": "体检没有返回任何检查项"}]
+        out["failed"] = ["体检"]
+        return out
+    out["checks"] = [{"name": c.get("name") or "?", "ok": bool(c.get("ok")),
+                      "detail": c.get("detail") or ""} for c in checks]
+    out["failed"] = [c["name"] for c in out["checks"] if not c["ok"]]
+    out["ok"] = not out["failed"]
+    # 「不可达」= 连 /api/version 都拿不到（QwenPaw 整个没起来/端口不通）。
+    # 页面据此说「助手不可达」，而不是把四项配置错误一口气列出来吓人。
+    ver = next((c for c in out["checks"]
+                if c["name"] == agent_health.T_VERSION), None)
+    out["unreachable"] = bool(ver and not ver["ok"]
+                              and "连不上" in (ver.get("detail") or ""))
+    out["generated_at"] = _now()
+    return out
 
 
 

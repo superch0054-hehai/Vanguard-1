@@ -3,7 +3,7 @@
 #
 #   bash 换通道出报告.sh 10-1 10-3                 # 用进行中数据（每日增量）
 #   bash 换通道出报告.sh 10-1 10-3 official        # 用已结束的正式数据集
-#   LABEL_A=STD LABEL_B='1% Q④' bash 换通道出报告.sh 10-1 10-2
+#   LABEL_A=STD LABEL_B='1% PBSF' bash 换通道出报告.sh 10-1 10-2
 #       ↑ 样品名（体系身份）。**不给就等于告诉程序"我不知道这两个是什么"** ——
 #         表1 的体系/变量、4.2 机制段等 12 处会降级（见闸门④）。给对了才有真内容。
 #   ALLOW_PLACEHOLDERS=1 bash 换通道出报告.sh ...  # 明知有降级段也要出报告（演示兜底）
@@ -103,8 +103,11 @@ fi
 
 # ── 建包 ────────────────────────────────────────────────────────────────────
 echo "── ① 重建任务包 ──"
-ARGS=(--ch-a "$CH_A" --ch-b "$CH_B" --source "$SRC" --mass-mg "${MASS_MG:-2}"
+ARGS=(--ch-a "$CH_A" --ch-b "$CH_B" --source "$SRC"
       --data-dir "$DATA" --scaffold-dir "$SCAF" --compose refresh --out "$TASK")
+# 活性物质质量：只有显式给了 MASS_MG 才传；不传时 report_build 用默认 2 mg，
+# 但会把来源标成 default-2mg（报告里写清“未提供、暂算”），不再假装是实测值。
+[ -n "${MASS_MG:-}" ] && ARGS+=(--mass-mg "$MASS_MG")
 # 样品名：给了才传。不给时程序会判定"体系未知"并把 12 处字段留空（那正是闸门④要报的）
 [ -n "${LABEL_A:-}" ] && ARGS+=(--label-a "$LABEL_A")
 [ -n "${LABEL_B:-}" ] && ARGS+=(--label-b "$LABEL_B")
