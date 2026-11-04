@@ -56,6 +56,7 @@ APP_PY="$(ls app/*.py 2>/dev/null)"
 TESTS="$(ls tests/_bootstrap.py tests/selftest*.py 2>/dev/null)"
 SCRIPTS="$(ls scripts/*.sh 2>/dev/null)"
 ASSETS="$(ls assets/echarts.min.js assets/battery_grid_web.html 2>/dev/null)"
+ROOT_FILES="VERSION"
 SHARE_TOOLS_PY="app/probe.py app/figures.py app/figures_mpl.py app/report_pack.py app/report_build.py app/paths.py"
 # 报告脚本唯一出处 = scaffold；任务包/共享目录里的副本是构建产物，不算第二份。
 SINGLE_HOME_PY="compose_paragraphs.py render.py validate_paragraphs.py"
@@ -76,7 +77,7 @@ fi
 # ── 1. 清点 ─────────────────────────────────────────────────────────────────
 step "1. 清点要部署的文件"
 missing=""
-for f in $APP_PY $TESTS $SCRIPTS $ASSETS; do [ -f "$f" ] || missing="$missing $f"; done
+for f in $APP_PY $TESTS $SCRIPTS $ASSETS $ROOT_FILES; do [ -f "$f" ] || missing="$missing $f"; done
 [ -d scaffold ] || die "缺少 scaffold/"
 [ -d model_ops ] || die "缺少 model_ops/"
 [ -d donghua ] || die "缺少 donghua/"
@@ -114,6 +115,7 @@ if [ "$CHECK_ONLY" = "1" ]; then
   for f in $TESTS; do [ -f "$f" ] && check_one "$f" "$TESTS_DIR/$(basename "$f")" "tests/$(basename "$f")"; done
   for f in $SCRIPTS; do [ -f "$f" ] && check_one "$f" "$SCRIPTS_DIR/$(basename "$f")" "scripts/$(basename "$f")"; done
   for f in $ASSETS; do [ -f "$f" ] && check_one "$f" "$ASSETS_DIR/$(basename "$f")" "assets/$(basename "$f")"; done
+  for f in $ROOT_FILES; do [ -f "$f" ] && check_one "$f" "$LAB/$f" "$f"; done
   for f in $SHARE_TOOLS_PY; do [ -f "$f" ] && check_one "$f" "$TOOLS/$(basename "$f")" "报告工具/$(basename "$f")"; done
   for f in scaffold/*; do [ -f "$f" ] && check_one "$f" "$SCAFFOLD_DIR/$(basename "$f")" "scaffold/$(basename "$f")"; done
   for f in scaffold/*; do [ -f "$f" ] && check_one "$f" "$SHARE_SCAFFOLD/$(basename "$f")" "共享脚手架/$(basename "$f")"; done
@@ -136,6 +138,7 @@ step "3. 备份盒子上将被覆盖的文件 → $BK"
   echo "[ -d '$SCAFFOLD_DIR' ] && cp -a '$SCAFFOLD_DIR/.' '$BK/脚手架/'"
   echo "[ -d '$OPS_DIR' ] && cp -a '$OPS_DIR/.' '$BK/model_ops/'"
   echo "[ -d '$DONGHUA_DIR' ] && cp -a '$DONGHUA_DIR/.' '$BK/donghua/' 2>/dev/null || true"
+  for f in $ROOT_FILES; do echo "[ -f '$LAB/$f' ] && cp -a '$LAB/$f' '$BK/'"; done
   echo "[ -f '$SHARE/$ENTRY' ] && cp -a '$SHARE/$ENTRY' '$BK/入口脚本.sh'"
   # 过渡期：旧扁平目录里的同名 .py/.sh 也留一份，回滚时不用找
   echo "for f in '$LAB'/*.py '$LAB'/*.sh; do [ -f \"\$f\" ] && cp -a \"\$f\" '$BK/legacy_flat/'; done 2>/dev/null || true"
@@ -156,6 +159,7 @@ scp -q $APP_PY "$BOX:$APP/" || die "传 app/ 失败"
 scp -q $TESTS "$BOX:$TESTS_DIR/" || die "传 tests/ 失败"
 scp -q $SCRIPTS "$BOX:$SCRIPTS_DIR/" || die "传 scripts/ 失败"
 scp -q $ASSETS "$BOX:$ASSETS_DIR/" || die "传 assets/ 失败"
+scp -q $ROOT_FILES "$BOX:$LAB/" || die "传 VERSION 失败"
 scp -q $SHARE_TOOLS_PY "$BOX:$TOOLS/" || die "传共享 报告工具/ 失败"
 scp -q -r scaffold/. "$BOX:$SCAFFOLD_DIR/" || die "传 scaffold/ 失败"
 scp -q -r model_ops/. "$BOX:$OPS_DIR/" || die "传 model_ops/ 失败"
@@ -200,6 +204,7 @@ for f in $APP_PY; do [ -f "$f" ] && { [ "$(lhash "$f")" = "$(rhash "$APP/$(basen
 for f in $TESTS; do [ -f "$f" ] && { [ "$(lhash "$f")" = "$(rhash "$TESTS_DIR/$(basename "$f")")" ] || { echo "  ❌ tests/$(basename "$f")"; fail=1; }; }; done
 for f in $SCRIPTS; do [ -f "$f" ] && { [ "$(lhash "$f")" = "$(rhash "$SCRIPTS_DIR/$(basename "$f")")" ] || { echo "  ❌ scripts/$(basename "$f")"; fail=1; }; }; done
 for f in $ASSETS; do [ -f "$f" ] && { [ "$(lhash "$f")" = "$(rhash "$ASSETS_DIR/$(basename "$f")")" ] || { echo "  ❌ assets/$(basename "$f")"; fail=1; }; }; done
+for f in $ROOT_FILES; do [ -f "$f" ] && { [ "$(lhash "$f")" = "$(rhash "$LAB/$f")" ] || { echo "  ❌ $f"; fail=1; }; }; done
 for f in $SHARE_TOOLS_PY; do [ -f "$f" ] && { [ "$(lhash "$f")" = "$(rhash "$TOOLS/$(basename "$f")")" ] || { echo "  ❌ 报告工具/$(basename "$f")"; fail=1; }; }; done
 for f in scaffold/*; do [ -f "$f" ] && { [ "$(lhash "$f")" = "$(rhash "$SCAFFOLD_DIR/$(basename "$f")")" ] || { echo "  ❌ scaffold/$(basename "$f")"; fail=1; }; }; done
 for f in scaffold/*; do [ -f "$f" ] && { [ "$(lhash "$f")" = "$(rhash "$SHARE_SCAFFOLD/$(basename "$f")")" ] || { echo "  ❌ 共享脚手架/$(basename "$f")"; fail=1; }; }; done

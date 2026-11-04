@@ -8,7 +8,7 @@
 ```
 app/          Python 运行模块（采集/报告/控制台/Agent/TDengine/东华/…）+ paths.py
 tests/        29 个 selftest_*.py + _bootstrap.py
-scripts/      service.sh、dh_service.sh、dh_setup.sh、asr_setup.sh、td_*.sh
+scripts/      service.sh、dh_service.sh、dh_setup.sh、asr_setup.sh、td_*.sh、status.sh、check.sh、deploy_check.sh
 scaffold/     报告任务_脚手架（模板/提示词/校验/渲染；唯一权威）
 model_ops/    模型运维（vLLM 容器启停/核对/自检）
 donghua/      东华电化学报告工作台（8095）
@@ -34,6 +34,12 @@ for f in tests/selftest*.py; do python "$f" >/dev/null || echo "FAIL $f"; done
 ```
 
 ## 部署
+
+```bash
+bash scripts/check.sh          # 本地/盒子 29 套，紧凑输出
+bash scripts/status.sh         # 版本/服务/端口/快照/租约
+bash scripts/deploy_check.sh   # 部署漂移，只打印差异
+```
 
 ```bash
 bash 部署.sh --check      # 只核对
