@@ -39,8 +39,8 @@ from probe import (CAP_TO_MAH, CE_CHARGE_OVER_DISCHARGE, CHARGING_STEPTYPES,
 VERSION = "1.0"
 
 # 样式常量（和参考图/之前的 matplotlib 版保持一致）
-C_LEFT = "#d62728"      # 左轴系列颜色
-C_RIGHT = "#1f77b4"     # 右轴系列颜色
+C_LEFT = "#1f7fd4"      # 左轴系列颜色（与东华报告蓝一致）
+C_RIGHT = "#d64545"     # 右轴系列颜色（与东华报告红一致）
 C_AXIS = "#222222"
 C_GRID = "#e8e8e8"
 C_NOTE_BG = "#f5f5f5"
@@ -404,9 +404,9 @@ PALETTE_DQDV = ["#1f4e9c", "#12a08a", "#b8860b", "#d35400", "#c0392b", "#6c3483"
 # 以前按传入顺序取色（第一蓝、第二红），结果图 1 恰好画反。
 # 现在按**角色名**判（本批样品名就是角色名：长循环实验样/长循环对比样/…），
 # 判不出角色（以后换了命名）再退回索引配色，不至于开天窗。
-CMP_COLORS = ["#1f77b4", "#d62728", "#2ca02c", "#ff7f0e"]
-EXP_COLOR = "#d62728"   # 实验样 = 红
-CTL_COLOR = "#1f77b4"   # 对比样 = 蓝
+CMP_COLORS = ["#1f7fd4", "#d64545", "#2ca02c", "#ff7f0e"]
+EXP_COLOR = "#d64545"   # 实验样 = 红（东华报告同款）
+CTL_COLOR = "#1f7fd4"   # 对比样 = 蓝（东华报告同款）
 
 
 def cmp_color(label: str, idx: int = 0, role: str | None = None) -> str:
@@ -428,8 +428,8 @@ def cmp_color(label: str, idx: int = 0, role: str | None = None) -> str:
 #   实验样=红系渐变、对比样=蓝系渐变，圈号越大越深（一眼看出"第几圈"）。
 #   两条色阶的**明度跨度拉满**（浅到深约 3 倍差距），这样 5 条同族曲线仍分得开
 #   —— 早先用过"一片橙黄"，三条就分不清了（见下面 PALETTE_DQDV 的注释）。
-EXP_RAMP = ["#f4b1aa", "#e8756a", "#d0392b", "#9e2418", "#6b150d"]
-CTL_RAMP = ["#a9c9ea", "#5f9ed6", "#2f74b5", "#1c4e7d", "#10334f"]
+EXP_RAMP = ["#f2b8b8", "#e07a7a", "#d64545", "#a82f2f", "#701d1d"]
+CTL_RAMP = ["#b9d6f2", "#6fa8dc", "#1f7fd4", "#155a99", "#0d3860"]
 
 
 def cycle_color(label: str, i: int, n: int = 5, idx: int = 0,

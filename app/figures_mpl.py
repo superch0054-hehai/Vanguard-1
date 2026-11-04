@@ -41,20 +41,32 @@ except ModuleNotFoundError:  # pragma: no cover - 只在盒子上走到
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
-from matplotlib.ticker import MaxNLocator, ScalarFormatter  # noqa: E402
+from matplotlib.ticker import AutoMinorLocator, MaxNLocator, ScalarFormatter  # noqa: E402
 
 _FONT_STACK = ["Noto Sans SC", "Noto Sans CJK SC", "Microsoft YaHei",
                "SimHei", "DejaVu Sans"]
 
 matplotlib.rcParams.update({
+    # 东华报告同款风格：小字号、细轴线、朝外刻度、无边框图例、次刻度。
+    # 中文字体仍放在栈首（DejaVu Sans 没有汉字）；拉丁/数学字形由 matplotlib 处理。
+    "font.family": "sans-serif",
     "font.sans-serif": _FONT_STACK,
     "axes.unicode_minus": False,
-    "font.size": 10,
-    "axes.labelsize": 10.5,
-    "axes.titlesize": 13,
-    "xtick.labelsize": 9.5,
-    "ytick.labelsize": 9.5,
-    "legend.fontsize": 9,
+    "font.size": 9.5,
+    "axes.labelsize": 10,
+    "axes.titlesize": 12,
+    "xtick.labelsize": 9.0,
+    "ytick.labelsize": 9.0,
+    "legend.fontsize": 8.5,
+    "axes.linewidth": 1.15,
+    "axes.edgecolor": "black",
+    "xtick.direction": "out",
+    "ytick.direction": "out",
+    "xtick.major.width": 1.0,
+    "ytick.major.width": 1.0,
+    "xtick.minor.width": 0.7,
+    "ytick.minor.width": 0.7,
+    "legend.frameon": False,
     "figure.dpi": 150,
     "savefig.dpi": 150,
     # 默认保留文字（文件小、可选中）；要"文字转路径、完全不依赖查看端字体"
@@ -145,7 +157,7 @@ class MplCycleChart(_F.ChartSpec):
                     ax2.plot([], [], color=s["color"], label=s.get("label") or "_nolegend_")
                     continue
                 xs, ys = zip(*p)
-                ax2.plot(xs, ys, color=s["color"], lw=1.05, ls="--",
+                ax2.plot(xs, ys, color=s["color"], lw=1.0, ls="--",
                          mfc="none", mec=s["color"], mew=0.9,
                          label=s.get("label") or "_nolegend_",
                          **_marker_kw(len(p), s.get("marker"), _cycle_axis))
@@ -155,7 +167,7 @@ class MplCycleChart(_F.ChartSpec):
                 ax1.plot([], [], color=s["color"], label=s.get("label") or "_nolegend_")
                 continue
             xs, ys = zip(*p)
-            ax1.plot(xs, ys, color=s["color"], lw=1.55,
+            ax1.plot(xs, ys, color=s["color"], lw=1.35,
                      mfc="none", mec=s["color"], mew=1.0,
                      label=s.get("label") or "_nolegend_",
                      **_marker_kw(len(p), s.get("marker"), _cycle_axis))
@@ -165,7 +177,7 @@ class MplCycleChart(_F.ChartSpec):
         ax1.set_ylabel(_mathtext(self.left_label))
         if ax2 is not None and self.right_label:
             ax2.set_ylabel(_mathtext(self.right_label))
-        ax1.set_title(self.title, fontsize=13, fontweight="bold", pad=10)
+        ax1.set_title(self.title, fontsize=12, fontweight="bold", pad=10)
 
         all_x = [x for s in self.left_series + self.right_series for x in s["xs"]]
         all_int = bool(all_x) and all(float(v).is_integer() for v in all_x)
@@ -186,21 +198,29 @@ class MplCycleChart(_F.ChartSpec):
             ax2.yaxis.set_major_locator(MaxNLocator(nbins=6))
             ax2.yaxis.set_major_formatter(ScalarFormatter())
 
-        ax1.grid(True, color="#dfe3e8", linewidth=0.7, alpha=0.9)
+        # 东华风格：白底、无网格、细黑轴线、次刻度；曲线本身说话。
+        ax1.grid(False)
         ax1.set_axisbelow(True)
         for side in ("top", "right"):
             ax1.spines[side].set_visible(False)
         for side in ("left", "bottom"):
-            ax1.spines[side].set_color("#9aa4b2")
-            ax1.spines[side].set_linewidth(0.8)
-        ax1.tick_params(colors="#4a5563", direction="out", length=3, width=0.8)
+            ax1.spines[side].set_color("black")
+            ax1.spines[side].set_linewidth(1.15)
+        ax1.tick_params(colors="black", direction="out", length=3.2, width=1.0)
+        ax1.tick_params(which="minor", direction="out", length=2.0,
+                        width=0.7, colors="black")
+        ax1.xaxis.set_minor_locator(AutoMinorLocator())
+        ax1.yaxis.set_minor_locator(AutoMinorLocator())
         if ax2 is not None:
             ax2.spines["top"].set_visible(False)
             ax2.spines["left"].set_visible(False)
-            ax2.spines["right"].set_color("#9aa4b2")
-            ax2.spines["right"].set_linewidth(0.8)
-            ax2.tick_params(colors="#4a5563", direction="out", length=3,
-                            width=0.8)
+            ax2.spines["right"].set_color("black")
+            ax2.spines["right"].set_linewidth(1.15)
+            ax2.tick_params(colors="black", direction="out", length=3.2,
+                            width=1.0)
+            ax2.tick_params(which="minor", direction="out", length=2.0,
+                            width=0.7, colors="black")
+            ax2.yaxis.set_minor_locator(AutoMinorLocator())
 
         # ---- 图内说明框（左上）----
         if self.notes:
