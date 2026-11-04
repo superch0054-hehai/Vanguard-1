@@ -9,7 +9,7 @@ Comment[en]=Open the BatteryLab read-only data console
 #   ① 确保采集服务和网页控制台在跑（已在跑就是空操作）
 #   ② 用默认浏览器打开控制台
 # 所以研究员不需要碰终端。
-Exec=bash -c "cd /home/admin/batterylab && ./service.sh start >/dev/null 2>&1; xdg-open http://127.0.0.1:8090"
+Exec=bash -c "cd /home/admin/batterylab && bash scripts/service.sh start >/dev/null 2>&1; xdg-open http://127.0.0.1:8090"
 Icon=utilities-system-monitor
 Terminal=false
 StartupNotify=false

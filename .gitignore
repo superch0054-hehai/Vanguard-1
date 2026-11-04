@@ -48,3 +48,14 @@ donghua_report/**/*.dat
 # 东华就绪快照
 dh_state/
 .mcp_token
+
+# 目录整理（2026-11-04）
+runtime/
+vendor/
+config/console.crt
+config/console.key
+config/.mcp_token
+config/td.env
+config/.control_enabled
+_share_tmp/
+tests/__pycache__/

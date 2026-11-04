@@ -1,0 +1,382 @@
+#!/usr/bin/env python3
+from _bootstrap import (ROOT, TEST_DIR, TMP, APP_DIR, SCRIPTS_DIR,
+                        SCAFFOLD_DIR, MODEL_OPS_DIR, ASSETS_DIR, DONGHUA_DIR)  # noqa: E402
+# -*- coding: utf-8 -*-
+"""`agent_transport`（SSE 纯解析）与 `agent_client` 分层的离线测试。
+
+★ 为什么单独一套：把解析拆成纯函数以后，**能离线钉死的部分就不该再靠真机去发现**。
+  这里的错法都是"从界面上看不出来"的那一类：
+    · 帧形状变了没人认出来 → 正文一个字不显示，却只报"助手没有返回内容"；
+    · 工具名没剥客户端前缀 → 界面永远只说通用那句"正在查平台上的数据…"；
+    · 官方 `response.output` 帧的正文被丢掉 → 明明答了却报 AGENT_EMPTY；
+    · 分层时把 `_tool_name` / `_stop_chat` 搬走 → 既有测试的补丁打空，**照旧全绿**。
+★ 端到端那几条用**真的 HTTP**（假 QwenPaw），因为 `frames()` 的事件契约是生成器 +
+  连接行为一起决定的，光测纯函数证不了"它真的会这么说"。
+
+覆盖：
+    ① `parse_sse_line`：正常 data / 非 data / 坏 JSON / 非 dict / bytes 与 str
+    ② `tool_name_from_frame` / `strip_prefix_name`：真机形状、顶层 data.name、无名字
+    ③ `output_text_from_frame`：assistant 多段、混入非 text/非 assistant、空
+    ④ `agent_client` 门面：重新导出的名字都还在、且与源模块**同一个对象**
+    ⑤ `response.output` 端到端：只有汇总 / 汇总+增量不重复 / 汇总为空 / 汇总退化
+用法：python selftest_agent_transport.py      （rc=0 全过）
+"""
+import json
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import agent_client as A
+import agent_guard
+import agent_prompt
+import agent_transport as T
+
+BAR = "=" * 72
+
+
+class Checker:
+    """与其它 selftest 同款：逐条 PASS/FAIL，最后给计数与 rc。"""
+
+    def __init__(self) -> None:
+        self.passed = 0
+        self.failed: list[str] = []
+
+    def eq(self, got, want, label: str) -> None:
+        self.ok(got == want, label, f"得到 {got!r}，期望 {want!r}")
+
+    def ok(self, cond: bool, label: str, extra: str = "") -> None:
+        if cond:
+            self.passed += 1
+            print("  PASS  " + label)
+        else:
+            self.failed.append(label)
+            print("  FAIL  " + label + (f"   <- {extra}" if extra else ""))
+
+    def report(self) -> int:
+        print(f"\n通过 {self.passed} 项，失败 {len(self.failed)} 项")
+        for f in self.failed:
+            print("  -", f)
+        return 1 if self.failed else 0
+
+
+def _d(obj) -> str:
+    """把一帧写成 SSE 行（与真机同形：`data: ` + JSON）。"""
+    return "data: " + json.dumps(obj, ensure_ascii=False)
+
+
+# ---------------------------------------------------------------------------
+# ① parse_sse_line
+# ---------------------------------------------------------------------------
+def test_parse_sse_line(c: Checker) -> None:
+    print("\n① parse_sse_line（一行 SSE 原文 → 帧 dict）")
+    frame = {"object": "content", "type": "text", "delta": True, "text": "好"}
+    c.eq(T.parse_sse_line(_d(frame)), frame, "正常 data 行 → 解出同一帧")
+    c.eq(T.parse_sse_line((_d(frame) + "\r\n").encode("utf-8")), frame,
+         "bytes 输入 + 行尾 CRLF 也认（真机 for raw in response 拿到的就是 bytes）")
+    c.eq(T.parse_sse_line("  " + _d(frame) + "  "), frame, "前后空白先 strip 掉")
+    c.ok(T.parse_sse_line("") is None and T.parse_sse_line("   ") is None,
+         "空行/空白行 → None（心跳就长这样，别当帧）")
+    c.ok(T.parse_sse_line("event: message") is None
+         and T.parse_sse_line(": keep-alive") is None,
+         "非 data: 前缀的行 → None（注释/事件名都跳过）")
+    c.ok(T.parse_sse_line("data: {坏掉的 json") is None, "坏 JSON → None（不抛异常）")
+    c.ok(T.parse_sse_line('data: [1, 2, 3]') is None,
+         "JSON 但不是对象（数组）→ None（原实现也是 continue）")
+    c.ok(T.parse_sse_line('data: "字符串"') is None, "JSON 字符串 → None")
+    c.ok(T.parse_sse_line("data:") is None,
+         "只有 `data:` 没有冒号后空格 → None（与真机/原实现同口径，不放宽前缀）")
+    c.ok(T.parse_sse_line(b"\xff\xfe") is None,
+         "非 UTF-8 字节按替换字符解码后不是 data 行 → None（不炸）")
+
+
+# ---------------------------------------------------------------------------
+# ② 工具名
+# ---------------------------------------------------------------------------
+def test_tool_name(c: Checker) -> None:
+    print("\n② tool_name_from_frame / strip_prefix_name")
+    real = {"object": "message", "type": "plugin_call", "role": "assistant",
+            "status": "completed",
+            "content": [{"type": "data",
+                         "data": {"name": "lab-actions__lab_cell_summary",
+                                  "arguments": "{\"channel\": \"10-2\"}"}}]}
+    c.eq(T.tool_name_from_frame(real), "lab_cell_summary",
+         "★ 真机形状（content[0].data.name + lab-actions__ 前缀）→ 剥成裸工具名")
+    c.eq(T.tool_name_from_frame({"object": "message", "type": "plugin_call",
+                                 "content": []}), "",
+         "只有「开始了」那一帧（content 空、没有 data）→ 空串（调用方走通用措辞）")
+    c.eq(T.tool_name_from_frame({"data": {"name": "lab_list_datasets"}}),
+         "lab_list_datasets", "顶层 data.name 的老形状也认")
+    c.eq(T.tool_name_from_frame({"data": {"name": "lab-actions__lab_list_datasets"}}),
+         "lab_list_datasets", "顶层形状也剥前缀")
+    both = {"data": {"name": "lab-actions__top"},
+            "content": [{"type": "data", "data": {"name": "lab-actions__inner"}}]}
+    c.eq(T.tool_name_from_frame(both), "top",
+         "两种形状同时出现时**顶层优先**（保持原实现顺序，不悄悄改口径）")
+    c.eq(T.tool_name_from_frame({"object": "message", "type": "plugin_call",
+                                 "status": "completed"}), "", "没有名字 → 空串")
+    c.eq(T.tool_name_from_frame({"content": ["不是字典", 3, None]}), "",
+         "content 里塞了非字典项 → 跳过，不炸")
+    c.eq(T.tool_name_from_frame({}), "", "空帧 → 空串")
+    c.eq(T.strip_prefix_name("lab-actions__lab_request_report"), "lab_request_report",
+         "strip_prefix_name：client_key__工具名 → 工具名")
+    c.eq(T.strip_prefix_name("lab_cell_summary"), "lab_cell_summary",
+         "strip_prefix_name：没有前缀的原样返回")
+    c.eq(T.strip_prefix_name(""), "", "strip_prefix_name：空串还是空串")
+
+
+# ---------------------------------------------------------------------------
+# ③ response.output 的正文提取
+# ---------------------------------------------------------------------------
+def test_output_text(c: Checker) -> None:
+    print("\n③ output_text_from_frame（官方 response 帧里的 output[]）")
+
+    def seg(t, **kw):
+        d = {"type": t}
+        if t == "text":
+            d["text"] = kw.get("text", "")
+        return d
+
+    def item(role, segs):
+        return {"role": role, "content": segs}
+
+    multi = {"object": "response", "status": "completed",
+             "output": [item("assistant", [seg("text", text="第一段"),
+                                           seg("text", text="第二段")])]}
+    c.eq(T.output_text_from_frame(multi), "第一段第二段",
+         "★ 多段 assistant text → 按顺序拼起来")
+    two_items = {"output": [item("assistant", [seg("text", text="甲")]),
+                            item("assistant", [seg("text", text="乙")])]}
+    c.eq(T.output_text_from_frame(two_items), "甲乙",
+         "多个 assistant 条目也按顺序拼")
+    mixed = {"output": [item("assistant", [seg("text", text="要的"),
+                                           seg("image"),
+                                           seg("tool_call")]),
+                        item("user", [seg("text", text="不要的")]),
+                        item("tool", [seg("text", text="也不要的")]),
+                        item("assistant", [seg("text", text="也要")])]}
+    c.eq(T.output_text_from_frame(mixed), "要的也要",
+         "★ 只取 assistant/text：非 text 段、user/tool 条目都忽略")
+    c.eq(T.output_text_from_frame({"object": "response", "status": "completed",
+                                   "output": []}), "", "output 是空列表 → 空串")
+    c.eq(T.output_text_from_frame({"object": "response", "status": "completed"}),
+         "", "没有 output 字段 → 空串（老服务端就是这样）")
+    c.eq(T.output_text_from_frame({"output": "不是列表"}), "",
+         "output 不是列表 → 空串（不抛异常）")
+    c.eq(T.output_text_from_frame({"output": [item("assistant", [
+        {"type": "text", "text": 123},        # text 不是字符串
+        {"type": "text", "text": ""},         # 空串
+    ])]}), "", "text 不是字符串 / 空串 → 忽略")
+    c.eq(T.output_text_from_frame({"output": [{"role": "assistant",
+                                               "content": "不是列表"},
+                                              "不是字典"]}), "",
+         "条目形状乱 → 空串（健壮，不炸）")
+
+
+# ---------------------------------------------------------------------------
+# ④ 门面：重新导出的名字与源模块是同一个对象
+# ---------------------------------------------------------------------------
+def test_reexport(c: Checker, fake: "FakeQwenPaw") -> None:
+    print("\n④ agent_client 门面（重新导出的名字都还在）")
+    c.ok(A.PREAMBLE is agent_prompt.PREAMBLE,
+         "★ agent_client.PREAMBLE 就是 agent_prompt.PREAMBLE（同一个对象，不是副本）")
+    c.ok(A.TOOL_SAY is agent_prompt.TOOL_SAY
+         and A.TOOL_SAY_FALLBACK == agent_prompt.TOOL_SAY_FALLBACK,
+         "TOOL_SAY / TOOL_SAY_FALLBACK 同样重新导出")
+    c.ok(A._DEGEN_PREFIX_CHARS == agent_guard._DEGEN_PREFIX_CHARS == 12,
+         "退化阈值仍是 12（口径没动）")
+    c.ok(A._degenerate_prefix("!" * 12) is True
+         and A._degenerate_prefix("好的，我在。") is False,
+         "★ agent_client._degenerate_prefix 照旧可用（selftest_ui_ai 直接用它）")
+    c.ok(A._is_punct("！") is True and A._is_punct("中") is False,
+         "agent_client._is_punct 照旧可用")
+    frame = {"content": [{"type": "data", "data": {"name": "lab-actions__x"}}]}
+    c.eq(A._tool_name(frame), T.tool_name_from_frame(frame),
+         "★ agent_client._tool_name 仍是对外那个名字，且与纯函数同口径")
+    c.ok(all(callable(getattr(A, n, None))
+             for n in ("frames", "_frames_once", "_stop_chat", "_new_session_id")),
+         "★ frames / _frames_once / _stop_chat / _new_session_id 都还在 agent_client"
+         "（搬走会让既有测试的补丁打空）")
+    c.ok(A.AGENT_BASE.startswith("http"), "AGENT_BASE 仍是 agent_client 的模块级常量",
+         A.AGENT_BASE)
+    # ★ 真正要钉的是"它还在本模块、并且是**调用时**读的" —— 既有测试正是靠替换它
+    #   把请求指到假服务端；如果哪天把它搬进别的模块当默认参数，补丁会静默打空。
+    fake.reset()
+    stopped = A._stop_chat("probe-sid", timeout=1.0)
+    c.ok(stopped and bool(fake.stops) and "chat_id=probe-sid" in fake.stops[0],
+         "★ _stop_chat 仍在**本模块**读 AGENT_BASE（替换它就能打到假服务端）",
+         str(fake.stops))
+    fake.reset()
+
+
+# ---------------------------------------------------------------------------
+# ⑤ 端到端：走真的 HTTP，验证 response.output 路径
+# ---------------------------------------------------------------------------
+class FakeQwenPaw:
+    """假 QwenPaw 的剧本：这一轮发哪些帧、收到过哪些请求。"""
+
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.reset()
+
+    def reset(self) -> None:
+        with self.lock:
+            self.frames: list[dict] = []
+            self.bodies: list[dict] = []
+            self.stops: list[str] = []
+
+
+class _Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.0"     # 不写 Content-Length = "读到连接关闭"，SSE 正合适
+
+    def log_message(self, *args):
+        pass
+
+    def _json(self, code: int, payload: dict) -> None:
+        data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        try:
+            self.wfile.write(data)
+            self.wfile.flush()
+        except OSError:
+            pass
+
+    def do_POST(self) -> None:
+        n = int(self.headers.get("Content-Length") or 0)
+        raw = self.rfile.read(n) if n > 0 else b""
+        fake = self.server.fake           # type: ignore[attr-defined]
+        if self.path.startswith("/api/console/chat/stop"):
+            with fake.lock:
+                fake.stops.append(self.path)
+            self._json(200, {"ok": True})
+            return
+        try:
+            body = json.loads(raw.decode("utf-8") or "{}")
+        except ValueError:
+            body = {}
+        with fake.lock:
+            fake.bodies.append(body if isinstance(body, dict) else {})
+            frames = list(fake.frames)
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.end_headers()
+        try:
+            for f in frames:
+                self.wfile.write((_d(f) + "\n\n").encode("utf-8"))
+                self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            pass
+
+
+class _Server(ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+
+def _output_frame(*texts: str, role: str = "assistant") -> dict:
+    """拼一帧官方形状的 `response`（completed + output[]）。"""
+    return {"object": "response", "status": "completed",
+            "output": [{"role": role,
+                        "content": [{"type": "text", "text": t} for t in texts]}]}
+
+
+def test_response_output_e2e(c: Checker, fake: FakeQwenPaw) -> None:
+    print("\n⑤ response.output 端到端（假 QwenPaw 走真 HTTP）")
+
+    # ① 一条 content 增量都没有，正文只在 output[] 里 → 必须给 done
+    fake.reset()
+    fake.frames = [
+        {"object": "response", "status": "created"},
+        _output_frame("只有汇总，", "没有增量"),
+    ]
+    ev = list(A.frames("问题", "s-out1"))
+    c.eq(ev, [("done", "只有汇总，没有增量")],
+         "★★ 只有 response.output（无 content 增量）→ done 带完整文本（不再误报 AGENT_EMPTY）")
+    c.eq(len(fake.stops), 0, "这条是正常收尾 → 不 stop")
+
+    # ② 增量 + output 汇总都在：只认增量，**不许拼两遍**
+    fake.reset()
+    fake.frames = [
+        {"object": "content", "type": "text", "delta": True, "text": "你好"},
+        {"object": "content", "type": "text", "delta": True, "text": "，我是助手"},
+        _output_frame("你好，我是助手"),
+    ]
+    ev = list(A.frames("问题", "s-out2"))
+    c.eq(ev, [("delta", "你好"), ("delta", "，我是助手"), ("done", "你好，我是助手")],
+         "★★ 增量 + output 汇总同时存在 → 不重复（正文只说一遍）")
+
+    # ③ 有 delta=false 的完整值时，优先它；output 里的不同文本不参与（不混两版）
+    fake.reset()
+    fake.frames = [
+        {"object": "content", "type": "text", "delta": False, "text": "完整值那一版"},
+        _output_frame("汇总那一版"),
+    ]
+    ev = list(A.frames("问题", "s-out3"))
+    c.eq(ev, [("done", "完整值那一版")],
+         "★ 已有 delta=false 完整值 → 不再拿 output 拼（两版文本不混）")
+
+    # ④ output 是空的 / 只有非 assistant → 仍按"没有内容"报 AGENT_EMPTY
+    fake.reset()
+    fake.frames = [
+        {"object": "response", "status": "created"},
+        {"object": "response", "status": "completed", "output": []},
+    ]
+    ev = list(A.frames("问题", "s-out4"))
+    c.ok(len(ev) == 1 and ev[0][0] == "error" and ev[0][1] == "AGENT_EMPTY",
+         "★ output 为空 → AGENT_EMPTY（不假装有回答）", str(ev))
+    fake.reset()
+    fake.frames = [_output_frame("这是用户说的话", role="user")]
+    ev = list(A.frames("问题", "s-out5"))
+    c.ok(len(ev) == 1 and ev[0][0] == "error" and ev[0][1] == "AGENT_EMPTY",
+         "★ 只有非 assistant 条目 → 同样算没有内容", str(ev))
+
+    # ⑤ output 里的正文也要过退化护栏（与增量路径同口径）
+    fake.reset()
+    fake.frames = [_output_frame("！" * 16)]
+    ev = list(A.frames("问题", "s-out6"))
+    c.ok(len(ev) == 1 and ev[0][0] == "error" and ev[0][1] == "AGENT_DEGENERATED",
+         "★★ output 里是一长串标点 → 照样 AGENT_DEGENERATED（护栏没绕过去）", str(ev))
+
+    # ⑥ 请求体没变：仍是开场白 + 问题、channel=console
+    c.ok(bool(fake.bodies), "假服务端收到了请求")
+    if fake.bodies:
+        body = fake.bodies[-1]
+        text = ""
+        try:
+            text = str(body["input"][0]["content"][0]["text"])
+        except (KeyError, IndexError, TypeError):
+            pass
+        c.ok(text.startswith(agent_prompt.PREAMBLE) and text.endswith("问题"),
+             "★ 请求体仍是「开场白 + 问题」（分层没改发送内容）", text[:20])
+        c.eq(body.get("channel"), "console", "请求体仍显式声明 channel=console")
+
+
+def main() -> int:
+    c = Checker()
+    fake = FakeQwenPaw()
+    srv = _Server(("127.0.0.1", 0), _Handler)
+    srv.fake = fake                       # type: ignore[attr-defined]
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    old = (A.AGENT_BASE, A.ASK_TIMEOUT, A.STOP_TIMEOUT)
+    A.AGENT_BASE = "http://127.0.0.1:%d" % srv.server_address[1]
+    A.STOP_TIMEOUT = 3.0
+    print(BAR)
+    print("agent_transport（纯解析）+ agent_client 分层 + response.output 兼容")
+    print("假服务端：%s" % A.AGENT_BASE)
+    print(BAR)
+    try:
+        test_parse_sse_line(c)
+        test_tool_name(c)
+        test_output_text(c)
+        test_reexport(c, fake)
+        test_response_output_e2e(c, fake)
+    finally:
+        A.AGENT_BASE, A.ASK_TIMEOUT, A.STOP_TIMEOUT = old
+        srv.shutdown()
+        srv.server_close()
+    return c.report()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

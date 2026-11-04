@@ -1,0 +1,67 @@
+# 电池实验室边端数据平台
+
+边缘盒子（TY1200，10.201.9.180）上的数据采集、报告、控制台与 Agent 平台。
+代码唯一出处是本仓库；盒子上所有文件都是 `部署.sh` 的部署产物，**不在盒子上改代码**。
+
+## 目录
+
+```
+app/          Python 运行模块（采集/报告/控制台/Agent/TDengine/东华/…）+ paths.py
+tests/        29 个 selftest_*.py + _bootstrap.py
+scripts/      service.sh、dh_service.sh、dh_setup.sh、asr_setup.sh、td_*.sh
+scaffold/     报告任务_脚手架（模板/提示词/校验/渲染；唯一权威）
+model_ops/    模型运维（vLLM 容器启停/核对/自检）
+donghua/      东华电化学报告工作台（8095）
+assets/       echarts.min.js、battery_grid_web.html
+config/       证书/token/td.env/控制开关（真实 secrets 不进 git）
+runtime/      data / logs / state / backups / run（盒子上）
+vendor/       dh_pkgs / asr_pkgs / asr_bundle / asr / dh_bundle（盒子上）
+docs/         设计/计划/接入资料
+```
+
+盒子上另有：
+
+- 共享数据目录 `/home/admin/jerry/batterylab-data/`（只放数据/报告/报告工具副本，不改结构）
+- `~/tdengine/`（TDengine 用户态数据库，不搬）
+- `~/wheels/`、`~/tdengine_pkg/`（离线包）
+
+## 本地开跑
+
+```bash
+cd neware_comms
+python -m py_compile app/*.py tests/*.py
+for f in tests/selftest*.py; do python "$f" >/dev/null || echo "FAIL $f"; done
+```
+
+## 部署
+
+```bash
+bash 部署.sh --check      # 只核对
+bash 部署.sh              # 备份 → 上传 → LF → 逐字节核对 → 刷新共享目录
+```
+
+部署完成后重启服务：
+
+```bash
+ssh ty1200 'cd ~/batterylab && bash scripts/service.sh restart'
+ssh ty1200 'cd ~/batterylab && bash scripts/dh_service.sh restart'
+```
+
+## 盒子入口
+
+| 命令 | 作用 |
+|---|---|
+| `bash scripts/service.sh start\|stop\|restart\|status` | 采集器 + 控制台（8090/8091） |
+| `bash scripts/dh_service.sh start\|stop\|status` | 东华工作台（8095） |
+| `bash scripts/td_start.sh` / `td_stop.sh` | TDengine（6030/6041） |
+| `bash scripts/td_backup.sh` | TDengine 备份（每周日 04:00 cron） |
+| `cd /home/admin/jerry/batterylab-data && bash 换通道出报告.sh 10-1 10-2` | 出报告 |
+
+## 数据
+
+- 原始桶：`runtime/data/channel=<全名>/testid=<测试号>/`（`detail.csv` / `steps.csv` / `progress.json`）
+- 索引：`runtime/data/manifest.jsonl`
+- 看板快照：`runtime/data/grid_live.json`（运行时缓存，不是数据资产）
+- 日志：`runtime/logs/`；状态/租约：`runtime/state/`；备份：`runtime/backups/`
+
+口径、字段、单位与合并契约见 `AGENTS.md` 的「五之二、边端数据契约」。

@@ -29,7 +29,7 @@ from pathlib import Path
 from PIL import Image
 
 HERE = Path(__file__).resolve().parent
-CONSOLE = HERE.parent / "console.py"
+CONSOLE = HERE.parent / "app" / "console.py"
 SRC = HERE / "校徽原图.png"
 OUT_PNG = HERE / "hohai-seal.png"
 
