@@ -35,6 +35,20 @@ from pathlib import Path
 import figures as F
 import report_pack as RP
 
+# ★ 2026-11-03：报告图改用 matplotlib。
+# ★ 2026-11-04：旧的手写 SVG 引擎已删除，这里只 install 一次 matplotlib 渲染层。
+#   figures_mpl 只替换 `figures.ChartSpec` 的渲染实现；六张图的取数、异常点过滤、
+#   峰位标注、图注规则仍在 figures.py 里。
+#   ⚠ 不静默降级：matplotlib 不可用就大声报错，避免又出一份"看起来正常、其实没画好"的报告。
+try:
+    import figures_mpl
+    figures_mpl.install()
+except Exception as e:  # noqa: BLE001 - 要把原始原因原样带出去
+    raise RuntimeError(
+        "报告图引擎 matplotlib 不可用：%s。"
+        "盒子上它在 ~/batterylab/.dh_pkgs。" % e
+    ) from e
+
 VERSION = "1.2"
 HERE = Path(__file__).resolve().parent
 # 静态脚手架（与通道无关，每次组装原样复制）：提示词/模板/render.py

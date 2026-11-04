@@ -42,7 +42,7 @@ import urllib.error
 import urllib.request
 from urllib.parse import parse_qs, quote, unquote, urlparse
 
-from figures import (MASS_G, CycleChart, ce_never_healthy, cycles_of, load_steps,
+from figures import (MASS_G, ce_never_healthy, cycles_of, load_steps,
                      sp_implausible)
 from make_share import first_cycle_outlier_ratio
 from neware_client import STEPTYPE_NAMES
@@ -1416,7 +1416,7 @@ class Handler(BaseHTTPRequestHandler):
         """导出图片（SVG）或逐圈数据（CSV）—— **和网页同一套口径**，现算。
 
         这一步就是把"出图"并进网页：之前要另外跑 figures.py，
-        现在点按钮就行。SVG 用 figures.CycleChart 的排版，保证和网页/报告一致。
+        现在点按钮就行。SVG 用 figures_mpl 渲染（与报告同一套），保证口径一致。
         """
         channel = q.get("channel", "")
         testid = q.get("testid", "")
@@ -1497,8 +1497,9 @@ class Handler(BaseHTTPRequestHandler):
                            f"{base}_逐圈指标.csv", "text/csv; charset=utf-8")
             return
 
-        # SVG：用 figures 的排版（和网页、和之前手动跑的效果一致）
-        fig = CycleChart(
+        # SVG：用 figures_mpl 渲染（与报告同一套；lazy import，控制台启动不背 matplotlib）
+        import figures_mpl
+        fig = figures_mpl.MplCycleChart(
             f"通道 {channel} / 测试 {testid}",
             "放电比容量 (mAh g⁻¹)", "库仑效率 (%)")
         xs = [r["cycle"] for r in cs]

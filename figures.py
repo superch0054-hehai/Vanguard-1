@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""零依赖 SVG 出图 —— 给边缘盒子上用。
+"""报告图的**数据与图表语义层**（旧手写 SVG 引擎保留作回退）。
 
-**为什么不用 matplotlib**：
-盒子（Debian 12）不通外网、也没有离线 wheel 包，装不了 matplotlib 和它十来个依赖。
-而需求书要求「全部数据处理与分析均在本地边缘端完成」—— 图**必须在盒子上生成**。
-所以只能零依赖：直接拼 SVG 文本。
+★ 2026-11-03：渲染换成 `figures_mpl.py`（matplotlib）。
+★ 2026-11-04：旧的手写 SVG 引擎已删除。本文件只保留 `ChartSpec`（画什么、
+  标什么、图注写什么的指令）与六张图的构造逻辑；真正的绘制统一由
+  `figures_mpl.MplCycleChart` 完成（`report_build.py` 启动时 install）。
+  盒子上 matplotlib 3.11.2 / numpy / scipy 在 `~/batterylab/.dh_pkgs`（东华工作台在用），
+  系统也装了 Noto Sans CJK —— 当年"盒子装不了 matplotlib"的前提已经过时。
 
 SVG 是纯文本格式，浏览器 / Word / PPT 都能用，矢量缩放不失真。
 中文靠 `font-family` 交给渲染端（盒子只管生成，不负责渲染）。
@@ -214,46 +216,13 @@ def fmt_num(v: float) -> str:
     return f"{v:g}"
 
 
-def _seg_hits_rect(x1: float, y1: float, x2: float, y2: float,
-                   bx: float, by: float, bw: float, bh: float) -> bool:
-    """线段 (x1,y1)-(x2,y2) 是否与矩形 [bx,bx+bw]×[by,by+bh] 相交。
+class ChartSpec:
+    """图表的数据/标注指令（**不含渲染**）。
 
-    用 Liang–Barsky 参数化裁剪：线段写成 P = P1 + t·d（t∈[0,1]），
-    对四条边求出 t 的允许区间，区间非空即相交。
-
-    为什么需要它：图例落位要判断"这个框会不会压住线"。只数数据**点**是不够的 ——
-    只有两三圈时顶点全在画面左右边缘，而直线横扫整幅图，图例就会压上去（实测过）。
+    六张图把"画什么、标什么、图注写什么"记在这里；真正的绘制由
+    `figures_mpl.MplCycleChart` 完成。数据语义与渲染引擎解耦后，换绘图库
+    不需要重写取数、异常点过滤、峰位标注这些已经验证过的逻辑。
     """
-    dx, dy = x2 - x1, y2 - y1
-    t0, t1 = 0.0, 1.0
-    for p, q in ((-dx, x1 - bx), (dx, bx + bw - x1),
-                 (-dy, y1 - by), (dy, by + bh - y1)):
-        if p == 0:
-            if q < 0:
-                return False        # 与这条边平行且落在框外
-            continue
-        r = q / p
-        if p < 0:
-            if r > t1:
-                return False
-            t0 = max(t0, r)
-        else:
-            if r < t0:
-                return False
-            t1 = min(t1, r)
-    return t0 <= t1
-
-
-def _path(points: list[tuple[float, float]]) -> str:
-    if not points:
-        return ""
-    d = [f"M {points[0][0]:.2f},{points[0][1]:.2f}"]
-    d += [f"L {x:.2f},{y:.2f}" for x, y in points[1:]]
-    return " ".join(d)
-
-
-class CycleChart:
-    """双 Y 轴折线图（左轴容量、右轴效率），空心圆点 + 细连线。"""
 
     W, H = 1200, 560
     ML, MR, MT, MB = 142, 112, 58, 90
@@ -324,7 +293,7 @@ class CycleChart:
         self.texts.append(dict(x=x, y=y, text=text, color=color,
                                size=size, anchor=anchor))
 
-    # ---------------- 渲染 ----------------
+    # ---------------- 坐标范围 ----------------
     def _ranges(self):
         xs = [x for s in self.left_series + self.right_series for x in s["xs"]]
         ly = [y for s in self.left_series for y in s["ys"] if y is not None]
@@ -362,244 +331,6 @@ class CycleChart:
             ry1 = ry0 + 1.0
         return (x0, x1), (ly0, ly1), (ry0, ry1)
 
-    def svg(self) -> str:
-        (x0, x1), (ly0, ly1), (ry0, ry1) = self._ranges()
-        px0, px1 = self.ML, self.W - self.MR
-        py0, py1 = self.H - self.MB, self.MT          # py0=下(大) py1=上(小)
-
-        # 图注加在**画布下方**：只把画布长高，绘图区尺寸和位置一点不变，
-        # 所以加不加图注都不会改变曲线的形状和比例。
-        cap_step = FS_NOTE + 9
-        cap_h = (len(self.caption) * cap_step + 22) if self.caption else 0
-        H_total = self.H + cap_h
-
-        def sx(v): return px0 + (v - x0) / (x1 - x0) * (px1 - px0)
-        def sly(v): return py0 - (v - ly0) / (ly1 - ly0) * (py0 - py1)
-        def sry(v): return py0 - (v - ry0) / (ry1 - ry0) * (py0 - py1)
-
-        o: list[str] = []
-        o.append(f'<svg xmlns="http://www.w3.org/2000/svg" width="{self.W}" '
-                 f'height="{H_total}" viewBox="0 0 {self.W} {H_total}">')
-        o.append(f'<rect width="{self.W}" height="{H_total}" fill="#ffffff"/>')
-        o.append(f'<g font-family="{FONT}" fill="{C_AXIS}">')
-
-        # ---- 网格 + 左轴刻度 ----
-        lt = nice_ticks(ly0, ly1)
-        for v in lt:
-            y = sly(v)
-            o.append(f'<line x1="{px0}" y1="{y:.1f}" x2="{px1}" y2="{y:.1f}" '
-                     f'stroke="{C_GRID}" stroke-width="1"/>')
-            o.append(f'<text x="{px0-11}" y="{y+5:.1f}" font-size="{FS_TICK}" '
-                     f'text-anchor="end">{esc(fmt_num(v))}</text>')
-            o.append(f'<line x1="{px0-5}" y1="{y:.1f}" x2="{px0}" y2="{y:.1f}" '
-                     f'stroke="{C_AXIS}" stroke-width="1"/>')
-        # ---- 右轴刻度（没有右轴系列就整根不画 —— 单轴图留个 0/1 的空轴很难看）----
-        if self.right_series:
-            rt = nice_ticks(ry0, ry1)
-            for v in rt:
-                y = sry(v)
-                o.append(f'<text x="{px1+13}" y="{y+5:.1f}" font-size="{FS_TICK}" '
-                         f'text-anchor="start">{esc(fmt_num(v))}</text>')
-                o.append(f'<line x1="{px1}" y1="{y:.1f}" x2="{px1+5}" y2="{y:.1f}" '
-                         f'stroke="{C_AXIS}" stroke-width="1"/>')
-        # ---- X 轴刻度 ----
-        # 策略按**数据本身是不是整数**选，而不是按跨度：
-        #   · 循环号（整数）→ 每圈一个刻度，圈多了改用整刻度（100/200/…）
-        #   · 容量 / 电压（连续量）→ 用"好看刻度"（0.1/0.2/…）
-        # ★ 原来只看"跨度 ≤ 12"，容量/电压轴跨度也小（实测 0.63 mAh、0.65 V），
-        #   于是走了整数分支、生成 [0,1,2] 这种刻度，再被范围过滤砍掉大半 ——
-        #   首效VQ 的横轴只剩一个 "0"、dQ/dV 只剩一个 "1"（用户看出来的）。
-        xs_all = [x for s in self.left_series + self.right_series for x in s["xs"]]
-        xs_int_like = (all(float(v).is_integer() for v in xs_all)
-                       if xs_all else True)
-        span = x1 - x0
-        if self.xticks_fixed:
-            # 调用方点名要的刻度（如圈号 1/10/50/100/200/300）；范围外的仍要滤掉
-            xticks = list(self.xticks_fixed)
-        elif span <= 12 and xs_int_like:
-            xticks = list(range(int(math.floor(x0)), int(math.ceil(x1)) + 1))
-        else:
-            xticks = list(nice_ticks(x0, x1, 8))
-        # ★ 必须滤掉轴范围外的刻度：只有 1 圈时轴被撑成 0.5~1.5，
-        #   而整数刻度是 0/1/2 —— 0 和 2 会被画到 x=-331 / x=1561（画布外）。
-        #   肉眼看图看不出来（在画布外嘛），但 SVG 里留着越界坐标，
-        #   换个画布尺寸或缩放就冒出来了。实测踩过。
-        xticks = [t for t in xticks if x0 <= t <= x1]
-        for v in xticks:
-            x = sx(v)
-            o.append(f'<line x1="{x:.1f}" y1="{py0}" x2="{x:.1f}" y2="{py0+5}" '
-                     f'stroke="{C_AXIS}" stroke-width="1"/>')
-            o.append(f'<text x="{x:.1f}" y="{py0+26}" font-size="{FS_TICK}" '
-                     f'text-anchor="middle">{esc(fmt_num(v))}</text>')
-        # ---- 边框 ----
-        o.append(f'<rect x="{px0}" y="{py1}" width="{px1-px0}" height="{py0-py1}" '
-                 f'fill="none" stroke="{C_AXIS}" stroke-width="1.3"/>')
-
-        # ---- 曲线（先画右轴，再画左轴，左轴压在上面）----
-        for s in self.right_series:
-            pts = [(sx(x), sry(y)) for x, y in zip(s["xs"], s["ys"]) if y is not None]
-            o.append(f'<path d="{_path(pts)}" fill="none" stroke="{s["color"]}" '
-                     f'stroke-width="{LW_THIN}" opacity="0.8"/>')
-        # 点多的时候把标记缩小（576 个方块挤在一起会糊成一片）
-        npts = max((len(s["xs"]) for s in self.left_series + self.right_series),
-                   default=0)
-        mscale = 1.0 if npts <= 60 else (0.62 if npts <= 200 else 0.0)
-        for s in self.left_series:
-            pts = [(sx(x), sly(y)) for x, y in zip(s["xs"], s["ys"]) if y is not None]
-            o.append(f'<path d="{_path(pts)}" fill="none" stroke="{s["color"]}" '
-                     f'stroke-width="{LW_MAIN}"/>')
-        for s in self.right_series:
-            for x, y in zip(s["xs"], s["ys"]):
-                if y is not None and mscale:
-                    o.append(self._marker(sx(x), sry(y), s["color"], s["marker"], mscale))
-        # 左轴的标记最后画 —— 它是主角，别被右轴的点盖住
-        for s in self.left_series:
-            for x, y in [(sx(a), sly(b)) for a, b in zip(s["xs"], s["ys"]) if b is not None]:
-                if mscale:
-                    o.append(self._marker(x, y, s["color"], s["marker"], mscale))
-
-        # ---- 图内文字（数据坐标，倍率段标签等）----
-        for t in self.texts:
-            fill = f' fill="{t["color"]}"' if t["color"] else ""
-            o.append(f'<text x="{sx(t["x"]):.1f}" y="{sly(t["y"]):.1f}" '
-                     f'font-size="{t["size"]}" text-anchor="{t["anchor"]}"'
-                     f'{fill}>{esc(t["text"])}</text>')
-
-        # ---- 标题 ----
-        o.append(f'<text x="{(px0+px1)/2:.0f}" y="{self.MT-20}" font-size="{FS_TITLE}" '
-                 f'text-anchor="middle">{esc(self.title)}</text>')
-        # ---- 轴标签 ----
-        o.append(f'<text x="{(px0+px1)/2:.0f}" y="{self.H-28}" font-size="{FS_LABEL}" '
-                 f'text-anchor="middle">{esc(self.x_label)}</text>')
-        o.append(f'<text x="30" y="{(py0+py1)/2:.0f}" font-size="{FS_LABEL}" '
-                 f'text-anchor="middle" transform="rotate(-90 30 {(py0+py1)/2:.0f})">'
-                 f'{esc(self.left_label)}</text>')
-        if self.right_series:
-            o.append(f'<text x="{self.W-24}" y="{(py0+py1)/2:.0f}" font-size="{FS_LABEL}" '
-                     f'text-anchor="middle" transform="rotate(90 {self.W-24} {(py0+py1)/2:.0f})">'
-                     f'{esc(self.right_label)}</text>')
-
-        # ---- 测试条件文字框（左上，压在数据之上但不遮曲线）----
-        if self.notes:
-            bw = max(self._w(n) for n in self.notes) * (FS_NOTE * 0.46) + 28
-            bh = len(self.notes) * (FS_NOTE + 13) + 20
-            bx, by = px0 + 16, py1 + 14
-            o.append(f'<rect x="{bx}" y="{by}" width="{bw:.0f}" height="{bh:.0f}" '
-                     f'rx="7" fill="{C_NOTE_BG}" stroke="{C_NOTE_ED}" stroke-width="1"/>')
-            for i, n in enumerate(self.notes):
-                fill = f' fill="{C_WARN}"' if n.startswith("⚠") else ""
-                o.append(f'<text x="{bx+15}" y="{by+FS_NOTE+13+i*(FS_NOTE+13)}" '
-                         f'font-size="{FS_NOTE}"{fill}>{esc(n)}</text>')
-        # ---- 图例（右上）----
-        lg = [(s["label"], s["color"], s["marker"])
-              for s in self.left_series + self.right_series if s.get("label")]
-        # 图例宽度**按最长条目标签算**，不再固定 275 —— 卡片越小，越有机会
-        # 塞进曲线之间的空档。实测 6 条曲线、只有 4 圈数据的图上，275 宽的固定卡片
-        # 六个候选位全被线穿过（最小命中数 2）；收窄后能找到完全不压线的位置。
-        lg_text = max((self._w(lab) for lab, _, _ in lg), default=8)
-        LG_W = min(max(76 + lg_text * (FS_LEGEND * 0.52) + 14, 180), 320)
-        LG_H = 34 * max(len(lg), 1) + 8
-        # 候选位置除了四个角，**还要有"上下两条平线之间的中段"**。
-        # 为什么：容量和效率都是"开头一变、之后很平"的形状，于是上下各压着一条线，
-        # 四个角**全都**有线穿过 —— 只挑角的话必然压住点什么。实测就是图例被蓝线穿了。
-        mid_y = py1 + (py0 - py1 - LG_H) // 2
-        corners = [(px1 - LG_W - 8, py1 + 8), (px0 + 8, py1 + 8),
-                   (px1 - LG_W - 8, mid_y), (px0 + 8, mid_y),
-                   (px1 - LG_W - 8, py0 - LG_H - 8), (px0 + 8, py0 - LG_H - 8)]
-        allpts = [(sx(x), sly(y)) for s in self.left_series
-                  for x, y in zip(s["xs"], s["ys"]) if y is not None]
-        allpts += [(sx(x), sry(y)) for s in self.right_series
-                   for x, y in zip(s["xs"], s["ys"]) if y is not None]
-        # ★ 命中计分必须把**线段**也算上，不能只数顶点。
-        #   实测的 bug：只有 2 圈时顶点全在画面左右边缘、候选框内缩 8px 一个都框不住，
-        #   六个候选全得 0 分，min() 按顺序取了右上角 —— 而两点连成的直线横扫整幅图，
-        #   正好从那个框里穿过，图例就压在线上。一句话：点少的时候，点代表不了线。
-        segs: list[tuple[float, float, float, float]] = []
-        for s in self.left_series:
-            pts = [(sx(x), sly(y)) for x, y in zip(s["xs"], s["ys"]) if y is not None]
-            segs += [(a[0], a[1], b[0], b[1]) for a, b in zip(pts, pts[1:])]
-        for s in self.right_series:
-            pts = [(sx(x), sry(y)) for x, y in zip(s["xs"], s["ys"]) if y is not None]
-            segs += [(a[0], a[1], b[0], b[1]) for a, b in zip(pts, pts[1:])]
-        note_rect = None
-        if self.notes:
-            nw = max(self._w(n) for n in self.notes) * (FS_NOTE * 0.46) + 28
-            nh = len(self.notes) * (FS_NOTE + 13) + 20
-            note_rect = (px0 + 16, py1 + 14, nw, nh)
-        def _hits(bx, by):
-            n = sum(1 for x, y in allpts
-                    if bx <= x <= bx + LG_W and by <= y <= by + LG_H)
-            n += sum(1 for sg in segs
-                     if _seg_hits_rect(sg[0], sg[1], sg[2], sg[3],
-                                       bx, by, LG_W, LG_H))
-            # 和"测试条件文字框"有交叠就直接排除（给个巨大的惩罚值）
-            if note_rect:
-                nx, ny, nw, nh = note_rect
-                if bx < nx + nw and nx < bx + LG_W and by < ny + nh and ny < by + LG_H:
-                    n += 10 ** 6
-            return n
-        lx0, ly0 = min(corners, key=lambda c: _hits(*c))
-        # 六个候选各自的命中数（诊断与测试用）：挑出来的必须是最小的那个，
-        # 而且"最小也压线"这件事要看得见 —— 不然只能靠肉眼盯图。
-        self.legend_scores = sorted((_hits(*c), c) for c in corners)
-        self.legend_hits = self.legend_scores[0][0]
-        # 图例先铺一层半透明白底：万一还是落在线上，线从文字中间穿过去会很难读。
-        # 半透明而不是纯白 —— 压住的是曲线，透一点能看出下面有东西，不会以为那里没数据。
-        o.append(f'<rect x="{lx0}" y="{ly0}" width="{LG_W}" height="{LG_H}" rx="7" '
-                 f'fill="#ffffff" fill-opacity="0.85"/>')
-        for i, (lab, col, mk) in enumerate(lg):
-            lx, ly = lx0 + 12, ly0 + 22 + i * 32
-            o.append(f'<path d="M {lx},{ly} L {lx+30},{ly}" stroke="{col}" '
-                     f'stroke-width="2"/>')
-            o.append(self._marker(lx + 15, ly, col, mk))
-            o.append(f'<text x="{lx+44}" y="{ly+6}" font-size="{FS_LEGEND}">{esc(lab)}</text>')
-
-        # ---- 箭头注释 ----
-        if self.anno:
-            ax, ay = sx(self.anno["src"][0]), sly(self.anno["src"][1])
-            tx, ty = sx(self.anno["dst"][0]), sly(self.anno["dst"][1])
-            x1a, y1a = tx, ty
-            x2a, y2a = ax, ay
-            o.append(f'<line x1="{x2a:.1f}" y1="{y2a:.1f}" x2="{x1a:.1f}" y2="{y1a:.1f}" '
-                     f'stroke="#777" stroke-width="1.4"/>')
-            ang = math.atan2(y1a - y2a, x1a - x2a)
-            for d in (2.7, -2.7):
-                o.append(f'<line x1="{x1a:.1f}" y1="{y1a:.1f}" '
-                         f'x2="{x1a-13*math.cos(ang+d):.1f}" '
-                         f'y2="{y1a-13*math.sin(ang+d):.1f}" '
-                         f'stroke="#777" stroke-width="1.4"/>')
-            n = len(self.anno["text"])
-            for i, t in enumerate(self.anno["text"]):
-                # 第一行要在最上面：所以倒着排（i=0 给最高那行）
-                o.append(f'<text x="{x2a:.1f}" y="{y2a-10-(n-1-i)*(FS_ANNO+7):.1f}" font-size="{FS_ANNO}" '
-                         f'text-anchor="middle">{esc(t)}</text>')
-
-        # ---- 图注（画布下方，绘图区之外）----
-        # ⚠ 开头的行走警告色 —— 图会脱离网页被贴进报告，警告必须跟着图走。
-        for i, line in enumerate(self.caption):
-            fill = f' fill="{C_WARN}"' if line.startswith("⚠") else ""
-            o.append(f'<text x="{self.ML}" y="{self.H + 24 + i * cap_step}" '
-                     f'font-size="{FS_NOTE}"{fill}>{esc(line)}</text>')
-
-        o.append("</g></svg>")
-        return "\n".join(o)
-
-    @staticmethod
-    def _w(s: str) -> int:
-        """粗略算中文/英文混排的显示宽度（中文按 2 个字符算）。"""
-        return sum(2 if ord(c) > 0x2E80 else 1 for c in s)
-
-    @staticmethod
-    def _marker(x: float, y: float, color: str, kind: str, scale: float = 1.0) -> str:
-        if scale <= 0:
-            return ""
-        if kind == "square":
-            q = SQ * scale
-            return (f'<rect x="{x-q/2:.1f}" y="{y-q/2:.1f}" width="{q:.1f}" '
-                    f'height="{q:.1f}" fill="#ffffff" stroke="{color}" '
-                    f'stroke-width="{1.9*scale:.2f}"/>')
-        return (f'<circle cx="{x:.1f}" cy="{y:.1f}" r="{R_MARK*scale:.2f}" '
-                f'fill="#ffffff" stroke="{color}" stroke-width="{1.9*scale:.2f}"/>')
 
 
 # ---------------------------------------------------------------------------
@@ -656,7 +387,7 @@ def load_detail(path: Path) -> list[dict]:
 # 报告参考图（2026-10-01）：长循环 / 倍率 / 首效 V-Q / 平均电压 / dQ-dV
 #
 # 每个函数只接**数据**（不接路径）—— 路径的活归 CLI，测试直接喂合成数据。
-# 全部基于同一套 CycleChart，保证五张图风格一致（字体、轴、图例、图注）。
+# 全部基于同一套 ChartSpec，再由 figures_mpl 统一渲染，保证六张图风格一致。
 # ---------------------------------------------------------------------------
 
 # 多系列调色板（参考图里 Baseline/PBSF 那种双样品对比，以及 dQ/dV 的圈数渐变）
@@ -721,7 +452,7 @@ def cycle_color(label: str, i: int, n: int = 5, idx: int = 0,
 
 
 def chart_long_cycle(title: str, cells: list[dict],
-                     mass_g: float | None = None) -> CycleChart:
+                     mass_g: float | None = None) -> ChartSpec:
     """参考图一（长循环）**对比版**：多个样品的充/放容量（左轴）＋库仑效率（右轴）。
 
     cells: [{"label": 样品名, "cs": cycles_of / cycles_of_detail 的输出}, …]
@@ -733,7 +464,7 @@ def chart_long_cycle(title: str, cells: list[dict],
     use_sp = mass_g is not None
     kc, kd = ("chg_sp", "dis_sp") if use_sp else ("chg", "dis")
     ylab = "放电比容量 (mAh g⁻¹)" if use_sp else "容量 (mAh)"
-    fig = CycleChart(title, ylab, "库仑效率 (%)")
+    fig = ChartSpec(title, ylab, "库仑效率 (%)")
     # ★ 画图时只剔除“异常显示点”，原始 CSV/报告数值都不动：
     #   按每颗电芯正常容量的中位数做自适应上限，避免把整根纵轴拉爆；
     #   真机 10-2 的充电容量曾到 28,542 mAh/g、CE 到 10,691%（过充/工步异常）。
@@ -811,7 +542,7 @@ def cycle_rates(steps: list[dict],
 
 
 def chart_rate(title: str, cells: list[dict],
-               mass_g: float | None = None) -> CycleChart:
+               mass_g: float | None = None) -> ChartSpec:
     """参考图二（倍率）**对比版**：各样品的阶梯容量曲线叠加。
 
     cells: [{"label", "cs", "rates"}] —— rates 是该样品的倍率标签列表
@@ -823,7 +554,7 @@ def chart_rate(title: str, cells: list[dict],
     """
     kd = "dis_sp" if mass_g is not None else "dis"
     ylab = "放电比容量 (mAh g⁻¹)" if mass_g is not None else "放电容量 (mAh)"
-    fig = CycleChart(title, ylab, "", x_label="循环号")
+    fig = ChartSpec(title, ylab, "", x_label="循环号")
     span_ys: list[float] = []
     for i, cell in enumerate(cells):
         color = cmp_color(cell.get("label", ""), i, cell.get("role"))
@@ -932,7 +663,7 @@ def vq_curves(detail_rows: list[dict],
 
 
 def chart_vq(title: str, cells: list[dict],
-             mass_g: float | None = None) -> CycleChart:
+             mass_g: float | None = None) -> ChartSpec:
     """参考图三（首效）**对比版**：各样品首圈充/放电 电压-比容量曲线，图例各标 ICE。
 
     cells: [{"label", "curves"}] —— curves 是 vq_curves() 的返回
@@ -943,7 +674,7 @@ def chart_vq(title: str, cells: list[dict],
     """
     use_sp = mass_g is not None
     k = 1.0 / mass_g if use_sp else 1.0
-    fig = CycleChart(title, "电压 (V)", "",
+    fig = ChartSpec(title, "电压 (V)", "",
                      x_label="比容量 (mAh·g⁻¹)" if use_sp else "容量 (mAh)")
     for i, cell in enumerate(cells):
         color = cmp_color(cell.get("label", ""), i, cell.get("role"))
@@ -959,13 +690,13 @@ def chart_vq(title: str, cells: list[dict],
     return fig
 
 
-def chart_avgv(title: str, cells: list[dict]) -> CycleChart:
+def chart_avgv(title: str, cells: list[dict]) -> ChartSpec:
     """参考图四（平均电压）**对比版**：各样品的充/放电平均电压 vs 圈号。
 
     平均电压 = 该圈能量 ÷ 该圈容量（mWh ÷ mAh = V）。
     cs 来自 cycles_of / cycles_of_detail。
     """
-    fig = CycleChart(title, "平均电压 (V)", "", x_label="循环号")
+    fig = ChartSpec(title, "平均电压 (V)", "", x_label="循环号")
     for i, cell in enumerate(cells):
         color = cmp_color(cell.get("label", ""), i, cell.get("role"))
         lab = cell["label"]
@@ -1026,13 +757,13 @@ def dqdv_curve(points: list[tuple[float, float]],
 
 
 def chart_dqdv(title: str, cells: list[dict],
-               y_label: str = "dQ/dV (mAh V⁻¹)") -> CycleChart:
+               y_label: str = "dQ/dV (mAh V⁻¹)") -> ChartSpec:
     """参考图五（dQ/dV）**对比版**：每样品一条代表圈的 dQ/dV 曲线，按样品配色。
 
     cells: [{"label", "curves": {圈号: dqdv_curve() 的返回}}] ——
     每样品取**圈号最小**的那条（调用方把想对比的圈放进 curves 即可）。
     """
-    fig = CycleChart(title, y_label, "", x_label="电压 (V)")
+    fig = ChartSpec(title, y_label, "", x_label="电压 (V)")
     for i, cell in enumerate(cells):
         color = cmp_color(cell.get("label", ""), i, cell.get("role"))
         cycs = sorted(cell.get("curves", {}))
@@ -1046,7 +777,7 @@ def chart_dqdv(title: str, cells: list[dict],
     return fig
 
 
-def chart_dqdv_branch(title: str, cells: list[dict], branch: str = "dis") -> CycleChart:
+def chart_dqdv_branch(title: str, cells: list[dict], branch: str = "dis") -> ChartSpec:
     """dQ/dV **单分支**对比图 —— 报告的图 4（放电分支）与图 5（充电分支）分开出。
 
     cells: [{"label", "dqdv": {"chg": dqdv_curve(充电点), "dis": dqdv_curve(放电点)}}]
@@ -1056,7 +787,7 @@ def chart_dqdv_branch(title: str, cells: list[dict], branch: str = "dis") -> Cyc
     报告正文（S34A）也要求"分放电分支与充电分支分别写主峰位置"。
     """
     br_name = "放电分支" if branch == "dis" else "充电分支"
-    fig = CycleChart(title, "dQ/dV (mAh V⁻¹)", "", x_label="电压 (V)")
+    fig = ChartSpec(title, "dQ/dV (mAh V⁻¹)", "", x_label="电压 (V)")
     for i, cell in enumerate(cells):
         color = cmp_color(cell.get("label", ""), i, cell.get("role"))
         dq = cell.get("dqdv", {}).get(branch, [])
@@ -1130,7 +861,7 @@ def curve_peaks(pts: list[tuple[float, float]], want: int,
 
 def chart_dqdv_sample(title: str, cell: dict,
                       y_label: str = "dQ/dV (mAh V⁻¹)",
-                      reduction_positive: bool = True, idx: int = 0) -> CycleChart:
+                      reduction_positive: bool = True, idx: int = 0) -> ChartSpec:
     """**一个样品一张**的 dQ/dV 图：同圈的氧化(充电)与还原(放电)画在同一幅里，
     不同圈用一族色（`PALETTE_DQDV` 由浅到深）区分 —— 就是参考图五的样子。
 
@@ -1140,7 +871,7 @@ def chart_dqdv_sample(title: str, cell: dict,
     提示词体系 S34A 明确写"正峰为还原即离子嵌入、负峰为氧化即离子脱出"，
     而 dqdv_curve 按 ΣdV 符号算出来充电为正 —— 不翻的话正文和图会互相打脸。
     """
-    fig = CycleChart(title, y_label, "", x_label="电压 (V)")
+    fig = ChartSpec(title, y_label, "", x_label="电压 (V)")
     dm = cell.get("dqdv_multi") or {}
     # 两个分支乘同一个符号：原本"充电为正、放电为负"，乘 -1 就变成
     # "放电(还原/嵌入)为正、充电(氧化/脱出)为负"。
@@ -1351,6 +1082,10 @@ def main() -> int:
                    help="标称容量（mAh）—— 倍率图把电流换算成 C 倍率用；不给则标 mA")
     p.add_argument("--max-cycles", type=int, default=0, help="只画前 N 圈，0=全部")
     args = p.parse_args()
+
+    # 命令行独立出图也走同一套 matplotlib 渲染层（旧 SVG 引擎已删除）。
+    import figures_mpl
+    figures_mpl.install()
 
     data = Path(args.data_dir)
     out = Path(args.out)

@@ -1332,6 +1332,8 @@ def main() -> int:
     print("⑦ 指定刻度：1/10/50/100/200/300（用户点名的圈号）")
     print(BAR)
     import figures as F
+    import figures_mpl
+    figures_mpl.install()
     cs = [dict(cycle=i, chg=1.0, dis=0.9, ce=90.0, ee=90.0, chg_eng=2.0,
                dis_eng=1.8, retention=100.0, dcir_mohm=None) for i in range(1, 6)]
     fig = F.chart_long_cycle("t", [{"label": "A", "cs": cs}])

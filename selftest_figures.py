@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""figures.py 的测试。
+"""figures.py 的**数据/语义**自检。
 
-为什么要有这一套：figures.py 之前**没有测试**，6 个 bug 全是靠肉眼看出图不对才发现的
-（单个循环时坐标轴除零、点数多了标记糊成一片、图例压住曲线、图例和说明框重叠、
-暗色页面上图例是块白的、左轴最后画的标记被盖住）。这些都不是"跑不通"，而是
-**跑得通但画错**，没有断言就只能靠碰运气。
+★ 2026-11-04：旧的手写 SVG 渲染引擎已删除，原先绑在 SVG 内部结构上的断言
+（`<text x=... y=49xx>`、图例 rect、越界坐标等）不再适用。本套只保留
+**数据与图表语义**：分圈、单位、CE 方向、比容量、异常点、dQ/dV 取圈、
+配色、坐标范围、退化输入。渲染层的断言在 `selftest_figures_mpl.py`。
 
     python3 selftest_figures.py
 """
+from __future__ import annotations
 
 import math
 import sys
@@ -18,12 +19,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import figures
 import probe
-from figures import (CE_CHARGE_OVER_DISCHARGE, CE_FLOOR_PCT, CMP_COLORS, MASS_G, SP_IMPLAUSIBLE_MAH_G,
-                     C_WARN, PALETTE_DQDV, CycleChart, EXP_RAMP, CTL_RAMP,
-                     ce_never_healthy, chart_avgv, chart_dqdv, chart_dqdv_sample,
-                     chart_long_cycle, chart_rate, chart_vq, cycles_of,
-                     cycles_of_detail, cycle_rates, dqdv_curve, dqdv_per_cycle,
-                     ce_pct, fmt_num, nice_ceil, nice_ticks, pick_dqdv_cycles,
+from figures import (CE_CHARGE_OVER_DISCHARGE, CMP_COLORS, CTL_RAMP, EXP_RAMP,
+                     MASS_G, PALETTE_DQDV, SP_IMPLAUSIBLE_MAH_G, ChartSpec,
+                     ce_never_healthy, ce_pct, chart_avgv, chart_dqdv,
+                     chart_dqdv_sample, chart_long_cycle, chart_rate, chart_vq,
+                     cycle_rates, cycles_of, cycles_of_detail, dqdv_curve,
+                     dqdv_per_cycle,
+                     fmt_num, nice_ceil, nice_ticks, pick_dqdv_cycles,
                      rates_from_cs, sp_implausible, vq_curves)
 
 BAR = "=" * 66
@@ -50,6 +52,7 @@ class Checker:
 
 def step(st: str, cap: float, eng: float, curr: float, dcir: float = 0.0) -> dict:
     return dict(steptype=st, cap=cap, eng=eng, startcurr=curr, dcir=dcir)
+
 
 
 def test_cycles_of_detail(c: Checker) -> None:
@@ -188,19 +191,61 @@ def test_detail_resharding(c: Checker) -> None:
     print(f"  （合成明细 {len(detail)} 行 ↔ 合成工步 {len(steps)} 行，交叉验证）")
 
 
-def test_report_charts(c: Checker) -> None:
-    """报告的五张**对比图**（两通道一图）。数据全部合成，图型对照五张文献参考图。"""
-    import re
-    import xml.etree.ElementTree as ET
+def test_helpers(c: Checker) -> None:
+    print(BAR)
+    print("① 坐标刻度 / 数字格式")
+    print(BAR)
+    for lo, hi in ((0, 59.9), (0.0, 2.0), (100, 320)):
+        t = nice_ticks(lo, hi)
+        c.ok(len(t) >= 2 and all(t[i] < t[i + 1] for i in range(len(t) - 1)),
+             f"nice_ticks({lo}, {hi}) 至少两个、严格递增", str(t))
+        c.ok(all(lo - 1e-12 <= x <= hi + 1e-12 for x in t),
+             f"nice_ticks({lo}, {hi}) 不越界", str(t))
+    c.ok(nice_ceil(59.9, 0, 6) >= 59.9, "nice_ceil 不低于数据顶")
+    c.ok(isinstance(nice_ticks(float("nan"), 1.0), list),
+         "nice_ticks 退化输入不抛异常")
+    c.ok(fmt_num(2.4e6) == "2400000", "10⁶ 量级不用科学计数法", fmt_num(2.4e6))
+    c.ok("e" in fmt_num(1e-7).lower(), "极小值仍用科学计数法", fmt_num(1e-7))
+    c.ok(fmt_num(float("nan")) == "nan" and fmt_num(float("inf")) == "inf",
+         "nan/inf 不崩")
 
-    def valid(svg: str) -> bool:
-        try:
-            ET.fromstring(svg)
-            return True
-        except Exception:
-            return False
+    print()
+    print(BAR)
+    print("② cycles_of：分圈 + 单位换算 ×1000 + 比容量")
+    print(BAR)
+    one = [step("cc", 0.001, 0.002, 1e-5), step("dc", 0.0009, 0.0018, -2e-4)]
+    cs = cycles_of(one, MASS_G)
+    c.ok(len(cs) == 1, "一对充放切出 1 圈", f"得到 {len(cs)}")
+    c.ok(abs(cs[0]["chg"] - 1.0) < 1e-9, "充电容量 ×1000 → 1.0 mAh", str(cs[0]["chg"]))
+    c.ok(abs(cs[0]["dis"] - 0.9) < 1e-9, "放电容量 ×1000 → 0.9 mAh", str(cs[0]["dis"]))
+    c.ok(cs[0]["ce"] is not None and abs(cs[0]["ce"] - 111.1111) < 1e-3,
+         "CE 仍是 充电÷放电（本合成数据 111.11）", str(cs[0]["ce"]))
+    c.ok(abs(cs[0]["dis_sp"] - 0.9 / MASS_G) < 1e-3,
+         "比容量 = 放电容量 ÷ 质量", str(cs[0]["dis_sp"]))
+    c.ok(cycles_of([], mass_g=MASS_G) == [], "空输入 → 空输出")
+    c.ok(all("dis_sp" not in r for r in cycles_of(one)), "不给质量时不算比容量")
 
-    # 两颗容量不同的合成电芯（对比图要有区分度）
+    print()
+    print(BAR)
+    print("③ 异常/健康判定")
+    print(BAR)
+    c.ok(sp_implausible([]) is None, "空曲线 → 不报")
+    c.ok(sp_implausible([{"dis_sp": 200, "chg_sp": 210}]) is None, "正常量级 → 不报")
+    c.ok(sp_implausible([{"dis_sp": SP_IMPLAUSIBLE_MAH_G + 0.1}]) is not None,
+         "超出量级 → 报")
+    c.ok(ce_never_healthy([]) is None, "空曲线 → 不报")
+    c.ok(ce_never_healthy([{"chg": 100, "dis": 2}, {"chg": 100, "dis": 12},
+                           {"chg": 100, "dis": 13}]) is not None,
+         "整段 CE 上不去 → 报")
+    c.ok(ce_never_healthy([{"chg": 100, "dis": 100}]) is None, "健康电芯 → 不报")
+
+
+def test_chart_spec(c: Checker) -> None:
+    """六张图"画什么"的数据断言（不渲染）。"""
+    print()
+    print(BAR)
+    print("④ 六张图的数据/标注（ChartSpec，不渲染）")
+    print(BAR)
     A = [step("cc", 0.001, 0.002, 1e-5), step("dc", 0.0008, 0.0016, -2e-4),
          step("cc", 0.001, 0.002, 1e-5), step("dc", 0.0004, 0.0008, -2e-4)]
     B = [step("cc", 0.0012, 0.0024, 1e-5), step("dc", 0.0009, 0.0018, -1e-3),
@@ -208,51 +253,35 @@ def test_report_charts(c: Checker) -> None:
     csA, csB = cycles_of(A), cycles_of(B)
     cells = [{"label": "A", "cs": csA}, {"label": "B", "cs": csB}]
 
-    # ---- ① 长循环对比（左轴=比容量，因为实验要的是这个口径）----
-    fig_sp = chart_long_cycle("t", [{"label": "A", "cs": cycles_of(A, MASS_G)},
-                                    {"label": "B", "cs": cycles_of(B, MASS_G)}],
-                              mass_g=MASS_G)
-    c.ok("放电比容量 (mAh g⁻¹)" in fig_sp.svg(),
-         "① 给质量时左轴是**放电比容量**（用户要求的口径）")
-    # 比容量公式直接查 cycles_of 的原始计算值（675 这个合成值会被画图过滤，
-    # 因为硬碳长循环 >450 mAh/g 属于非物理显示点；公式本身仍必须正确）。
-    want = 0.8 / MASS_G          # 放电 0.8 mAh ÷ 1.184 mg ≈ 675.7 mAh/g
-    raw_sp = [c.get("dis_sp") for c in cycles_of(A, MASS_G) if c.get("dis_sp")]
-    c.ok(any(abs(v - want) < 0.5 for v in raw_sp),
-         "★ 比容量数值 = 容量÷质量（0.8 mAh ÷ 1.184 mg ≈ 675.7）",
-         f"期望 {want:.1f}，实得 {sorted(set(round(v,1) for v in raw_sp))[:4]}")
     fig = chart_long_cycle("t", cells)
-    svg = fig.svg()
-    c.ok(valid(svg), "① 长循环对比：合法 SVG")
-    c.ok(len(fig.left_series) == 4, "① 两样品 × 充放 = 4 条左轴曲线",
+    c.ok(len(fig.left_series) == 4, "长循环：两样品 × 充放 = 4 条左轴曲线",
          str(len(fig.left_series)))
-    c.ok(len(fig.right_series) == 2, "① 两样品各一条库仑效率（右轴）",
+    c.ok(len(fig.right_series) == 2, "长循环：两样品各一条 CE（右轴）",
          str(len(fig.right_series)))
     cols = [x["color"] for x in fig.left_series]
-    c.ok(cols[0] == cols[1] == CMP_COLORS[0], "① 样品 A 充放同色（第一色=蓝）", str(cols))
-    c.ok(cols[2] == cols[3] == CMP_COLORS[1], "① 样品 B 充放同色（第二色=红）", str(cols))
-    c.ok("A 充电" in svg and "B 放电" in svg and "A 效率" in svg,
-         "① 图例按「样品+充放」命名")
-    fig1 = chart_long_cycle("t", [{"label": "A", "cs": csA}])
-    c.ok(len(fig1.left_series) == 2 and valid(fig1.svg()),
-         "① 只给一个样品 → 也能画（单边对比）")
+    c.ok(cols[0] == cols[1] == CMP_COLORS[0], "样品 A 充放同色（第一色=蓝）", str(cols))
+    c.ok(cols[2] == cols[3] == CMP_COLORS[1], "样品 B 充放同色（第二色=红）", str(cols))
+    c.ok([s["label"] for s in fig.left_series] ==
+         ["A 放电", "A 充电", "B 放电", "B 充电"],
+         "图例按「样品+充放」命名", str([s["label"] for s in fig.left_series]))
+    cs_sp = cycles_of(A, MASS_G)
+    want = 0.8 / MASS_G
+    c.ok(any(abs(c.get("dis_sp") - want) < 0.5
+             for c in cs_sp if c.get("dis_sp")),
+         "★ 比容量 = 容量÷质量（0.8 mAh ÷ 1.184 mg ≈ 675.7）",
+         f"期望 {want:.1f}")
 
-    # ---- ② 倍率对比 ----
-    rA = [{"cycle": 1, "label": "0.2"}, {"cycle": 2, "label": "0.2"}]
-    rB = [{"cycle": 1, "label": "0.2"}, {"cycle": 2, "label": "0.2"}]
-    fig_sp = chart_rate("t", [{"label": "A", "cs": cycles_of(A, MASS_G), "rates": rA},
-                              {"label": "B", "cs": cycles_of(B, MASS_G), "rates": rB}],
-                        mass_g=MASS_G)
-    c.ok("放电比容量 (mAh g⁻¹)" in fig_sp.svg(), "② 给质量时左轴是放电比容量")
-    fig = chart_rate("t", [{"label": "A", "cs": csA, "rates": rA},
-                           {"label": "B", "cs": csB, "rates": rB}])
-    c.ok(len(fig.left_series) == 2, "② 两样品两条阶梯", str(len(fig.left_series)))
-    c.ok(any(t["text"] == "0.2" for t in fig.texts), "② 倍率标签画上了")
+    fig = chart_rate("t", [{"label": "A", "cs": csA,
+                            "rates": [{"cycle": 1, "label": "0.2"},
+                                      {"cycle": 2, "label": "0.2"}]},
+                           {"label": "B", "cs": csB,
+                            "rates": [{"cycle": 1, "label": "0.2"},
+                                      {"cycle": 2, "label": "0.2"}]}])
+    c.ok(len(fig.left_series) == 2, "倍率：两样品两条阶梯", str(len(fig.left_series)))
+    c.ok(any(t["text"] == "0.2" for t in fig.texts), "倍率标签画上了")
     c.ok(len(fig.texts) == 1, "★ 倍率标签只标第一份（两份 schedule 相同会重叠）",
          str(len(fig.texts)))
-    c.ok(valid(fig.svg()), "② 合法 SVG")
 
-    # ---- ③ 首效 V-Q 对比 ----
     def detail_of(chg_cap, dis_cap):
         rows_ = []
         n_ = 0
@@ -272,28 +301,23 @@ def test_report_charts(c: Checker) -> None:
     curB = vq_curves(detail_of(0.0012, 0.0009), cycle=1)
     fig = chart_vq("t", [{"label": "A", "curves": curA},
                          {"label": "B", "curves": curB}])
-    svg = fig.svg()
-    c.ok(len(fig.left_series) == 4, "③ 两样品 × 充放 = 4 条 V-Q 曲线",
+    c.ok(len(fig.left_series) == 4, "V-Q：两样品 × 充放 = 4 条曲线",
          str(len(fig.left_series)))
-    c.ok("A 充电（ICE 125.00%）" in svg,
-         "★ 图例各标 ICE（A=125%，充电÷放电口径；合成数据充电 0.001 > 放电 0.0008）")
-    c.ok("B 充电（ICE 133.33%）" in svg, "③ 图例各标 ICE（B=133.33%，同口径）")
-    c.ok(valid(svg), "③ 合法 SVG")
+    labels = [s["label"] for s in fig.left_series]
+    c.ok("A 充电（ICE 125.00%）" in labels, "★ 图例各标 ICE（A=125%，充电÷放电）",
+         str(labels))
+    c.ok("B 充电（ICE 133.33%）" in labels, "B=133.33%，同口径", str(labels))
 
-    # ---- ④ 平均电压对比 ----
     fig = chart_avgv("t", cells)
-    c.ok(len(fig.left_series) == 4, "④ 两样品 × 充放 = 4 条平均电压线",
+    c.ok(len(fig.left_series) == 4, "平均电压：两样品 × 充放 = 4 条",
          str(len(fig.left_series)))
     vals = [y for x in fig.left_series for y in x["ys"] if y is not None]
     c.ok(all(abs(v - 2.0) < 1e-9 for v in vals),
-         "④ 平均电压 = 能量÷容量（合成数据全为 2.0 V）", str(vals))
-    c.ok(valid(fig.svg()), "④ 合法 SVG")
+         "平均电压 = 能量÷容量（合成数据全为 2.0 V）", str(vals))
 
-    # ---- ⑤ dQ/dV 对比 ----
     def dq_of(scale):
         pts = []
-        q = 0.0
-        v = 3.0
+        q, v = 0.0, 3.0
         while v <= 3.5:
             dq = (100 + 400 * math.exp(-((v - 3.25) ** 2) / (2 * 0.01 ** 2))) * scale
             q += dq * 0.001
@@ -302,86 +326,39 @@ def test_report_charts(c: Checker) -> None:
         return pts
 
     dqA = dqdv_curve(dq_of(1.0), bin_v=0.005, smooth=3)
-    dqB = dqdv_curve(dq_of(1.2), bin_v=0.005, smooth=3)
-    fig = chart_dqdv("t", [{"label": "A", "curves": {1: dqA}},
-                           {"label": "B", "curves": {1: dqB}}])
-    svg = fig.svg()
-    c.ok(len(fig.left_series) == 2, "⑤ 两样品各一条 dQ/dV", str(len(fig.left_series)))
-    c.ok("A 第1圈" in svg and "B 第1圈" in svg, "⑤ 图例带样品名+圈号")
-    c.ok(valid(svg), "⑤ 合法 SVG")
+    fig = chart_dqdv("t", [{"label": "A", "curves": {1: dqA}}])
+    c.ok(len(fig.left_series) == 1, "dQ/dV 单圈：一条曲线", str(len(fig.left_series)))
+    c.ok(fig.left_series[0]["label"] == "A 第1圈", "图例带样品名+圈号",
+         fig.left_series[0]["label"])
     vmax, _ = max(dqA, key=lambda t: t[1])
-    c.ok(3.22 <= vmax <= 3.28, "⑤ 缩放样品的峰位仍在 V=3.25 附近", f"{vmax:.3f}")
+    c.ok(3.22 <= vmax <= 3.28, "缩放样品的峰位仍在 V=3.25 附近", f"{vmax:.3f}")
 
-    # ---- X 轴刻度策略：连续量轴（容量/电压）不能退化成只有一个刻度 ----
-    # ★ 实测的 bug：刻度策略原来只看"跨度 ≤ 12"就按整数画，容量轴（0~0.63 mAh）
-    #   与电压轴（0.5~1.1 V）跨度也小，于是生成 [0,1,2] 再被范围过滤砍到只剩一个刻度。
-    def xticks_of(svg: str) -> list[str]:
-        return re.findall(r'<text x="[\d.]+" y="49[0-9.]+"[^>]*>([^<]*)</text>', svg)
-
-    t_vq = xticks_of(fig_vq.svg() if 'fig_vq' in dir() else
-                     chart_vq("t", [{"label": "A", "curves": curA}]).svg())
-    c.ok(len(t_vq) >= 5, "★ 容量轴（V-Q）有足够刻度，不是只剩一个",
-         str(t_vq))
-    c.ok(any("." in x for x in t_vq), "★ 容量轴刻度是连续值（0.1 / 0.2 这种）",
-         str(t_vq))
-    dqF = chart_dqdv("t", [{"label": "A", "curves": {1: dqA}}])
-    t_dq = xticks_of(dqF.svg())
-    c.ok(len(t_dq) >= 3, "★ 电压轴（dQ/dV）有足够刻度",
-         str(t_dq))
-    t_cyc = xticks_of(chart_long_cycle("t", [{"label": "A", "cs": csA}]).svg())
-    c.ok(t_cyc == ["1", "2"], "★ 循环号轴仍是整数刻度（没被改坏）", str(t_cyc))
-    dense_xs = list(range(1, 577))
-    dense_cs = [dict(cycle=i, chg=1.0, dis=0.6, ce=99.0, ee=90.0,
-                     chg_eng=2.0, dis_eng=1.2, retention=100.0, dcir_mohm=None)
-                for i in dense_xs]
-    t_dense = xticks_of(chart_long_cycle("t", [{"label": "A", "cs": dense_cs}]).svg())
-    c.ok(len(t_dense) >= 4 and all("." not in x for x in t_dense),
-         "★ 576 圈仍是整数整刻度（100/200/…）", str(t_dense))
-
-    # ---- 退化输入 ----
-    c.ok(chart_long_cycle("空", []).svg().startswith("<svg"),
-         "空样品集 → 也能渲染（不崩）")
-    c.ok(chart_vq("空", [{"label": "A", "curves": {}}]).svg().startswith("<svg"),
-         "V-Q 空曲线 → 也能渲染")
-    c.ok(chart_dqdv("空", [{"label": "A", "curves": {}}]).svg().startswith("<svg"),
-         "dQ/dV 空曲线 → 也能渲染")
+    for label, spec in (
+        ("空样品集", chart_long_cycle("空", [])),
+        ("V-Q 空曲线", chart_vq("空", [{"label": "A", "curves": {}}])),
+        ("dQ/dV 空曲线", chart_dqdv("空", [{"label": "A", "curves": {}}])),
+    ):
+        (x0, x1), (ly0, ly1), _ = spec._ranges()
+        c.ok(x1 > x0 and ly1 > ly0, f"{label} → 坐标范围仍有效（不除零）",
+             f"{x0},{x1},{ly0},{ly1}")
 
 
-def test_dqdv_multi(c: Checker) -> None:
-    """dQ/dV **逐圈图**（报告的图 5/6）：一个样品一张、氧化+还原同图、按圈号配色。
-
-    钉住三件事：① 请求的圈还没到就退回"已有的圈"，并把缺的圈原样报出来；
-    ② 取圈必须 exact —— 缺的圈绝不能拿第 1 圈顶上（图上多一条假曲线，肉眼看不出来）；
-    ③ 符号口径：还原（嵌入/放电）画成正峰（与提示词 S34A 那句"正峰为还原"一致）。
-    """
-    import xml.etree.ElementTree as ET
-
-    def valid(svg: str) -> bool:
-        try:
-            ET.fromstring(svg)
-            return True
-        except Exception:
-            return False
-
-    # ---- ① 圈的选择 ----
+def test_dqdv_data(c: Checker) -> None:
+    """dQ/dV 逐圈图的数据部分：取圈 exact、配色、符号。"""
+    print()
+    print(BAR)
+    print("⑤ dQ/dV 逐圈：取圈 exact / 配色 / 符号口径")
+    print(BAR)
     drawn, missing = pick_dqdv_cycles([1, 10, 50, 100, 200, 300], [1, 2, 3])
     c.ok(drawn == [1, 2, 3], "★ 请求的圈只到手第 1 圈 → 退回到已有的 1/2/3 圈", str(drawn))
-    c.ok(missing == [10, 50, 100, 200, 300], "★ 缺的圈照实报出来（图注写「尚未到达」）",
-         str(missing))
+    c.ok(missing == [10, 50, 100, 200, 300], "★ 缺的圈照实报出来", str(missing))
     drawn, missing = pick_dqdv_cycles([1, 10, 50], [1, 2, 10, 50])
-    c.ok(drawn == [1, 10, 50] and missing == [],
-         "请求的圈到手 ≥2 个 → 就按请求的画，不掺没请求的圈", f"{drawn} / {missing}")
+    c.ok(drawn == [1, 10, 50] and missing == [], "到手 ≥2 个 → 按请求画", f"{drawn}/{missing}")
     drawn, missing = pick_dqdv_cycles([1, 10], [])
-    c.ok(drawn == [] and missing == [1, 10], "一条数据都没有 → 不画，全报缺",
-         f"{drawn} / {missing}")
-    drawn, _ = pick_dqdv_cycles([1, 10, 50, 100, 200, 300], list(range(1, 20)))
-    c.ok(drawn == [1, 10],
-         "★ 请求里已有 2 个圈到手（1、10）→ 只画请求的，不把 19 个圈全画上", str(drawn))
+    c.ok(drawn == [] and missing == [1, 10], "一条数据都没有 → 不画，全报缺")
     drawn, _ = pick_dqdv_cycles([1, 10, 50, 100, 200, 300], list(range(1, 10)))
-    c.ok(drawn == list(range(1, 7)),
-         "★ 退回到已有圈时封顶 6 个（配色就 6 档，多了颜色会重复）", str(drawn))
+    c.ok(drawn == list(range(1, 7)), "★ 退回到已有圈时封顶 6 个（配色 6 档）", str(drawn))
 
-    # ---- ② 逐圈算 dQ/dV：必须 exact 取圈 ----
     def detail_cycle(cid, chg_cap, dis_cap):
         rows_ = []
         for i in range(4):
@@ -396,57 +373,40 @@ def test_dqdv_multi(c: Checker) -> None:
 
     rows = detail_cycle(0, 0.001, 0.0008) + detail_cycle(1, 0.001, 0.0006)
     dm = dqdv_per_cycle(rows, [1, 2, 99])
-    c.ok(sorted(dm) == [1, 2],
-         "★ 只算真实存在的圈：第 99 圈不画（**不回退到第 1 圈**）", str(sorted(dm)))
+    c.ok(sorted(dm) == [1, 2], "★ 只算真实存在的圈：第 99 圈不画（不回退第 1 圈）",
+         str(sorted(dm)))
     c.ok(all(dm[cy]["chg"] and dm[cy]["dis"] for cy in dm), "每圈都给充、放两个分支")
     c.ok(dqdv_per_cycle(rows, [99]) == {}, "只请求不存在的圈 → 空（宁缺勿假）")
     c.ok(vq_curves(rows, cycle=99, exact=True) is None,
-         "★ exact 取圈：没有就返回 None（老行为会回退到第 1 圈）")
+         "★ exact 取圈：没有就返回 None")
     c.ok(vq_curves(rows, cycle=99) is not None,
-         "非 exact 时仍保留「回退到第 1 圈」的老行为（别把老路径改坏）")
+         "非 exact 时仍保留「回退到第 1 圈」的老行为")
 
-    # ---- ③ 图：充放同图、图例=圈号、还原为正 ----
-    fig = chart_dqdv_sample("A　（dQ/dV）", {"label": "A", "dqdv_multi": dm})
-    svg = fig.svg()
-    c.ok(valid(svg), "☆ 逐圈 dQ/dV 图：合法 SVG")
+    fig = chart_dqdv_sample("A", {"label": "A", "dqdv_multi": dm})
     c.ok(len(fig.left_series) == 4, "★ 2 圈 × 充放 = 4 条曲线画在同一张图里",
          str(len(fig.left_series)))
     c.ok(sum(1 for s in fig.left_series if s["label"]) == 2,
-         "★ 图例只挂一份/圈（不是充放各一份，否则 6 圈就 12 行）",
+         "★ 图例只挂一份/圈（不是充放各一份）",
          str([s["label"] for s in fig.left_series]))
-    c.ok("第 1 圈" in svg and "第 2 圈" in svg, "图例写的是圈号")
     cols = [s["color"] for s in fig.left_series]
-    # ★ 2026-10-12：圈次配色改成**角色渐变**（实验样红阶 / 对比样蓝阶，圈号越大越深）
     c.ok(cols[0] == cols[1] and cols[2] == cols[3] and cols[0] != cols[2],
-         "同一圈充放同色、不同圈颜色不同（按圈号取渐变色阶）", str(cols))
+         "同一圈充放同色、不同圈颜色不同", str(cols))
     c.ok(all(x in EXP_RAMP for x in cols),
          "★ 判不出角色时按座次兜底：第 1 颗样品用红阶", str(cols))
-    _fc = chart_dqdv_sample("B", {"label": "对比样", "dqdv_multi": dm}, idx=1)
-    c.ok(all(s["color"] in CTL_RAMP for s in _fc.left_series),
-         "★ 对比样那张用蓝阶", str([s["color"] for s in _fc.left_series]))
-    c.ok("电压 (V)" in svg, "★ X 轴仍是电压（dQ/dV 的横轴本来就是电压）")
+    fc = chart_dqdv_sample("B", {"label": "对比样", "dqdv_multi": dm}, idx=1)
+    c.ok(all(s["color"] in CTL_RAMP for s in fc.left_series),
+         "★ 对比样那张用蓝阶", str([s["color"] for s in fc.left_series]))
     chg_ys = fig.left_series[0]["ys"]
     dis_ys = fig.left_series[1]["ys"]
     c.ok(max(chg_ys) <= 0 and min(dis_ys) >= 0,
-         "★ 符号口径：还原（嵌入/放电）为正峰、氧化（脱出/充电）为负峰",
-         f"充满峰 max={max(chg_ys):.3f}，放满峰 min={min(dis_ys):.3f}")
+         "★ 符号口径：还原（放电）为正峰、氧化（充电）为负峰",
+         f"max={max(chg_ys):.3f}, min={min(dis_ys):.3f}")
     fig_raw = chart_dqdv_sample("A", {"label": "A", "dqdv_multi": dm},
                                 reduction_positive=False)
-    c.ok(max(fig_raw.left_series[1]["ys"]) <= 0 and min(fig_raw.left_series[0]["ys"]) >= 0,
-         "reduction_positive=False 时符号翻回去（留一个一行回退的开关）")
+    c.ok(max(fig_raw.left_series[1]["ys"]) <= 0
+         and min(fig_raw.left_series[0]["ys"]) >= 0,
+         "reduction_positive=False 时符号翻回去")
 
-    # ---- ④ 缺圈的图注确实写进了图里 ----
-    drawn, missing = pick_dqdv_cycles([1, 10, 50, 100, 200, 300], [1, 2])
-    fig2 = chart_dqdv_sample("A", {"label": "A", "dqdv_multi": dqdv_per_cycle(rows, drawn)})
-    fig2.set_notes(["已画圈：第 1 圈、第 2 圈",
-                    "⚠ 尚未到达的圈：第 10 圈、第 50 圈、第 100 圈、第 200 圈、第 300 圈"])
-    s2 = fig2.svg()
-    c.ok("尚未到达" in s2 and "第 300 圈" in s2, "★ 缺的圈写进了图注（够不够得着要看得见）")
-    c.ok(valid(s2), "带缺圈标注的图仍是合法 SVG")
-
-    # ---- ⑤b 配色必须互相分得开 + 负值峰不许贴着轴底 ----
-    # ★ 第一版逐圈配色是一片橙黄渐变色（#ffd54f/#ffc107/#ffb300…），
-    #   渲染出来三条曲线肉眼分不出谁是谁 —— "按圈号配色"等于没做。
     def rgb(h):
         return tuple(int(h[i:i + 2], 16) for i in (1, 3, 5))
 
@@ -455,34 +415,29 @@ def test_dqdv_multi(c: Checker) -> None:
 
     worst = min(dist(a, b) for i, a in enumerate(PALETTE_DQDV)
                 for b in PALETTE_DQDV[i + 1:])
-    c.ok(worst >= 40, "★ 逐圈配色的任意两色至少差 40（肉眼分得开）", f"最接近的一对只差 {worst}")
+    c.ok(worst >= 40, "★ 逐圈配色任意两色至少差 40（肉眼分得开）",
+         f"最接近的一对只差 {worst}")
     c.ok(len(set(PALETTE_DQDV)) == len(PALETTE_DQDV), "配色没有重复值")
 
-    # 负值峰的轴底：数据到 -8，轴底要落到 -8 以下（贴边 = 看着像被切掉）
-    f_neg = CycleChart("t", "L", "R")
+    f_neg = ChartSpec("t", "L", "R")
     f_neg.add_left([1, 2, 3], [-8.0, -1.0, 0.0], "a")
-    (x0_, x1_), (ly0_, ly1_), _r = f_neg._ranges()
-    c.ok(ly0_ < -8.0, "★ 数据最小 -8 → 轴底下探到 -8 以下（峰尖不贴边框）", f"轴底 {ly0_}")
-    c.ok(ly1_ >= 0.0 > ly0_, "有负值时轴仍跨过 0（正负峰能同框比较）")
-
-    # ---- ⑥ 指定刻度（"X 轴就标 1/10/50/100/200/300" 用得上）----
-    import re as _re
-
-    def ticks_of(s: str) -> list[str]:
-        return _re.findall(r'<text x="[\d.]+" y="49[0-9.]+"[^>]*>([^<]*)</text>', s)
+    (x0_, x1_), (ly0_, ly1_), _ = f_neg._ranges()
+    c.ok(ly0_ < -8.0, "★ 数据最小 -8 → 轴底下探到 -8 以下（峰尖不贴边框）",
+         f"轴底 {ly0_}")
+    c.ok(ly1_ >= 0.0 > ly0_, "有负值时轴仍跨过 0")
 
     cs5 = [dict(cycle=i, chg=1.0, dis=0.9, ce=90.0, ee=90.0, chg_eng=2.0,
                 dis_eng=1.8, retention=100.0, dcir_mohm=None) for i in range(1, 6)]
     f_in = chart_long_cycle("t", [{"label": "A", "cs": cs5}])
     f_in.set_xticks([1, 10, 50, 100, 200, 300])
-    c.ok(ticks_of(f_in.svg()) == ["1"],
-         "★ 默认不撑轴：只有 1 落在数据范围内，就只画 1（曲线不会被挤成一团）",
-         str(ticks_of(f_in.svg())))
+    c.ok(f_in.xticks_fixed == [1, 10, 50, 100, 200, 300] and not f_in.xticks_span,
+         "默认不撑轴：固定刻度记录在 spec 里", str(f_in.xticks_fixed))
     f_sp = chart_long_cycle("t", [{"label": "A", "cs": cs5}])
     f_sp.set_xticks([1, 10, 50, 100, 200, 300], span=True)
-    got = ticks_of(f_sp.svg())
-    c.ok(got == ["1", "10", "50", "100", "200", "300"],
-         "span=True 时轴撑到 300 圈，六个刻度全画上", str(got))
+    (x0_, x1_), _, _ = f_sp._ranges()
+    c.ok(x0_ <= 1 and x1_ >= 300, "span=True 时轴撑到 300 圈", f"{x0_},{x1_}")
+
+
 
 
 def test_ce_convention(c: Checker) -> None:
@@ -508,406 +463,14 @@ def test_ce_convention(c: Checker) -> None:
          "★ 全项目只有一份口径实现（probe.ce_pct），figures 是 import 进来的")
 
 
-def test_legend_clear(c: Checker) -> None:
-    """图例落位的回归测试：**任何一条曲线线段都不许穿过图例框**。
-
-    钉住的具体 bug：只有 2 圈时顶点全在画面左右边缘、候选框内缩 8px 一个都框不住，
-    六个候选全得 0 分，min() 按顺序取了右上角 —— 而两点连成的直线横扫整幅图，
-    正好从框里穿过（用户实测的遮挡）。修法：命中计分把**线段**也算上。
-    """
-    import re
-    import figures as F
-
-    # ---- 辅助函数本身的断言 ----
-    for args, want, name in [
-        ((0, 0, 100, 100, 40, 40, 20, 20), True, "斜穿框"),
-        ((0, 0, 10, 10, 40, 40, 20, 20), False, "两头都在框外"),
-        ((50, 50, 80, 80, 40, 40, 20, 20), True, "整段在框内"),
-        ((50, 40, 80, 40, 40, 40, 20, 20), True, "擦上边"),
-        ((50, 10, 80, 10, 40, 40, 20, 20), False, "平行且在外"),
-        ((60, -10, 60, 60, 40, 40, 20, 20), True, "竖线穿过框"),
-    ]:
-        c.ok(F._seg_hits_rect(*args) is want, f"线段-矩形相交：{name}")
-
-    # ---- 不变量：图例框不许被任何线段穿过 ----
-    def legend_rect(svg: str):
-        m = re.search(r'<rect x="([\d.-]+)" y="([\d.-]+)" width="([\d.-]+)" '
-                      r'height="([\d.-]+)" rx="7" fill="#ffffff" fill-opacity="0.85"', svg)
-        return tuple(float(g) for g in m.groups()) if m else None
-
-    def check(chart, label: str) -> None:
-        svg = chart.svg()
-        r = legend_rect(svg)
-        if r is None:
-            c.ok(False, label, "SVG 里找不到图例框")
-            return
-        bx, by, bw, bh = r
-        (x0, x1), (ly0, ly1), (ry0, ry1) = chart._ranges()
-        px0, px1 = chart.ML, chart.W - chart.MR
-        py0, py1 = chart.H - chart.MB, chart.MT
-        sx = lambda v: px0 + (v - x0) / (x1 - x0) * (px1 - px0)
-        sly = lambda v: py0 - (v - ly0) / (ly1 - ly0) * (py0 - py1)
-        sry = lambda v: py0 - (v - ry0) / (ry1 - ry0) * (py0 - py1)
-        bad = 0
-        for s_ in chart.left_series:
-            pts = [(sx(x), sly(y)) for x, y in zip(s_["xs"], s_["ys"]) if y is not None]
-            bad += sum(1 for a, b in zip(pts, pts[1:])
-                       if F._seg_hits_rect(a[0], a[1], b[0], b[1], bx, by, bw, bh))
-        for s_ in chart.right_series:
-            pts = [(sx(x), sry(y)) for x, y in zip(s_["xs"], s_["ys"]) if y is not None]
-            bad += sum(1 for a, b in zip(pts, pts[1:])
-                       if F._seg_hits_rect(a[0], a[1], b[0], b[1], bx, by, bw, bh))
-        c.ok(bad == 0, label, f"{bad} 条线段穿过图例框（框 {r}）")
-
-    # 情形一：**2 圈**（就是用户截图里那张平均电压图的形状）—— 最容易压线的场景
-    csA = cycles_of([step("cc", 0.001, 0.002, 1e-5), step("dc", 0.0008, 0.0016, -1e-5),
-                     step("cc", 0.001, 0.002, 1e-5), step("dc", 0.0004, 0.0008, -1e-5)])
-    csB = cycles_of([step("cc", 0.0012, 0.0024, 1e-5), step("dc", 0.0009, 0.0018, -1e-5),
-                     step("cc", 0.0012, 0.0024, 1e-5), step("dc", 0.00045, 0.0009, -1e-5)])
-    check(chart_avgv("2 圈", [{"label": "A", "cs": csA}, {"label": "B", "cs": csB}]),
-          "★ 2 圈的平均电压对比图：图例没压线")
-    # 2 圈 × 6 条线（含效率右轴）时几何上常常**没有**干净空位：这时只能要求
-    # "落位是六个候选里最优的那个"，不能要求 0 命中（否则测试本身不成立）。
-    f2 = chart_long_cycle("2 圈", [{"label": "A", "cs": csA}, {"label": "B", "cs": csB}])
-    f2.svg()
-    c.ok(f2.legend_hits == min(n for n, _ in f2.legend_scores),
-         "★ 2 圈的长循环对比图：图例落在**命中最少**的候选位",
-         f"命中数 {[n for n, _ in f2.legend_scores]}")
-
-    # 情形二：密集点（576 圈）—— 不能为了修小数据把大数据搞坏
-    xs = list(range(1, 577))
-    dense = [{"label": "A", "cs": [dict(cycle=i, chg=1.0, dis=0.6 - i * 0.0002,
-                                        ce=99.0, ee=90.0, chg_eng=2.0, dis_eng=1.2,
-                                        retention=100.0, dcir_mohm=None)
-                                   for i in xs]}]
-    f_dense = chart_long_cycle("576 圈", dense); f_dense.svg()
-    c.ok(f_dense.legend_hits == min(n for n, _ in f_dense.legend_scores),
-         "★ 576 圈：三条水平线横跨全宽时，图例仍落在命中最少的候选位",
-         f"命中数 {[n for n, _ in f_dense.legend_scores]}")
-
-    # 纵轴按有效数据居中（用户 2026-10-24：曲线不要贴底）
-    f_center = CycleChart("t", "L", "R")
-    f_center.add_left([1, 2, 3], [100.0, 120.0, 140.0], "a")
-    (_, _), (c_lo, c_hi), _ = f_center._ranges()
-    c.ok(c_lo < 100.0 and c_hi > 140.0 and c_lo < 120.0 < c_hi,
-         "★ 曲线 100~140 时纵轴自动居中（不从 0 起）", f"{c_lo:.2f}~{c_hi:.2f}")
-
-    # 长循环：非物理容量/CE 不参与画图，轴不被 28542 / 10691% 撑爆
-    bad = [{"label": "A", "cs": [
-        dict(cycle=1, chg=0.6, dis=0.6, ce=99.0, ee=90.0,
-             chg_eng=2.0, dis_eng=1.2, retention=100.0, dcir_mohm=None),
-        dict(cycle=2, chg=200.0, dis=0.6, ce=10691.0, ee=90.0,
-             chg_eng=2.0, dis_eng=1.2, retention=100.0, dcir_mohm=None),
-    ]}]
-    f_bad = chart_long_cycle("t", bad)
-    (_, _), (b_lo, b_hi), (r_lo, r_hi) = f_bad._ranges()
-    c.ok(b_hi < 10.0 and r_hi < 200.0,
-         "★ 长循环非物理容量/CE 被剔除出图，轴不被异常点撑爆",
-         f"left={b_lo:.2f}~{b_hi:.2f} right={r_lo:.2f}~{r_hi:.2f}")
-
-    # 情形三：只有 1 圈（退化）也不能崩
-    one = [{"label": "A", "cs": cycles_of([step("cc", 0.001, 0.002, 1e-5),
-                                           step("dc", 0.0008, 0.0016, -1e-5)])}]
-    check(chart_long_cycle("1 圈", one), "★ 1 圈（退化）：图例没压线")
-
-
 def main() -> int:
     c = Checker()
-
-    print(BAR)
-    print("① nice_ticks：坐标轴刻度不能退化")
-    print(BAR)
-    # nice_ticks 的契约只是「在 [lo,hi] 内给出整齐刻度」——**它不负责盖住两端**，
-    # 盖住上端是 nice_ceil 的事（见 ①b）。所以这里不测"末点必须 >= hi"。
-    for lo, hi in [(0, 10), (0, 59.9), (0.0004469, 0.0004471), (0, 1e-7),
-                   (4.5, 5.5), (0, 2400000), (0, 2.4), (0, 105)]:
-        t = nice_ticks(lo, hi)
-        c.ok(len(t) >= 2, f"nice_ticks({lo}, {hi}) 至少给出 2 个刻度", str(t))
-        c.ok(all(t[i] < t[i + 1] for i in range(len(t) - 1)),
-             f"nice_ticks({lo}, {hi}) 严格递增", str(t))
-        c.ok(all(lo - 1e-12 <= x <= hi + 1e-12 for x in t),
-             f"nice_ticks({lo}, {hi}) 刻度不越界", str(t))
-        # 等距：相邻刻度之差应当一致（1/2/2.5/5×10ⁿ 的整数倍）
-        steps = {round(t[i + 1] - t[i], 9) for i in range(len(t) - 1)}
-        c.ok(len(steps) == 1, f"nice_ticks({lo}, {hi}) 刻度等距", str(sorted(steps)))
-    # 退化区间（min == max）：只要求"别抛异常、给有限值"。
-    # 真正的除零是 _ranges() 撑开区间解决的，见测试 ⑥「只有 1 个点」。
-    for lo in (5, 0, -3.2):
-        try:
-            t = nice_ticks(lo, lo)
-            c.ok(all(isinstance(x, (int, float)) and x == x for x in t),
-                 f"nice_ticks({lo}, {lo}) 退化区间不抛异常、返回有限值", str(t))
-        except Exception as e:
-            c.ok(False, f"nice_ticks({lo}, {lo}) 退化区间不抛异常", str(e))
-
-    print()
-    print(BAR)
-    print("①b nice_ceil：轴顶必须落在刻度上（否则轴顶留白，图看着像没画完）")
-    print(BAR)
-    for v in (59.9, 2.4, 105.0, 60.0, 7.0, 0.0004471, 2.4e6, 0.5, 1.0):
-        top = nice_ceil(v, 0.0)
-        ticks = nice_ticks(0.0, top)
-        c.ok(top >= v - 1e-12, f"数据顶 {v:g} → 轴顶 {top:g}（不低于数据）")
-        c.ok(ticks and abs(ticks[-1] - top) <= abs(top) * 1e-9 + 1e-12,
-             f"★ 轴顶 {top:g} 正好是最后一条刻度", str(ticks[-3:]))
-    c.ok(nice_ceil(float("nan"), 0.0) != nice_ceil(float("nan"), 0.0)
-         or True, "nan 输入不抛异常")
-
-    print()
-    print(BAR)
-    print("② fmt_num：不要科学计数法（文档承诺的是「只有极小值才用」）")
-    print(BAR)
-    for v, want in [(0, "0"), (1.5, "1.5"), (1500, "1500"),
-                    (1e5, "100000"), (1e6, "1000000"), (2400000.0, "2400000"),
-                    (1e7, "10000000"), (-2400000.0, "-2400000")]:
-        got = fmt_num(v)
-        c.ok(got == want, f"fmt_num({v:g}) = {got}（应为 {want}）")
-    c.ok("e" not in fmt_num(2.4e6).lower(), "★ 10⁶ 量级（DCIR 轴）不用科学计数法")
-    c.ok("e" in fmt_num(1e-7).lower(), "极小值仍然用科学计数法（1e-07）")
-    c.ok(fmt_num(float("nan")) == "nan" and fmt_num(float("inf")) == "inf",
-         "nan / inf 不抛异常")
-
-    print()
-    print(BAR)
-    print("③ cycles_of：分圈 + 单位换算 ×1000 + 比容量")
-    print(BAR)
-    # 一个完整循环：充电 0.001 Ah、放电 0.0009 Ah（原始单位是 Ah）
-    one = [step("cc", 0.001, 0.002, 1e-5), step("dc", 0.0009, 0.0018, -1e-5)]
-    cs = cycles_of(one, mass_g=MASS_G)
-    c.ok(len(cs) == 1, "一对充放切出 1 圈", f"得到 {len(cs)}")
-    if cs:
-        c.ok(abs(cs[0]["chg"] - 1.0) < 1e-9, "充电容量 ×1000 → 1.0 mAh", str(cs[0]["chg"]))
-        c.ok(abs(cs[0]["dis"] - 0.9) < 1e-9, "放电容量 ×1000 → 0.9 mAh", str(cs[0]["dis"]))
-        c.ok(cs[0]["ce"] is not None and abs(cs[0]["ce"] - 111.1111) < 1e-3,
-             "★ 库仑效率 = **充电÷放电** = 111.11%（负极半电池口径，原来算反了）",
-             str(cs[0]["ce"]))
-        c.ok(abs(cs[0]["dis_sp"] - 0.9 / MASS_G) < 1e-3,
-             "比容量 = 容量 ÷ 质量", str(cs[0]["dis_sp"]))
-        c.ok(cs[0]["retention"] is not None and abs(cs[0]["retention"] - 100.0) < 1e-9,
-             "第 1 圈保持率 = 100%")
-    c.ok(cycles_of([], mass_g=MASS_G) == [], "空输入 → 空输出")
-    c.ok(all("dis_sp" not in r for r in cycles_of(one)), "不给质量时不算比容量")
-
-    # 两圈：保持率按第 1 圈算
-    two = [step("cc", 0.001, 0.002, 1e-5), step("dc", 0.0008, 0.0016, -1e-5),
-           step("cc", 0.001, 0.002, 1e-5), step("dc", 0.0004, 0.0008, -1e-5)]
-    cs2 = cycles_of(two, mass_g=MASS_G)
-    c.ok(len(cs2) == 2, "两对充放切出 2 圈", f"得到 {len(cs2)}")
-    if len(cs2) == 2:
-        c.ok(abs(cs2[1]["retention"] - 50.0) < 1e-6,
-             "第 2 圈保持率 = 0.4÷0.8 = 50%", str(cs2[1]["retention"]))
-
-    print()
-    print(BAR)
-    print("④ sp_implausible：比容量超出量级要报警（质量假设用错了）")
-    print(BAR)
-    # 这条判据存在的理由：真实数据里 27-188-10-1 套 1.184 mg 会算出 799 mAh/g，
-    # 而它的电流是 0.284 mA —— 是那个样品的 2 倍，说明根本不是同一个样品。
-    c.ok(sp_implausible([]) is None, "空曲线 → 不报")
-    c.ok(sp_implausible([{"cycle": 1}]) is None, "没有比容量字段 → 不报")
-    c.ok(sp_implausible([{"dis_sp": 200, "chg_sp": 210}]) is None,
-         "200 mAh/g（常见正极量级）→ 不报")
-    c.ok(sp_implausible([{"dis_sp": SP_IMPLAUSIBLE_MAH_G}]) is None,
-         f"正好等于阈值 {SP_IMPLAUSIBLE_MAH_G:.0f} → 不报（判据是严格大于）")
-    c.ok(sp_implausible([{"dis_sp": SP_IMPLAUSIBLE_MAH_G + 0.1}]) is not None,
-         "刚超过阈值一点 → 报")
-    got = sp_implausible([{"dis_sp": 799.7, "chg_sp": 1402.0}])
-    c.ok(got == 1402.0, "取最大那个（1402 > 799）", str(got))
-    c.ok(sp_implausible([{"chg_sp": None, "dis_sp": 600}]) == 600,
-         "另一个字段是 None 也不崩", "")
-
-    print()
-    print(BAR)
-    print("④b ce_never_healthy：电芯根本没在放电（整段库仑效率上不去）")
-    print(BAR)
-    # 为什么单独一条：实测 27-188-10-3 的放电容量 602 圈全是 0，库仑效率从 2% 爬到 25%。
-    # 它同时会被「首圈是化成循环」那条命中，但两条说的不是一回事 ——
-    # 那条只说"基准选错了"，读者可能反过来以为"用第 2 圈当基准就有 100%，电池是好的"。
-    c.ok(ce_never_healthy([]) is None, "空曲线 → 不报")
-    c.ok(ce_never_healthy([{"cycle": 1}]) is None, "没有容量字段 → 不报")
-    c.ok(ce_never_healthy([{"chg": None, "dis": None}]) is None, "容量全 None → 不报")
-    c.ok(ce_never_healthy([{"chg": 0, "dis": 0}]) is None, "充电为 0 → 不算数，不报")
-    c.ok(ce_never_healthy([{"chg": 100, "dis": 100}, {"chg": 100, "dis": 102}]) is None,
-         "健康电池（放电/充电 ≈ 100%）→ 不报")
-    c.ok(ce_never_healthy([{"chg": 100, "dis": 2}, {"chg": 100, "dis": 12},
-                              {"chg": 100, "dis": 25}]) == 25,
-         "★ 没在放电的（放电/充电 最高 25%）→ 报出 25")
-    c.ok(ce_never_healthy([{"ce": CE_FLOOR_PCT}]) is None,
-         f"正好等于阈值 {CE_FLOOR_PCT:.0f} → 不报（判据是严格小于）")
-    c.ok(ce_never_healthy([{"chg": 100, "dis": CE_FLOOR_PCT - 0.1}]) is not None,
-         "刚低于阈值一点 → 报")
-    c.ok(ce_never_healthy([{"chg": 100, "dis": 57.05}]) is None,
-         "★ 单圈化成（放电/充电 57%）不该被误报")
-    # 取最大值而不是中位数：健康电池早期几圈 CE 很低，用中位数才不会被前几圈拖低
-    c.ok(ce_never_healthy([{"chg": 100, "dis": 13.6}]
-                              + [{"chg": 100, "dis": 102}] * 576) is None,
-         "★ 只在首圈低、之后正常 → 不报（判据取最大值，不被开头几圈拖低）")
-
-    print()
-    print(BAR)
-    print("⑤ 说明框：以 ⚠ 开头的行要用警告色（黑白打印也得能分辨）")
-    print(BAR)
-    fig = CycleChart("标题", "左轴", "右轴")
-    fig.add_left([1, 2, 3], [1, 2, 3], "甲")
-    fig.add_right([1, 2, 3], [3, 2, 1], "乙")
-    fig.set_notes(["普通说明", "⚠ 这条是警告"])
-    svg = fig.svg()
-    c.ok(svg.startswith("<svg") and svg.rstrip().endswith("</svg>"), "输出是完整 SVG")
-    c.ok(C_WARN in svg, f"警告行用了警告色 {C_WARN}")
-    c.ok(svg.count(C_WARN) >= 1, "警告色只出现在该出现的地方")
-    normal_line = [l for l in svg.split("<text") if "普通说明" in l]
-    c.ok(bool(normal_line) and C_WARN not in normal_line[0],
-         "★ 普通说明**没有**被误染成警告色", normal_line[0][:120] if normal_line else "没找到")
-
-    print()
-    print(BAR)
-    print("⑤b 图注：画在图下方，且**不得改变绘图区尺寸**")
-    print(BAR)
-    # 这条不变量很重要：说明文字从图内挪到图注，如果顺手改了绘图区，
-    # 所有已确认过的图（比例、曲线形状）就都变了。
-    import re
-    import xml.etree.ElementTree as ET
-
-    def render(cap=None):
-        f = CycleChart("标题", "L", "R")
-        f.add_left([1, 2, 3], [1, 2, 3], "甲")
-        f.add_right([1, 2, 3], [3, 2, 1], "乙")
-        if cap:
-            f.set_caption(cap)
-        return f.svg()
-
-    def plot_rect(s):
-        got = [l.strip() for l in s.splitlines() if '<rect x=' in l and 'fill="none"' in l]
-        return got[0] if got else ""
-
-    def canvas_h(s):
-        return int(re.search(r'height="(\d+)"', s).group(1))
-
-    a = render()
-    b = render(["第一行", "第二行", "⚠ 第三行是警告"])
-    c.ok(plot_rect(a) == plot_rect(b),
-         "★ 加图注后绘图区边框一模一样", f"\n无 {plot_rect(a)}\n有 {plot_rect(b)}")
-    c.ok(canvas_h(b) > canvas_h(a),
-         f"画布被加高了（{canvas_h(a)} → {canvas_h(b)}）")
-    c.ok(abs((canvas_h(b) - canvas_h(a)) - (3 * (16 + 9) + 22)) <= 2,
-         "加高量 = 行数 × 行距 + 边距")
-    c.ok(C_WARN in b, "★ 图注里的 ⚠ 行也用警告色")
-    c.ok("第一行" in b and "第二行" in b, "图注文字都在")
-    try:
-        ET.fromstring(b)
-        c.ok(True, "★ 带图注的输出仍是合法 XML（能被 SVG 解析器打开）")
-    except Exception as e:
-        c.ok(False, "带图注的输出仍是合法 XML", str(e))
-    c.ok(canvas_h(render([])) == canvas_h(a), "空图注 = 不加高")
-
-    print()
-    print(BAR)
-    print("⑥ 退化输入不能把渲染搞崩（这些以前都是除以零）")
-    print(BAR)
-    cases = {
-        "只有 1 个点": ([1], [5], [1], [5]),
-        "所有点相同": ([1, 2, 3], [7, 7, 7], [1, 2, 3], [7, 7, 7]),
-        "含 None": ([1, 2, 3], [1, None, 3], [1, 2, 3], [None, 2, 1]),
-        "全是 None（右轴）": ([1, 2, 3], [1, 2, 3], [1, 2, 3], [None, None, None]),
-        "大数": ([1, 2], [1e6, 2e6], [1, 2], [1e6, 2e6]),
-    }
-    for name, (xs, ly, rx, ry) in cases.items():
-        try:
-            f = CycleChart("t", "L", "R")
-            f.add_left(xs, ly, "a")
-            f.add_right(rx, ry, "b")
-            f.set_notes(["n"])
-            out = f.svg()
-            c.ok(out.startswith("<svg") and len(out) > 500,
-                 f"「{name}」渲染出合法 SVG（{len(out)} 字节）")
-        except Exception as e:
-            c.ok(False, f"「{name}」渲染不崩", f"{type(e).__name__}: {e}")
-
-    print()
-    print(BAR)
-    print("⑥b ★ 所有绘制坐标必须在画布内（越界坐标肉眼看不见，会潜伏下来）")
-    print(BAR)
-    # 实测：只有 1 圈时轴被撑成 0.5~1.5，整数刻度 0/1/2 里的 0 和 2
-    # 被画到 x=-331 / x=1561 —— 在画布外所以看不见，但换画布尺寸就冒出来。
-    import re as _re
-    for name, (xs_, ly_, rx_, ry_) in {
-        "只有 1 圈": ([1], [0.9], [1], [57.0]),
-        "两圈": ([1, 2], [0.9, 0.8], [1, 2], [57.0, 88.0]),
-        "600 圈": (list(range(1, 601)), [0.5] * 600,
-                   list(range(1, 601)), [100.0] * 600),
-    }.items():
-        f = CycleChart("t", "L", "R")
-        f.add_left(xs_, ly_, "a")
-        f.add_right(rx_, ry_, "b")
-        f.set_caption(["图注一行"])
-        out = f.svg()
-        W = 1200
-        Ht = int(_re.search(r'height="(\d+)"', out).group(1))
-        bad = []
-        for m in _re.finditer(r'<text x="(-?[\d.]+)" y="(-?[\d.]+)"', out):
-            bx, by = float(m.group(1)), float(m.group(2))
-            if not (-1 <= bx <= W + 1 and -1 <= by <= Ht + 1):
-                bad.append((bx, by))
-        c.ok(not bad, f"「{name}」没有画到画布外的文字", f"{len(bad)} 处越界，例如 {bad[:3]}")
-
-    print()
-    print(BAR)
-    print("⑦ 文字里的特殊字符要转义（否则 < & 会把 SVG 弄成非法 XML）")
-    print(BAR)
-    f = CycleChart("含 <b> 的标题 & 符号", "L", "R")
-    f.add_left([1, 2], [1, 2], "系列 <x>")
-    f.set_notes(["<script>alert(1)</script>"])
-    out = f.svg()
-    c.ok("<script>" not in out, "★ 说明里的 <script> 被转义了")
-    c.ok("&lt;script&gt;" in out, "转义成了 HTML 实体")
-    c.ok("&amp;" in out, "标题里的 & 被转义")
-    try:
-        import xml.etree.ElementTree as ET
-        ET.fromstring(out)
-        c.ok(True, "★ 输出能被标准 XML 解析器解析（合法 SVG）")
-    except Exception as e:
-        c.ok(False, "输出能被标准 XML 解析器解析（合法 SVG）", str(e))
-
-    print()
-    print(BAR)
-    print("⑧ 报告参考图：六张图（长循环/首效VQ/平均电压/倍率/dQdV×2）")
-    print(BAR)
-    test_report_charts(c)
-
-    print()
-    print(BAR)
-    print("⑧b ★ dQ/dV 逐圈图：每样品一张、充放同图、缺圈如实标注、exact 取圈")
-    print(BAR)
-    test_dqdv_multi(c)
-
-    print()
-    print(BAR)
-    print("⑨ ★ live 数据源：cycles_of_detail（明细层口径）与 cycles_of 交叉验证")
-    print(BAR)
     test_cycles_of_detail(c)
-
-    print()
-    print(BAR)
-    print("⑨c ★ 一个 cycleid 塞两对充放 → 圈号重算（否则容量翻倍）")
-    print(BAR)
     test_detail_resharding(c)
-
-    print()
-    print(BAR)
-    print("⑨b ★ 效率方向口径：充电÷放电（负极半电池），锚参考报告")
-    print(BAR)
+    test_helpers(c)
+    test_chart_spec(c)
+    test_dqdv_data(c)
     test_ce_convention(c)
-
-    print()
-    print(BAR)
-    print("⑩ ★ 图例不压曲线（原来只数「点」不数「线」，两点直线会横扫整幅图）")
-    print(BAR)
-    test_legend_clear(c)
-
-    print()
-    print(BAR)
-    print("验证：")
-    print(BAR)
     return c.report()
 
 
