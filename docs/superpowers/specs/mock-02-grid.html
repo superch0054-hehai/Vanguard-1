@@ -1,0 +1,217 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>运行台 · 前端 mock</title>
+<link rel="stylesheet" href="mock.css">
+</head>
+<body data-layout="app" data-page="grid" data-family="neware">
+<div id="shell-top"></div>
+<div class="appbody">
+  <aside class="side" id="shell-side"></aside>
+  <main class="main">
+
+    <header class="page-head">
+      <div>
+        <h1>八通道实时看板</h1>
+        <p class="page-sub">采集器每 10 秒读取设备；8 路快照，右键任意通道卡打开控制菜单。</p>
+      </div>
+      <div class="head-actions">
+        <span class="pill run" id="connPill">连接正常</span>
+        <button class="btn btn-secondary" type="button" id="gridRefresh">立即刷新</button>
+      </div>
+    </header>
+
+    <div class="banner banner-bad" id="staleBanner" hidden>
+      <span><b>快照已 4 分钟未更新，采集器可能已停。</b>
+      下面显示的是上一次快照的值；先看 <code>scripts/service.sh</code> 和 <code>runtime/logs</code>，不要在这里反复刷新。</span>
+    </div>
+
+    <div class="livestrip ok" id="gridLive">
+      <span class="livedot" aria-hidden="true"></span>
+      <span>快照更新于 <b id="gridLiveText">11-04 14:25:30</b></span>
+      <span class="muted">8 个通道 · 每 10 秒一次</span>
+      <span class="grow"></span>
+      <span class="muted">刷新页面不会增加设备连接</span>
+    </div>
+
+    <section class="stats" aria-label="状态统计">
+      <div class="stat"><span>监控通道</span><strong>8</strong></div>
+      <div class="stat"><span>正常运行</span><strong class="ok">4</strong></div>
+      <div class="stat"><span>警告 / 停止</span><strong class="warn">3</strong></div>
+      <div class="stat"><span>异常 / 离线</span><strong class="bad">1</strong></div>
+    </section>
+
+    <div class="section-head">
+      <h2>通道实时信息</h2>
+      <span class="hint">8 路 · 右键通道卡或点 ⋯ 打开控制菜单</span>
+    </div>
+    <div class="grid-mobile-note">控制请在桌面端操作：移动端不提供启动、停止和设备控制。</div>
+
+    <section class="channels" aria-label="电池通道列表">
+      <article class="channel sev-ok" data-ch="27-188-10-1" data-short="10-1"
+               data-state="running" data-test="t20261021" tabindex="0"
+               aria-label="10-1，运行中。按回车或右键打开控制菜单">
+        <div class="ch-head">
+          <div class="ch-id"><b class="ch-name">10-1</b><span class="pill run">正常运行</span></div>
+          <button class="ch-more" type="button" aria-haspopup="menu" aria-expanded="false"
+                  aria-label="打开 10-1 控制菜单"><span aria-hidden="true">⋯</span></button>
+        </div>
+        <div class="ch-test">t20261021 · 恒流充电</div>
+        <div class="ch-metrics">
+          <div class="metric"><span>电压</span><b>3.912<span class="unit">V</span></b></div>
+          <div class="metric"><span>容量</span><b>1.842<span class="unit">Ah</span></b></div>
+          <div class="metric"><span>容量保持率</span><b>97.2<span class="unit">%</span></b></div>
+          <div class="metric"><span>圈数</span><b>38</b></div>
+        </div>
+        <div class="ch-ctl" role="status" hidden></div>
+        <div class="ch-foot"><span>更新于 14:25:30</span><a href="mock-04-analysis.html">分析 →</a></div>
+      </article>
+
+      <article class="channel sev-ok" data-ch="27-188-10-2" data-short="10-2"
+               data-state="running" data-test="t20261021" tabindex="0"
+               aria-label="10-2，运行中。按回车或右键打开控制菜单">
+        <div class="ch-head">
+          <div class="ch-id"><b class="ch-name">10-2</b><span class="pill run">正常运行</span></div>
+          <button class="ch-more" type="button" aria-haspopup="menu" aria-expanded="false"
+                  aria-label="打开 10-2 控制菜单"><span aria-hidden="true">⋯</span></button>
+        </div>
+        <div class="ch-test">t20261021 · 恒流充电</div>
+        <div class="ch-metrics">
+          <div class="metric"><span>电压</span><b>3.905<span class="unit">V</span></b></div>
+          <div class="metric"><span>容量</span><b>1.838<span class="unit">Ah</span></b></div>
+          <div class="metric"><span>容量保持率</span><b>95.8<span class="unit">%</span></b></div>
+          <div class="metric"><span>圈数</span><b>38</b></div>
+        </div>
+        <div class="ch-ctl" role="status" hidden></div>
+        <div class="ch-foot"><span>更新于 14:25:30</span><a href="mock-04-analysis.html">分析 →</a></div>
+      </article>
+
+      <article class="channel sev-warn" data-ch="27-188-10-3" data-short="10-3"
+               data-state="paused" data-test="t20261020" tabindex="0"
+               aria-label="10-3，已暂停。按回车或右键打开控制菜单">
+        <div class="ch-head">
+          <div class="ch-id"><b class="ch-name">10-3</b><span class="pill warn">已暂停</span></div>
+          <button class="ch-more" type="button" aria-haspopup="menu" aria-expanded="false"
+                  aria-label="打开 10-3 控制菜单"><span aria-hidden="true">⋯</span></button>
+        </div>
+        <div class="ch-test">t20261020 · 暂停</div>
+        <div class="ch-metrics">
+          <div class="metric"><span>电压</span><b>3.898<span class="unit">V</span></b></div>
+          <div class="metric"><span>容量</span><b>1.801<span class="unit">Ah</span></b></div>
+          <div class="metric"><span>容量保持率</span><b>93.1<span class="unit">%</span></b></div>
+          <div class="metric"><span>圈数</span><b>50</b></div>
+        </div>
+        <div class="ch-ctl" role="status" hidden></div>
+        <div class="ch-foot"><span>更新于 14:25:30</span><a href="mock-04-analysis.html">分析 →</a></div>
+      </article>
+
+      <article class="channel sev-off off" data-ch="27-188-10-4" data-short="10-4"
+               data-state="offline" data-test="" tabindex="0"
+               aria-label="10-4，离线，无快照。按回车或右键打开控制菜单">
+        <div class="ch-head">
+          <div class="ch-id"><b class="ch-name">10-4</b><span class="pill mute">离线</span></div>
+          <button class="ch-more" type="button" aria-haspopup="menu" aria-expanded="false"
+                  aria-label="打开 10-4 控制菜单"><span aria-hidden="true">⋯</span></button>
+        </div>
+        <div class="ch-test">无快照</div>
+        <div class="ch-metrics">
+          <div class="metric"><span>电压</span><b>—</b></div>
+          <div class="metric"><span>容量</span><b>—</b></div>
+          <div class="metric"><span>容量保持率</span><b>—</b></div>
+          <div class="metric"><span>圈数</span><b>—</b></div>
+        </div>
+        <div class="ch-ctl" role="status" hidden></div>
+        <div class="ch-foot"><span>采集器没读到这个通道</span><a href="mock-03-data.html">看历史数据 →</a></div>
+      </article>
+
+      <article class="channel sev-off" data-ch="27-188-10-5" data-short="10-5"
+               data-state="idle" data-test="" tabindex="0"
+               aria-label="10-5，空闲。按回车或右键打开控制菜单">
+        <div class="ch-head">
+          <div class="ch-id"><b class="ch-name">10-5</b><span class="pill mute">空闲</span></div>
+          <button class="ch-more" type="button" aria-haspopup="menu" aria-expanded="false"
+                  aria-label="打开 10-5 控制菜单"><span aria-hidden="true">⋯</span></button>
+        </div>
+        <div class="ch-test">还没有测试</div>
+        <div class="ch-metrics">
+          <div class="metric"><span>电压</span><b>—</b></div>
+          <div class="metric"><span>容量</span><b>—</b></div>
+          <div class="metric"><span>容量保持率</span><b>—</b></div>
+          <div class="metric"><span>圈数</span><b>—</b></div>
+        </div>
+        <div class="ch-ctl" role="status" hidden></div>
+        <div class="ch-foot"><span>等待启动</span><span class="muted">右键或 ⋯ 启动</span></div>
+      </article>
+
+      <article class="channel sev-ok" data-ch="27-188-10-6" data-short="10-6"
+               data-state="running" data-test="t20261014" tabindex="0"
+               aria-label="10-6，运行中。按回车或右键打开控制菜单">
+        <div class="ch-head">
+          <div class="ch-id"><b class="ch-name">10-6</b><span class="pill run">正常运行</span></div>
+          <button class="ch-more" type="button" aria-haspopup="menu" aria-expanded="false"
+                  aria-label="打开 10-6 控制菜单"><span aria-hidden="true">⋯</span></button>
+        </div>
+        <div class="ch-test">t20261014 · 恒流充电</div>
+        <div class="ch-metrics">
+          <div class="metric"><span>电压</span><b>3.912<span class="unit">V</span></b></div>
+          <div class="metric"><span>容量</span><b>1.842<span class="unit">Ah</span></b></div>
+          <div class="metric"><span>容量保持率</span><b>97.2<span class="unit">%</span></b></div>
+          <div class="metric"><span>圈数</span><b>38</b></div>
+        </div>
+        <div class="ch-ctl" role="status" hidden></div>
+        <div class="ch-foot"><span>更新于 14:25:30</span><a href="mock-04-analysis.html">分析 →</a></div>
+      </article>
+
+      <article class="channel sev-warn" data-ch="27-188-10-7" data-short="10-7"
+               data-state="stop" data-test="t20261007" tabindex="0"
+               aria-label="10-7，已停止。按回车或右键打开控制菜单">
+        <div class="ch-head">
+          <div class="ch-id"><b class="ch-name">10-7</b><span class="pill mute">已停止</span></div>
+          <button class="ch-more" type="button" aria-haspopup="menu" aria-expanded="false"
+                  aria-label="打开 10-7 控制菜单"><span aria-hidden="true">⋯</span></button>
+        </div>
+        <div class="ch-test">t20261007 · 已结束</div>
+        <div class="ch-metrics">
+          <div class="metric"><span>电压</span><b>3.901<span class="unit">V</span></b></div>
+          <div class="metric"><span>容量</span><b>1.836<span class="unit">Ah</span></b></div>
+          <div class="metric"><span>容量保持率</span><b>93.1<span class="unit">%</span></b></div>
+          <div class="metric"><span>圈数</span><b>50</b></div>
+        </div>
+        <div class="ch-ctl" role="status" hidden></div>
+        <div class="ch-foot"><span>更新于 10-28 09:12</span><a href="mock-04-analysis.html">分析 →</a></div>
+      </article>
+
+      <article class="channel sev-ok" data-ch="27-188-10-8" data-short="10-8"
+               data-state="running" data-test="t20260930" tabindex="0"
+               aria-label="10-8，运行中。按回车或右键打开控制菜单">
+        <div class="ch-head">
+          <div class="ch-id"><b class="ch-name">10-8</b><span class="pill run">正常运行</span></div>
+          <button class="ch-more" type="button" aria-haspopup="menu" aria-expanded="false"
+                  aria-label="打开 10-8 控制菜单"><span aria-hidden="true">⋯</span></button>
+        </div>
+        <div class="ch-test">t20260930 · 恒流放电</div>
+        <div class="ch-metrics">
+          <div class="metric"><span>电压</span><b>3.889<span class="unit">V</span></b></div>
+          <div class="metric"><span>容量</span><b>1.810<span class="unit">Ah</span></b></div>
+          <div class="metric"><span>容量保持率</span><b>90.6<span class="unit">%</span></b></div>
+          <div class="metric"><span>圈数</span><b>45</b></div>
+        </div>
+        <div class="ch-ctl" role="status" hidden></div>
+        <div class="ch-foot"><span>更新于 14:25:30</span><a href="mock-04-analysis.html">分析 →</a></div>
+      </article>
+    </section>
+
+    <p class="foot-note">
+      绿：测试正常运行 · 黄：暂停、停止或实时值缺失 · 红：保护、异常或离线。
+      数据由采集器每 10 秒从设备读取一次并写入快照；SOH 来自相同测试号的已采集摘要，不是实时测量值。
+      右键通道卡或点 ⋯ 打开控制菜单；启动会进入配置页，停止/暂停/接续与低风险动作在本 mock 中只演示，不向设备下发。
+    </p>
+
+  </main>
+</div>
+<div id="shell-demo"></div>
+<script src="mock.js"></script>
+</body>
+</html>

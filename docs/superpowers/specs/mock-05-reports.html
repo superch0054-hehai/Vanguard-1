@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>报告库 · 前端 mock</title>
+<link rel="stylesheet" href="mock.css">
+</head>
+<body data-layout="app" data-page="reports" data-family="neware">
+<div id="shell-top"></div>
+<div class="appbody">
+  <aside class="side" id="shell-side"></aside>
+  <main class="main">
+
+    <header class="page-head">
+      <div>
+        <h1>报告库</h1>
+        <p class="page-sub">共 37 份（只列出最近 10 份；最近的排在前面）</p>
+      </div>
+      <div class="head-actions">
+        <a class="btn btn-secondary" href="mock-01-qa.html">去问答页生成报告</a>
+      </div>
+    </header>
+
+    <section class="toolbar" aria-label="筛选报告">
+      <div class="search">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5L13 13"/></svg>
+        <input class="input" id="repQ" type="search" placeholder="搜索文件名…" aria-label="搜索报告文件名">
+      </div>
+      <select class="select" id="repMonth" aria-label="月份">
+        <option value="">全部月份</option>
+        <option value="2026-11">2026-11</option>
+        <option value="2026-10">2026-10</option>
+        <option value="2026-09">2026-09</option>
+      </select>
+      <span class="grow"></span>
+      <span class="muted" id="repInfo">显示最近 10 份</span>
+    </section>
+
+    <div class="report-list" id="reportList">
+      <div class="report-row" data-name="SOH分析报告_10-1_t20261014.html" data-month="2026-11">
+        <span class="doc" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="M4 2h5l3 3v9H4z"/><path d="M9 2v3h3"/><path d="M6 8.5h4M6 11h4"/></svg></span>
+        <span class="name" title="SOH分析报告_10-1_t20261014.html">SOH分析报告_10-1_t20261014.html</span>
+        <span class="time">11-04 14:26</span>
+        <span class="acts"><a href="#" onclick="mockToast('演示：打开报告');return false">打开</a><a href="#" onclick="mockToast('演示：下载报告');return false">下载</a></span>
+      </div>
+      <div class="report-row" data-name="SOH分析报告_10-2_t20261014.html" data-month="2026-11">
+        <span class="doc" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="M4 2h5l3 3v9H4z"/><path d="M9 2v3h3"/><path d="M6 8.5h4M6 11h4"/></svg></span>
+        <span class="name" title="SOH分析报告_10-2_t20261014.html">SOH分析报告_10-2_t20261014.html</span>
+        <span class="time">11-04 14:25</span>
+        <span class="acts"><a href="#" onclick="mockToast('演示：打开报告');return false">打开</a><a href="#" onclick="mockToast('演示：下载报告');return false">下载</a></span>
+      </div>
+      <div class="report-row" data-name="SOH分析报告_10-1_t20261007.html" data-month="2026-10">
+        <span class="doc" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="M4 2h5l3 3v9H4z"/><path d="M9 2v3h3"/><path d="M6 8.5h4M6 11h4"/></svg></span>
+        <span class="name" title="SOH分析报告_10-1_t20261007.html">SOH分析报告_10-1_t20261007.html</span>
+        <span class="time">10-28 09:18</span>
+        <span class="acts"><a href="#" onclick="mockToast('演示：打开报告');return false">打开</a><a href="#" onclick="mockToast('演示：下载报告');return false">下载</a></span>
+      </div>
+      <div class="report-row" data-name="SOH分析报告_10-2_t20261007.html" data-month="2026-10">
+        <span class="doc" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="M4 2h5l3 3v9H4z"/><path d="M9 2v3h3"/><path d="M6 8.5h4M6 11h4"/></svg></span>
+        <span class="name" title="SOH分析报告_10-2_t20261007.html">SOH分析报告_10-2_t20261007.html</span>
+        <span class="time">10-28 09:17</span>
+        <span class="acts"><a href="#" onclick="mockToast('演示：打开报告');return false">打开</a><a href="#" onclick="mockToast('演示：下载报告');return false">下载</a></span>
+      </div>
+      <div class="report-row" data-name="SOH分析报告_10-3_t20260930.html" data-month="2026-10">
+        <span class="doc" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="M4 2h5l3 3v9H4z"/><path d="M9 2v3h3"/><path d="M6 8.5h4M6 11h4"/></svg></span>
+        <span class="name" title="SOH分析报告_10-3_t20260930.html">SOH分析报告_10-3_t20260930.html</span>
+        <span class="time">10-21 18:46</span>
+        <span class="acts"><a href="#" onclick="mockToast('演示：打开报告');return false">打开</a><a href="#" onclick="mockToast('演示：下载报告');return false">下载</a></span>
+      </div>
+      <div class="report-row" data-name="SOH分析报告_10-1_t20260923.html" data-month="2026-10">
+        <span class="doc" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="M4 2h5l3 3v9H4z"/><path d="M9 2v3h3"/><path d="M6 8.5h4M6 11h4"/></svg></span>
+        <span class="name" title="SOH分析报告_10-1_t20260923.html">SOH分析报告_10-1_t20260923.html</span>
+        <span class="time">10-07 11:12</span>
+        <span class="acts"><a href="#" onclick="mockToast('演示：打开报告');return false">打开</a><a href="#" onclick="mockToast('演示：下载报告');return false">下载</a></span>
+      </div>
+      <div class="report-row" data-name="SOH分析报告_10-2_t20260923.html" data-month="2026-10">
+        <span class="doc" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="M4 2h5l3 3v9H4z"/><path d="M9 2v3h3"/><path d="M6 8.5h4M6 11h4"/></svg></span>
+        <span class="name" title="SOH分析报告_10-2_t20260923.html">SOH分析报告_10-2_t20260923.html</span>
+        <span class="time">10-07 11:11</span>
+        <span class="acts"><a href="#" onclick="mockToast('演示：打开报告');return false">打开</a><a href="#" onclick="mockToast('演示：下载报告');return false">下载</a></span>
+      </div>
+      <div class="report-row" data-name="SOH分析报告_10-3_t20260916.html" data-month="2026-10">
+        <span class="doc" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="M4 2h5l3 3v9H4z"/><path d="M9 2v3h3"/><path d="M6 8.5h4M6 11h4"/></svg></span>
+        <span class="name" title="SOH分析报告_10-3_t20260916.html">SOH分析报告_10-3_t20260916.html</span>
+        <span class="time">09-30 16:28</span>
+        <span class="acts"><a href="#" onclick="mockToast('演示：打开报告');return false">打开</a><a href="#" onclick="mockToast('演示：下载报告');return false">下载</a></span>
+      </div>
+      <div class="report-row" data-name="SOH分析报告_10-1_t20260909.html" data-month="2026-09">
+        <span class="doc" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="M4 2h5l3 3v9H4z"/><path d="M9 2v3h3"/><path d="M6 8.5h4M6 11h4"/></svg></span>
+        <span class="name" title="SOH分析报告_10-1_t20260909.html">SOH分析报告_10-1_t20260909.html</span>
+        <span class="time">09-23 08:06</span>
+        <span class="acts"><a href="#" onclick="mockToast('演示：打开报告');return false">打开</a><a href="#" onclick="mockToast('演示：下载报告');return false">下载</a></span>
+      </div>
+      <div class="report-row" data-name="SOH分析报告_10-4_t20260902.html" data-month="2026-09">
+        <span class="doc" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="M4 2h5l3 3v9H4z"/><path d="M9 2v3h3"/><path d="M6 8.5h4M6 11h4"/></svg></span>
+        <span class="name" title="SOH分析报告_10-4_t20260902.html">SOH分析报告_10-4_t20260902.html</span>
+        <span class="time">09-16 20:14</span>
+        <span class="acts"><a href="#" onclick="mockToast('演示：打开报告');return false">打开</a><a href="#" onclick="mockToast('演示：下载报告');return false">下载</a></span>
+      </div>
+    </div>
+
+    <div class="empty-inline" id="repEmpty" hidden>没有符合筛选条件的报告。</div>
+
+    <details class="notes">
+      <summary>说明</summary>
+      <p>这里只列出共享目录里<b>已有</b>的报告，不在这里生成，也不改任何报告文件。
+         总数的口径是全部产物数；列表最多显示最近 10 份，最近的排在最前面。</p>
+    </details>
+
+  </main>
+</div>
+<div id="shell-demo"></div>
+<script src="mock.js"></script>
+</body>
+</html>

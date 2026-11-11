@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>门户 · 前端 mock</title>
+<link rel="stylesheet" href="mock.css">
+</head>
+<body data-layout="portal" data-page="portal" data-family="neware">
+<div id="shell-top"></div>
+
+<main class="portalpage">
+  <header class="portal-head">
+    <h1>河海电池智能分析平台</h1>
+    <p>两套数据，一个入口 · 只读展示，不对测试机发送任何命令</p>
+  </header>
+
+  <div class="portcards">
+    <a class="portcard" href="mock-04-analysis.html">
+      <span class="family">新威</span>
+      <b>循环与 SOH</b>
+      <p>通道循环数据、容量保持率、倍率与 DCIR；单颗电芯详情、SOH 报告、智能问答。</p>
+      <div class="meta">
+        <span class="pill plain run">服务正常</span>
+        <span>12 个数据集</span>
+        <span>最近 11-04 14:20</span>
+        <span class="go">进入 →</span>
+      </div>
+    </a>
+
+    <a class="portcard offline" href="#" data-mock="donghua">
+      <span class="family">东华</span>
+      <b>电化学表征</b>
+      <p>DH7006B 的 CV / EIS / LSV 表征；30 个角色、37 块报告。</p>
+      <div class="meta">
+        <span class="pill plain mute">未启动</span>
+        <span>表征服务未启动</span>
+        <span class="go">进入 →</span>
+      </div>
+    </a>
+  </div>
+
+  <div class="portal-foot">
+    <span>河海大学 · 电池实验室</span>
+    <span>v1.1.1 · 只读展示 · 服务状态与数据截至见页头</span>
+  </div>
+</main>
+
+<div id="shell-demo"></div>
+<script src="mock.js"></script>
+</body>
+</html>

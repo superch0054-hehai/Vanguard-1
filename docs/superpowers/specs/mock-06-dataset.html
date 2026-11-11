@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>数据详情 · 前端 mock</title>
+<link rel="stylesheet" href="mock.css">
+</head>
+<body data-layout="app" data-page="data" data-family="neware">
+<div id="shell-top"></div>
+<div class="appbody">
+  <aside class="side" id="shell-side"></aside>
+  <main class="main">
+
+    <nav class="crumbs" aria-label="面包屑">
+      <a href="mock-03-data.html">数据集</a><span class="sp">/</span>
+      <span>10-1 · t20261014</span>
+    </nav>
+
+    <header class="page-head">
+      <div>
+        <h1>t20261014</h1>
+        <p class="page-sub">10-1 · 电池条码 HH-2026-0301 · 采集 2026-11-04 14:20</p>
+      </div>
+      <div class="head-actions">
+        <span class="pill mute">已结束</span>
+        <a class="btn btn-primary" href="mock-04-analysis.html">在分析页打开</a>
+        <a class="btn btn-secondary" href="#" onclick="mockToast('演示：下载 CSV');return false">下载 CSV</a>
+      </div>
+    </header>
+
+    <section class="card">
+      <div class="card-head">
+        <div><h2>基本信息</h2><p>数据自描述：单位、来源与解析版本跟着数据走。</p></div>
+      </div>
+      <table class="kv">
+        <tr><th scope="row">通道</th><td class="mono">10-1</td><th scope="row">测试编号</th><td class="mono">t20261014</td></tr>
+        <tr><th scope="row">电池条码</th><td class="mono">HH-2026-0301</td><th scope="row">采集时间</th><td>2026-11-04 14:20</td></tr>
+        <tr><th scope="row">数据版本</th><td>parser v3</td><th scope="row">数据行数</th><td class="num">4 120</td></tr>
+        <tr><th scope="row">数据已传完</th><td><span class="pill plain run">已传完</span></td><th scope="row">状态</th><td><span class="pill mute">已结束</span></td></tr>
+      </table>
+    </section>
+
+    <section class="kpis" aria-label="关键指标">
+      <div class="kpi"><div class="kpi-k">循环数</div><div class="kpi-v">38<span class="unit">圈</span></div><div class="kpi-s">有效区间 1–38</div></div>
+      <div class="kpi tone-brand"><div class="kpi-k">容量保持率</div><div class="kpi-v">97.2<span class="unit">%</span></div><div class="kpi-s">以第 4 圈为基准</div></div>
+      <div class="kpi tone-ok"><div class="kpi-k">末圈库仑效率</div><div class="kpi-v">99.7<span class="unit">%</span></div><div class="kpi-s">充电 ÷ 放电</div></div>
+      <div class="kpi tone-warn"><div class="kpi-k">DCIR 增长</div><div class="kpi-v">5.3<span class="unit">%</span></div><div class="kpi-s">首圈 → 末圈</div></div>
+    </section>
+
+    <div class="grid2">
+      <section class="card">
+        <div class="card-head">
+          <div><h2>放电容量</h2><p>逐圈放电容量（mAh）。</p></div>
+          <div class="card-tools"><span class="badge">38 圈</span></div>
+        </div>
+        <div class="chart" id="dtCap" role="img" aria-label="逐圈放电容量"></div>
+      </section>
+      <section class="card">
+        <div class="card-head">
+          <div><h2>库仑效率</h2><p>充电容量 ÷ 放电容量。</p></div>
+          <div class="card-tools"><span class="badge">38 圈</span></div>
+        </div>
+        <div class="chart" id="dtCe" role="img" aria-label="逐圈库仑效率"></div>
+      </section>
+    </div>
+
+    <section class="card">
+      <div class="card-head">
+        <div><h2>工步明细</h2><p>只显示前 5 行；完整数据用 CSV 下载。</p></div>
+        <div class="card-tools"><span class="muted">共 4 120 行</span></div>
+      </div>
+      <div class="table-wrap table-freeze">
+        <table class="data">
+          <caption class="sr-only">工步明细前 5 行</caption>
+          <thead>
+            <tr>
+              <th scope="col">工步</th><th scope="col">类型</th><th scope="col" class="num">电压 V</th>
+              <th scope="col" class="num">电流 mA</th><th scope="col" class="num">容量 mAh</th><th scope="col">时间</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr><td>1</td><td>恒流充电</td><td class="num">3.201</td><td class="num">1 000</td><td class="num">0</td><td class="dim">00:00:00</td></tr>
+            <tr><td>2</td><td>恒压充电</td><td class="num">4.200</td><td class="num">120</td><td class="num">1 842</td><td class="dim">01:12:40</td></tr>
+            <tr><td>3</td><td>静置</td><td class="num">4.198</td><td class="num">0</td><td class="num">1 842</td><td class="dim">01:22:40</td></tr>
+            <tr><td>4</td><td>恒流放电</td><td class="num">3.912</td><td class="num">-1 000</td><td class="num">1 790</td><td class="dim">02:35:10</td></tr>
+            <tr><td>5</td><td>静置</td><td class="num">3.905</td><td class="num">0</td><td class="num">1 790</td><td class="dim">02:45:10</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="card-head">
+        <div><h2>导出</h2><p>导出的字段与单位跟页面上一致，不做二次换算。</p></div>
+      </div>
+      <div class="head-actions">
+        <button class="btn btn-secondary" type="button" onclick="mockToast('演示：导出 SVG')">导出 SVG</button>
+        <button class="btn btn-secondary" type="button" onclick="mockToast('演示：导出 CSV')">导出 CSV</button>
+      </div>
+    </section>
+
+    <details class="notes">
+      <summary>口径说明</summary>
+      <p>容量保持率 = 末圈 ÷ <b>第 4 圈</b>；进行中的数据集剔末圈，本份已结束不剔。
+         圈数与指标均按当前代码现算，不读 manifest 里缓存的旧值。
+         本页只读：不写数据、不碰测试机、不生成报告。</p>
+    </details>
+
+  </main>
+</div>
+<div id="shell-demo"></div>
+<script src="../../../assets/echarts.min.js"></script>
+<script src="mock.js"></script>
+</body>
+</html>

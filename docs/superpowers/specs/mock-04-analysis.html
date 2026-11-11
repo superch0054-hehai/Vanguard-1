@@ -1,0 +1,173 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>分析 · 前端 mock</title>
+<link rel="stylesheet" href="mock.css">
+</head>
+<body data-layout="app" data-page="analysis" data-family="neware">
+<div id="shell-top"></div>
+<div class="appbody">
+  <aside class="side" id="shell-side"></aside>
+  <main class="main">
+
+    <nav class="crumbs" aria-label="面包屑">
+      <a href="mock-03-data.html">数据集</a><span class="sp">/</span>
+      <a href="mock-06-dataset.html">10-1 · t20261014</a><span class="sp">/</span>
+      <span>分析</span>
+    </nav>
+
+    <header class="page-head">
+      <div>
+        <h1>数据分析工作台</h1>
+        <p class="page-sub">当前数据集 <b>10-1 · t20261014</b> ｜ 38 圈 · 基准圈 4 · 单数据集视图</p>
+      </div>
+      <div class="head-actions">
+        <span class="pill mute">已结束</span>
+        <a class="btn btn-secondary btn-sm" href="mock-03-data.html">← 返回数据集</a>
+        <a class="btn btn-secondary btn-sm" href="mock-06-dataset.html">数据集详情</a>
+      </div>
+    </header>
+
+    <section class="toolbox" aria-label="分析设置">
+      <div class="tool-row">
+        <div class="field">
+          <label for="anDs">数据集</label>
+          <select class="select" id="anDs">
+            <option selected>10-1 · t20261014</option>
+            <option>10-2 · t20261014</option>
+            <option>10-3 · t20261021</option>
+            <option>10-4 · t20261021</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="anCmpSel">对比数据集 <span class="opt">可选</span></label>
+          <select class="select" id="anCmpSel">
+            <option>不对比</option>
+            <option>10-2 · t20261014</option>
+            <option>10-3 · t20261021</option>
+          </select>
+        </div>
+        <button class="btn btn-secondary" type="button" onclick="mockToast('演示：重新读取数据集')">重新读取</button>
+        <span class="grow"></span>
+        <span class="muted">只读 · 本地现算</span>
+      </div>
+
+      <div class="tool-row">
+        <span class="tool-title">显示范围</span>
+        <span class="seg" id="rangeSeg" role="group" aria-label="显示范围">
+          <button type="button" data-range="all">全部</button>
+          <button type="button" data-range="recent">最近 20 圈</button>
+          <button type="button" data-range="base">基准圈附近</button>
+          <button type="button" data-range="custom">自定义</button>
+        </span>
+        <span class="an-custom" id="rangeCustom" hidden>
+          <input class="input" id="rangeFrom" type="number" inputmode="numeric" value="1" aria-label="起始圈">
+          <span class="muted">–</span>
+          <input class="input" id="rangeTo" type="number" inputmode="numeric" value="38" aria-label="结束圈">
+          <button class="btn btn-quiet btn-sm" type="button" id="rangeApply">应用</button>
+        </span>
+        <span class="muted" id="rangeNote">当前显示第 1–38 圈</span>
+      </div>
+
+      <div class="tool-row curves">
+        <span class="tool-title">曲线</span>
+        <label class="check"><input type="checkbox" id="anRet" checked> 容量保持率</label>
+        <label class="check"><input type="checkbox" id="anCe" checked> 库仑效率</label>
+        <label class="check"><input type="checkbox" id="anCap" checked> 放电容量</label>
+        <label class="check"><input type="checkbox" id="anDcir" checked> DCIR</label>
+        <label class="check off"><input type="checkbox" id="anCmp" disabled> 显示对比（未选择对比数据集）</label>
+        <label class="check"><input type="checkbox" checked> 两图联动缩放</label>
+      </div>
+
+      <div class="tool-row">
+        <details>
+          <summary>数据来源</summary>
+          <div class="meta-grid">
+            <span>数据集 <b>10-1 / t20261014</b></span>
+            <span>状态 <b>已结束</b></span>
+            <span>采集时间 <b>2026-11-04 14:20</b></span>
+            <span>数据版本 <b>parser v3</b></span>
+          </div>
+        </details>
+      </div>
+    </section>
+
+    <section class="kpis" aria-label="关键指标">
+      <div class="kpi">
+        <div class="kpi-k">循环数</div>
+        <div class="kpi-v">38<span class="unit">圈</span></div>
+        <div class="kpi-s">有效区间 1–38</div>
+      </div>
+      <div class="kpi tone-brand">
+        <div class="kpi-k">容量保持率</div>
+        <div class="kpi-v">97.2<span class="unit">%</span></div>
+        <div class="kpi-s">以第 4 圈为基准</div>
+      </div>
+      <div class="kpi tone-ok">
+        <div class="kpi-k">末圈库仑效率</div>
+        <div class="kpi-v">99.7<span class="unit">%</span></div>
+        <div class="kpi-s">充电 ÷ 放电</div>
+      </div>
+      <div class="kpi tone-warn">
+        <div class="kpi-k">DCIR 增长</div>
+        <div class="kpi-v">5.3<span class="unit">%</span></div>
+        <div class="kpi-s">首圈 → 末圈</div>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="card-head">
+        <div>
+          <h2>容量保持率与库仑效率</h2>
+          <p>同一张图里看衰减和效率；竖虚线是保持率基准圈。</p>
+        </div>
+        <div class="card-tools">
+          <span class="badge">38 圈</span>
+          <span class="badge alt">基准 4</span>
+          <button class="btn btn-secondary btn-sm" data-png="0" type="button">PNG</button>
+        </div>
+      </div>
+      <div class="chart" id="ch0" role="img" aria-label="容量保持率与库仑效率随圈数变化"></div>
+    </section>
+
+    <section class="card">
+      <div class="card-head">
+        <div>
+          <h2>逐圈放电容量</h2>
+          <p>容量的绝对变化；对比数据集用虚线叠加。</p>
+        </div>
+        <div class="card-tools">
+          <span class="badge">38 圈</span>
+          <button class="btn btn-secondary btn-sm" data-png="1" type="button">PNG</button>
+        </div>
+      </div>
+      <div class="chart" id="ch1" role="img" aria-label="逐圈放电容量"></div>
+    </section>
+
+    <section class="card">
+      <div class="card-head">
+        <div>
+          <h2>内阻趋势</h2>
+          <p>DCIR 的变化；首圈化成内阻很大，纵轴用对数。</p>
+        </div>
+        <div class="card-tools">
+          <span class="badge">38 圈</span>
+          <button class="btn btn-secondary btn-sm" data-png="2" type="button">PNG</button>
+        </div>
+      </div>
+      <div class="chart" id="ch2" role="img" aria-label="DCIR 随圈数变化"></div>
+    </section>
+
+    <div class="card-foot">
+      数据来自边缘端的工步层（steps.csv），所有指标按当前口径现算；这一页只读，不生成报告也不碰测试机。
+    </div>
+
+  </main>
+</div>
+<div id="shell-demo"></div>
+<script src="../../../assets/echarts.min.js"></script>
+<script src="mock.js"></script>
+</body>
+</html>

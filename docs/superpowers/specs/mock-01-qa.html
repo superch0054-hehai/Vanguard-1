@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>问答 · 前端 mock</title>
+<link rel="stylesheet" href="mock.css">
+</head>
+<body data-layout="app" data-page="qa" data-family="neware">
+<div id="shell-top"></div>
+<div class="appbody">
+  <aside class="side" id="shell-side"></aside>
+  <main class="main">
+
+    <header class="page-head">
+      <div>
+        <h1>问数据</h1>
+        <p class="page-sub">用自然语言查数据集、指标和状态；助手只选工具和解释，不直接算数。</p>
+      </div>
+      <div class="head-actions">
+        <span class="pill run">助手在线</span>
+      </div>
+    </header>
+
+    <section class="ask" aria-label="提问">
+      <label class="sr-only" for="askText">问题</label>
+      <textarea id="askText" placeholder="例如：10-1 最近一次的容量保持率是多少？"></textarea>
+      <div class="ask-bar">
+        <span class="hint">只读：助手不会对测试机发命令 · Enter 发送 / Shift+Enter 换行</span>
+        <button class="icon-btn" type="button" id="askMic" title="语音输入（8090 HTTPS 可用）" aria-label="语音输入">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="6" y="2" width="4" height="7" rx="2"/><path d="M3.5 8a4.5 4.5 0 0 0 9 0"/><path d="M8 12.5V14"/></svg>
+        </button>
+        <button class="btn btn-primary" type="button" id="askSend">发送</button>
+      </div>
+      <div class="chips" aria-label="示例问题">
+        <button class="chip" type="button" data-ask="10-1 最近一次的容量保持率是多少？">10-1 最近一次的保持率</button>
+        <button class="chip" type="button" data-ask="现在有哪些通道正在跑测试？">哪些通道在跑测试</button>
+        <button class="chip" type="button" data-ask="对比 10-1 和 10-2 的 DCIR 增长。">对比两份数据的 DCIR</button>
+        <button class="chip" type="button" data-ask="今天采集了哪些数据集？">今天采集了什么</button>
+      </div>
+    </section>
+
+    <section class="quick" aria-label="快捷操作">
+      <a class="qcard big" href="#" onclick="mockToast('演示：生成 SOH 报告需要确认');return false">
+        <b>生成 SOH 分析报告</b>
+        <span>选通道 → 预检 → 生成；约 1 分钟</span>
+      </a>
+      <a class="qcard" href="mock-02-grid.html">
+        <b>通道状态</b>
+        <span>四通道快照</span>
+      </a>
+      <a class="qcard" href="mock-03-data.html">
+        <b>最近采集</b>
+        <span>数据集目录</span>
+      </a>
+      <a class="qcard" href="mock-04-analysis.html">
+        <b>对比分析</b>
+        <span>两份数据叠加</span>
+      </a>
+    </section>
+
+    <article class="answer" aria-label="助手回答">
+      <h2>10-1 · t20261014 的容量保持率是 97.2%</h2>
+      <p>按当前口径（末圈 ÷ 第 4 圈），这份数据已经跑完 38 圈，保持率 97.2%，末圈库仑效率 99.7%。</p>
+      <ul>
+        <li>采集时间：2026-11-04 14:20，数据已传完</li>
+        <li>有效区间：第 1–38 圈，基准圈第 4 圈</li>
+        <li>DCIR 增长 5.3%，首圈化成内阻很高，看图时用对数轴</li>
+      </ul>
+      <div class="src">来源：数据集 10-1 · t20261014。指标由现有函数现算，助手不直接算数。</div>
+    </article>
+
+    <div class="pending">
+      <span class="grow">要基于这份数据生成 SOH 分析报告吗？生成会占用报告租约，需要你确认。</span>
+      <button class="btn btn-secondary btn-sm" type="button" onclick="mockToast('演示：已取消')">取消</button>
+      <button class="btn btn-primary btn-sm" type="button" onclick="mockToast('演示：已进入报告任务')">确认生成</button>
+    </div>
+
+  </main>
+</div>
+<div id="shell-demo"></div>
+<script src="mock.js"></script>
+</body>
+</html>

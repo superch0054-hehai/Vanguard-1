@@ -1,0 +1,294 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>数据集 · 前端 mock</title>
+<link rel="stylesheet" href="mock.css">
+</head>
+<body data-layout="app" data-page="data" data-family="neware">
+<div id="shell-top"></div>
+<div class="appbody">
+  <aside class="side" id="shell-side"></aside>
+  <main class="main">
+
+    <header class="page-head">
+      <div>
+        <h1>数据集</h1>
+        <p class="page-sub">12 份 · 最近采集 11-04 14:20 · 目录 runtime/data</p>
+      </div>
+      <div class="head-actions">
+        <button class="btn btn-secondary" id="syncToggle" aria-expanded="false" aria-controls="syncPanel">同步最新数据</button>
+      </div>
+    </header>
+
+    <div class="banner banner-readonly">
+      只读界面：只读取已采集的数据并展示结果，<b>不会对测试机发任何命令</b>。
+    </div>
+
+    <div class="panel" id="syncPanel" hidden>
+      <p>把共享目录里的数据重新生成一份摘要；不重启任何服务，也不碰测试机。</p>
+      <div class="row">
+        <button class="btn btn-primary" id="syncRun">开始同步</button>
+        <span class="muted">预计 2–5 秒</span>
+      </div>
+      <div class="result" id="syncResult"></div>
+    </div>
+
+    <section class="strip" aria-label="采集状态">
+      <div class="strip-item">
+        <div class="strip-k">服务状态</div>
+        <div class="strip-v ok"><span class="dot" aria-hidden="true"></span>服务正常（3 分钟前更新）</div>
+        <div class="strip-s">采集程序运行中 · 监视 4 个通道</div>
+      </div>
+      <div class="strip-item">
+        <div class="strip-k">正在跑测试的通道</div>
+        <div class="strip-v">2</div>
+        <div class="strip-s">10-3 · 10-4</div>
+      </div>
+      <div class="strip-item">
+        <div class="strip-k">已采集的数据</div>
+        <div class="strip-v">12</div>
+        <div class="strip-s">4 个通道</div>
+      </div>
+      <div class="strip-item">
+        <div class="strip-k">有数据没传完</div>
+        <div class="strip-v">1</div>
+        <div class="strip-s">10-3 · t20260916</div>
+      </div>
+    </section>
+
+    <div class="livestrip">
+      <span class="livedot" aria-hidden="true"></span>
+      <span>正在采集 <b>10-3 · t20261021</b></span>
+      <span>第 12 圈</span>
+      <span class="muted">3 分钟前更新</span>
+      <span class="grow"></span>
+      <button class="btn btn-ghost btn-sm" type="button" id="dataLive">只看这些</button>
+    </div>
+
+    <section class="toolbar" aria-label="筛选">
+      <div class="search">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5L13 13"/></svg>
+        <input class="input" id="dataQ" type="search" placeholder="搜索通道 / 测试号 / 条码…" aria-label="搜索数据集">
+      </div>
+      <select class="select" id="dataCh" aria-label="通道">
+        <option value="">全部通道</option>
+        <option value="10-1">10-1</option>
+        <option value="10-2">10-2</option>
+        <option value="10-3">10-3</option>
+        <option value="10-4">10-4</option>
+      </select>
+      <select class="select" id="dataSt" aria-label="状态">
+        <option value="">全部状态</option>
+        <option value="ended">已结束</option>
+        <option value="running">进行中</option>
+        <option value="unknown">状态未标记</option>
+      </select>
+      <select class="select" id="dataTime" aria-label="采集时间">
+        <option value="">全部时间</option>
+        <option value="7">近 7 天</option>
+        <option value="30">近 30 天</option>
+      </select>
+      <span class="grow"></span>
+      <span class="muted" id="dataCount">筛选后 12 条</span>
+      <button class="btn btn-ghost btn-sm" type="button" id="dataReset">重置</button>
+    </section>
+
+    <div class="table-wrap" id="dataWrap">
+      <table class="data">
+        <caption class="sr-only">已采集数据集，共 12 份</caption>
+        <thead>
+          <tr>
+            <th scope="col">通道</th>
+            <th scope="col">测试编号</th>
+            <th scope="col" class="hide-1080">电池条码</th>
+            <th scope="col" class="num">圈数</th>
+            <th scope="col" class="num">容量保持率</th>
+            <th scope="col" class="num hide-1080">数据行数</th>
+            <th scope="col">数据已传完</th>
+            <th scope="col">采集时间</th>
+            <th scope="col"><span class="sr-only">操作</span></th>
+          </tr>
+        </thead>
+        <tbody id="dataRows">
+          <tr data-row data-channel="10-1" data-test="t20261014" data-status="ended" data-days="0">
+            <td class="cell-chan key">10-1</td>
+            <td class="cell-test key"><a href="mock-06-dataset.html">t20261014</a></td>
+            <td class="dim hide-1080" data-label="电池条码">—</td>
+            <td class="num" data-label="圈数">38</td>
+            <td class="num" data-label="容量保持率">97.2<span class="unit">%</span></td>
+            <td class="num hide-1080" data-label="数据行数">4 120</td>
+            <td data-label="数据已传完"><span class="okmark" title="已传完">✓<span class="sr-only">已传完</span></span></td>
+            <td class="dim" data-label="采集时间">11-04 14:20</td>
+            <td class="action cell-action"><a href="mock-04-analysis.html">分析 →</a></td>
+          </tr>
+          <tr data-row data-channel="10-2" data-test="t20261014" data-status="ended" data-days="0">
+            <td class="cell-chan key">10-2</td>
+            <td class="cell-test key"><a href="mock-06-dataset.html">t20261014</a></td>
+            <td class="dim hide-1080" data-label="电池条码">HH-2026-0301</td>
+            <td class="num" data-label="圈数">38</td>
+            <td class="num" data-label="容量保持率">95.8<span class="unit">%</span></td>
+            <td class="num hide-1080" data-label="数据行数">4 098</td>
+            <td data-label="数据已传完"><span class="okmark" title="已传完">✓<span class="sr-only">已传完</span></span></td>
+            <td class="dim" data-label="采集时间">11-04 14:20</td>
+            <td class="action cell-action"><a href="mock-04-analysis.html">分析 →</a></td>
+          </tr>
+          <tr data-row data-channel="10-3" data-test="t20261021" data-status="running" data-days="0">
+            <td class="cell-chan key">10-3</td>
+            <td class="cell-test key"><a href="mock-06-dataset.html">t20261021</a></td>
+            <td class="dim hide-1080" data-label="电池条码">—</td>
+            <td class="num" data-label="圈数">12</td>
+            <td class="num" data-label="容量保持率">98.9<span class="unit">%</span></td>
+            <td class="num hide-1080" data-label="数据行数">1 310</td>
+            <td data-label="数据已传完"><span class="okmark" title="已传完">✓<span class="sr-only">已传完</span></span></td>
+            <td class="dim" data-label="采集时间">11-04 14:05</td>
+            <td class="action cell-action"><a href="mock-04-analysis.html">分析 →</a></td>
+          </tr>
+          <tr data-row data-channel="10-4" data-test="t20261021" data-status="running" data-days="0">
+            <td class="cell-chan key">10-4</td>
+            <td class="cell-test key"><a href="mock-06-dataset.html">t20261021</a></td>
+            <td class="dim hide-1080" data-label="电池条码">—</td>
+            <td class="num" data-label="圈数">12</td>
+            <td class="num" data-label="容量保持率">98.7<span class="unit">%</span></td>
+            <td class="num hide-1080" data-label="数据行数">1 288</td>
+            <td data-label="数据已传完"><span class="okmark" title="已传完">✓<span class="sr-only">已传完</span></span></td>
+            <td class="dim" data-label="采集时间">11-04 14:05</td>
+            <td class="action cell-action"><a href="mock-04-analysis.html">分析 →</a></td>
+          </tr>
+          <tr data-row data-channel="10-1" data-test="t20261007" data-status="ended" data-days="7">
+            <td class="cell-chan key">10-1</td>
+            <td class="cell-test key"><a href="mock-06-dataset.html">t20261007</a></td>
+            <td class="dim hide-1080" data-label="电池条码">—</td>
+            <td class="num" data-label="圈数">50</td>
+            <td class="num" data-label="容量保持率">93.1<span class="unit">%</span></td>
+            <td class="num hide-1080" data-label="数据行数">5 310</td>
+            <td data-label="数据已传完"><span class="okmark" title="已传完">✓<span class="sr-only">已传完</span></span></td>
+            <td class="dim" data-label="采集时间">10-28 09:12</td>
+            <td class="action cell-action"><a href="mock-04-analysis.html">分析 →</a></td>
+          </tr>
+          <tr data-row data-channel="10-2" data-test="t20261007" data-status="ended" data-days="7">
+            <td class="cell-chan key">10-2</td>
+            <td class="cell-test key"><a href="mock-06-dataset.html">t20261007</a></td>
+            <td class="dim hide-1080" data-label="电池条码">—</td>
+            <td class="num" data-label="圈数">50</td>
+            <td class="num" data-label="容量保持率">92.4<span class="unit">%</span></td>
+            <td class="num hide-1080" data-label="数据行数">5 288</td>
+            <td data-label="数据已传完"><span class="okmark" title="已传完">✓<span class="sr-only">已传完</span></span></td>
+            <td class="dim" data-label="采集时间">10-28 09:12</td>
+            <td class="action cell-action"><a href="mock-04-analysis.html">分析 →</a></td>
+          </tr>
+          <tr data-row data-channel="10-3" data-test="t20260930" data-status="ended" data-days="14">
+            <td class="cell-chan key">10-3</td>
+            <td class="cell-test key"><a href="mock-06-dataset.html">t20260930</a></td>
+            <td class="dim hide-1080" data-label="电池条码">—</td>
+            <td class="num" data-label="圈数">45</td>
+            <td class="num" data-label="容量保持率">90.6<span class="unit">%</span></td>
+            <td class="num hide-1080" data-label="数据行数">4 770</td>
+            <td data-label="数据已传完"><span class="okmark" title="已传完">✓<span class="sr-only">已传完</span></span></td>
+            <td class="dim" data-label="采集时间">10-21 18:40</td>
+            <td class="action cell-action"><a href="mock-04-analysis.html">分析 →</a></td>
+          </tr>
+          <tr data-row data-channel="10-4" data-test="t20260930" data-status="unknown" data-days="21">
+            <td class="cell-chan key">10-4</td>
+            <td class="cell-test key"><a href="mock-06-dataset.html">t20260930</a></td>
+            <td class="dim hide-1080" data-label="电池条码">—</td>
+            <td class="num" data-label="圈数">20</td>
+            <td class="num dim" data-label="容量保持率">—</td>
+            <td class="num hide-1080" data-label="数据行数">2 100</td>
+            <td data-label="数据已传完"><span class="okmark" title="已传完">✓<span class="sr-only">已传完</span></span></td>
+            <td class="dim" data-label="采集时间">10-14 02:15</td>
+            <td class="action cell-action"><a href="mock-04-analysis.html">分析 →</a></td>
+          </tr>
+          <tr data-row data-channel="10-1" data-test="t20260923" data-status="ended" data-days="28">
+            <td class="cell-chan key">10-1</td>
+            <td class="cell-test key"><a href="mock-06-dataset.html">t20260923</a></td>
+            <td class="dim hide-1080" data-label="电池条码">—</td>
+            <td class="num" data-label="圈数">60</td>
+            <td class="num" data-label="容量保持率">88.9<span class="unit">%</span></td>
+            <td class="num hide-1080" data-label="数据行数">6 400</td>
+            <td data-label="数据已传完"><span class="okmark" title="已传完">✓<span class="sr-only">已传完</span></span></td>
+            <td class="dim" data-label="采集时间">10-07 11:05</td>
+            <td class="action cell-action"><a href="mock-04-analysis.html">分析 →</a></td>
+          </tr>
+          <tr data-row data-channel="10-2" data-test="t20260923" data-status="ended" data-days="28">
+            <td class="cell-chan key">10-2</td>
+            <td class="cell-test key"><a href="mock-06-dataset.html">t20260923</a></td>
+            <td class="dim hide-1080" data-label="电池条码">—</td>
+            <td class="num" data-label="圈数">60</td>
+            <td class="num" data-label="容量保持率">89.7<span class="unit">%</span></td>
+            <td class="num hide-1080" data-label="数据行数">6 388</td>
+            <td data-label="数据已传完"><span class="okmark" title="已传完">✓<span class="sr-only">已传完</span></span></td>
+            <td class="dim" data-label="采集时间">10-07 11:05</td>
+            <td class="action cell-action"><a href="mock-04-analysis.html">分析 →</a></td>
+          </tr>
+          <tr data-row data-channel="10-3" data-test="t20260916" data-status="ended" data-days="35">
+            <td class="cell-chan key">10-3</td>
+            <td class="cell-test key"><a href="mock-06-dataset.html">t20260916</a></td>
+            <td class="dim hide-1080" data-label="电池条码">—</td>
+            <td class="num" data-label="圈数">30</td>
+            <td class="num" data-label="容量保持率">99.1<span class="unit">%</span></td>
+            <td class="num hide-1080" data-label="数据行数">3 100</td>
+            <td data-label="数据已传完"><span class="pill plain bad">未传完</span></td>
+            <td class="dim" data-label="采集时间">09-30 16:22</td>
+            <td class="action cell-action"><a href="mock-04-analysis.html">分析 →</a></td>
+          </tr>
+          <tr data-row data-channel="10-1" data-test="t20260909" data-status="ended" data-days="42">
+            <td class="cell-chan key">10-1</td>
+            <td class="cell-test key"><a href="mock-06-dataset.html">t20260909</a></td>
+            <td class="dim hide-1080" data-label="电池条码">—</td>
+            <td class="num" data-label="圈数">3</td>
+            <td class="num weak" data-label="容量保持率" title="还没跑到第 4 圈（基准圈）">未到基准圈</td>
+            <td class="num hide-1080" data-label="数据行数">420</td>
+            <td data-label="数据已传完"><span class="okmark" title="已传完">✓<span class="sr-only">已传完</span></span></td>
+            <td class="dim" data-label="采集时间">09-23 08:00</td>
+            <td class="action cell-action"><a href="mock-04-analysis.html">分析 →</a></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="empty-inline" id="dataEmpty" hidden>
+      <span id="dataEmptyText">没有符合当前筛选条件的数据。</span>
+      <a href="#" data-reset>清除筛选</a>
+    </div>
+
+    <div class="pager">
+      <div id="pagerInfo">第 1 / 2 页 · 共 12 条</div>
+      <div class="pager-btns">
+        <button class="btn btn-secondary btn-sm" id="pgPrev" disabled>上一页</button>
+        <button class="btn btn-secondary btn-sm" id="pgNext">下一页</button>
+      </div>
+    </div>
+
+    <details class="notes">
+      <summary>口径说明</summary>
+      <p>
+        容量保持率 = 末圈 ÷ <b>第 4 圈</b>；没跑到基准圈就写“未到基准圈”，不拿首圈凑。
+        进行中的数据集会剔除末圈（半圈），页面上会写明剔了第几圈。
+        圈数是按当前代码现算的，不读 manifest 里缓存的旧值。
+        本页只读：不写数据、不碰测试机、不生成报告。
+      </p>
+    </details>
+
+    <section class="empty-page" id="pageEmpty" hidden>
+      <div class="glyph" aria-hidden="true">
+        <svg width="20" height="20" viewBox="0 0 16 16" fill="none" stroke="currentColor"
+             stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
+          <ellipse cx="8" cy="4" rx="5" ry="2"/>
+          <path d="M3 4v8c0 1.1 2.2 2 5 2s5-.9 5-2V4"/>
+          <path d="M3 8c0 1.1 2.2 2 5 2s5-.9 5-2"/>
+        </svg>
+      </div>
+      <h2>还没有采集到任何数据集</h2>
+      <p>采集器还没把任何一轮测试写成桶，或者数据目录不对。</p>
+      <p>先到运行台确认采集服务在跑，再回来刷新。</p>
+      <a class="btn btn-primary" href="mock-02-grid.html">去看采集状态</a>
+    </section>
+
+  </main>
+</div>
+<div id="shell-demo"></div>
+<script src="mock.js"></script>
+</body>
+</html>
