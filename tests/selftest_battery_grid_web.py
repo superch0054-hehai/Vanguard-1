@@ -93,7 +93,7 @@ class GridTests(unittest.TestCase):
     def payload(self, key="27-188-10-1", test="282"):
         return dict(confirm=True, confirmChannel=key, expectedTestId=test)
 
-    def test_four_real_time_snapshots_and_cache(self):
+    def test_eight_real_time_snapshots_and_cache(self):
         data = self.service.snapshots()
         self.assertEqual([x["channel"] for x in data], list(web.CHANNEL_LIST))
         self.assertTrue(all(x["status"] == "running" and x["testId"] == "282" for x in data))
@@ -105,7 +105,7 @@ class GridTests(unittest.TestCase):
     def test_realtime_failure_keeps_status_not_offline(self):
         with patch.object(Client, "inquire", side_effect=web.NewareError("real-time query failed")):
             data = self.service.snapshots()
-        self.assertEqual(len(data), 4)
+        self.assertEqual(len(data), 8)
         self.assertTrue(all(row["status"] == "warn" and
                             row["deviceStatus"] == "working" and
                             row["testId"] == "282" for row in data))
@@ -168,9 +168,57 @@ class GridTests(unittest.TestCase):
     def test_non_whitelisted_channel_never_connects(self):
         self.enable.touch()
         with self.assertRaises(web.Rejected):
-            self.service.control("stop", "27-188-10-8",
-                                 self.payload("27-188-10-8"), "a" * 32)
+            self.service.control("stop", "27-188-10-9",
+                                 self.payload("27-188-10-9"), "a" * 32)
         self.assertEqual(Transport.connects, 0)
+
+    def test_eight_channels_everywhere(self):
+        """后端四份通道清单必须一致：少一路就会“看板有卡、快照没数”。"""
+        import collector
+        import control_queue
+        import grid_live
+
+        expected = ("27-188-10-1", "27-188-10-2", "27-188-10-3",
+                    "27-188-10-4", "27-188-10-5", "27-188-10-6",
+                    "27-188-10-7", "27-188-10-8")
+        self.assertEqual(tuple(collector.WATCH_CHANNELS.split(",")), expected)
+        self.assertEqual(tuple(grid_live.LIVE_CHANNELS), expected)
+        self.assertEqual(tuple(control_queue.CONTROL_CHANNELS), expected)
+        self.assertEqual(tuple(web.CHANNEL_LIST), expected)
+        self.assertEqual(len(grid_live.LIVE_CHANNELS), 8)
+        self.assertEqual(len(control_queue.CONTROL_CHANNELS), 8)
+        self.assertEqual(len(web.CHANNEL_LIST), 8)
+
+
+class GridPageContractTests(unittest.TestCase):
+    """看板 HTML 的静态契约：8 张卡 + 一套右键菜单，没有第二套控制区。"""
+
+    def setUp(self):
+        self.src = (ASSETS_DIR / "battery_grid_web.html").read_text(encoding="utf-8")
+
+    def test_eight_cards_one_menu(self):
+        for token in ("initControlMenu", "contextmenu", 'role="menuitem"',
+                      "ch-more", "ch-ctl", "ctlState", "ch-id", "ch-metrics",
+                      "ch-foot", "grid-mobile-note"):
+            self.assertIn(token, self.src)
+        for i in range(1, 9):
+            self.assertIn(f"27-188-10-{i}", self.src)
+        self.assertNotIn("ctl-card", self.src)
+        self.assertNotIn("控制实验通道", self.src)
+        self.assertNotIn("window.confirm(", self.src)
+
+    def test_card_metrics_are_two_by_two(self):
+        for label in ('"电压"', '"容量保持率"', '"圈数"'):
+            self.assertIn(label, self.src)
+        self.assertNotIn("电流 CURR", self.src)
+        self.assertNotIn("能量 ENG", self.src)
+
+    def test_start_stop_deferred_not_faked(self):
+        self.assertIn("下一期", self.src)
+        self.assertNotIn("/neware/grid/start", self.src)
+        # S1 只做菜单骨架：不许悄悄调用启停接口
+        self.assertNotIn("ctlAsk(ch, 'start'", self.src)
+        self.assertNotIn("ctlAsk(ch, 'stop'", self.src)
 
 
 if __name__ == "__main__":

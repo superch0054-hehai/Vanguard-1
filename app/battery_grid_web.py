@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""四通道实时看板的**独立源**（保留 8 条单测）。只读默认可用；控制须显式配置令牌和使能文件。
+"""八通道实时看板的**独立源**（保留单测）。只读默认可用；控制须显式配置令牌和使能文件。
 
 ★ 平台集成**不要用这个模块连接设备**：生产路径是 `collector.py` 每 10 秒写
   `data/grid_live.json`，`console.py` 只读快照。这里保留 `GridService` 只为独立运行/回归测试。
@@ -26,7 +26,8 @@ from neware_client import NewareClient, NewareError, TcpTransport, parse_channel
 import paths
 
 ROOT = paths.ROOT
-CHANNEL_LIST = ("27-188-10-1", "27-188-10-2", "27-188-10-3", "27-188-10-4")
+CHANNEL_LIST = ("27-188-10-1", "27-188-10-2", "27-188-10-3", "27-188-10-4",
+                "27-188-10-5", "27-188-10-6", "27-188-10-7", "27-188-10-8")
 CHANNELS = tuple(parse_channel(key) for key in CHANNEL_LIST)
 CONTROL_ENABLE = paths.CONFIG_DIR / ".grid_control_enabled"
 AUDIT_LOG = paths.LOGS_DIR / "grid_control.jsonl"
@@ -203,7 +204,7 @@ class GridService:
         if not supplied_token or not hmac.compare_digest(self.token, supplied_token):
             raise PermissionError("控制令牌无效")
         if key not in CHANNEL_LIST:
-            raise Rejected("通道不在四通道白名单内")
+            raise Rejected("通道不在看板白名单内")
         if body.get("confirmChannel") != key:
             raise Rejected("确认的通道与操作目标不一致")
         if action not in ("start", "stop"):
@@ -313,7 +314,7 @@ def handler_for(service):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="四通道 Neware 实时看板")
+    parser = argparse.ArgumentParser(description="八通道 Neware 实时看板")
     parser.add_argument("--listen", default="127.0.0.1", help="默认仅本机可访问")
     parser.add_argument("--port", type=int, default=8091)
     args = parser.parse_args()

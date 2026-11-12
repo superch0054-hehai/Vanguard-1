@@ -6,7 +6,7 @@
 collector 在自己的主循环里串行执行，避免网页控制新开一条设备连接。
 
 安全边界（设计：docs/superpowers/specs/2026-10-24-低风险控制-design.md）：
-* 只允许 10-6 / 10-7 / 10-8；
+* 只允许 10-1..10-8（2026-11-11 起 8 路全为实验室专属通道）；
 * 只允许 light_on / light_off / clearflag / resetalarm；
 * 没有 .control_enabled 时，提交与执行都拒绝；
 * 请求 60 秒未执行就过期，不允许“很久以后突然执行”；
@@ -25,7 +25,8 @@ from typing import Any
 
 HERE = paths.APP_DIR
 
-CONTROL_CHANNELS = ("27-188-10-6", "27-188-10-7", "27-188-10-8")
+CONTROL_CHANNELS = ("27-188-10-1", "27-188-10-2", "27-188-10-3", "27-188-10-4",
+                    "27-188-10-5", "27-188-10-6", "27-188-10-7", "27-188-10-8")
 CONTROL_ACTIONS = {
     "light_on": "点灯",
     "light_off": "熄灭",

@@ -742,8 +742,9 @@ def test_watch_channels(c: Checker) -> None:
     """
     import collector as COL
     c.ok(COL.WATCH_CHANNELS == "27-188-10-1,27-188-10-2,27-188-10-3,27-188-10-4,"
-                               "27-188-10-6,27-188-10-7,27-188-10-8",
-         "★ 默认通道清单就是本项目七颗（2026-10-04 加入 10-4）", COL.WATCH_CHANNELS)
+                               "27-188-10-5,27-188-10-6,27-188-10-7,27-188-10-8",
+         "★ 默认通道清单就是本项目 8 路专属通道（10-5 于 2026-11-11 补齐）",
+         COL.WATCH_CHANNELS)
     ns = COL.build_parser().parse_args(["--incremental-now"])
     c.ok(getattr(ns, "channels", None) is None,
          "解析后 channels 为空 → 由 WATCH_CHANNELS 兜底（不是「全部通道」）")
@@ -837,7 +838,7 @@ def test_live_snapshot(c: Checker) -> None:
     payload = json.loads(path.read_text(encoding="utf-8"))
     c.eq(payload["source"], "collector", "快照标明来源是采集器")
     rows = {row["channel"]: row for row in payload["channels"]}
-    c.eq(len(rows), 4, "★ 快照固定包含四个通道")
+    c.eq(len(rows), 8, "★ 快照固定包含八个通道")
     ch = rows["27-188-10-2"]
     c.eq(ch["status"], "running", "设备 working → 页面 running")
     c.eq(ch["deviceStatus"], "working", "保留设备原始状态")
@@ -854,18 +855,18 @@ def test_live_snapshot(c: Checker) -> None:
     c.ok("实时数据暂不可读" in (missing["message"] or ""),
          "缺实时值时写明原因（不填模拟值）", str(missing.get("message")))
     fresh = G.read_snapshots(OUT)
-    c.ok(len(fresh) == 4 and not any(row["stale"] for row in fresh),
+    c.ok(len(fresh) == 8 and not any(row["stale"] for row in fresh),
          "刚写的快照不算过期")
     old = (datetime.now().astimezone() - timedelta(seconds=120)).isoformat(timespec="seconds")
     G.write_snapshot(OUT, list(rows.values()), updated_at=old)
     stale = G.read_snapshots(OUT)
-    c.ok(len(stale) == 4 and all(row["stale"] and row["status"] == "offline"
+    c.ok(len(stale) == 8 and all(row["stale"] and row["status"] == "offline"
                                       for row in stale),
          "★★ 超过 30 秒的快照一律按离线处理")
     c.ok("过期" in (stale[0]["message"] or ""), "过期时写明采集器最近一次读取时间",
          str(stale[0].get("message")))
     absent = G.read_snapshots(OUT / "no_snapshot_here")
-    c.ok(len(absent) == 4 and all(row["stale"] and row["status"] == "offline"
+    c.ok(len(absent) == 8 and all(row["stale"] and row["status"] == "offline"
                                        for row in absent),
          "★ 没有快照文件时也按离线/过期（不冒充“连接正常”）")
     G.write_snapshot(OUT, list(rows.values()))
@@ -992,7 +993,7 @@ def test_control_pass(c: Checker) -> None:
                               "confirm": True, "confirmChannel": "27-188-10-6"})
         p = OUT / CQ.REQUEST_DIR / f"{req['id']}.json"
         data = json.loads(p.read_text(encoding="utf-8"))
-        data["channel"] = "27-188-10-1"
+        data["channel"] = "27-188-10-9"
         p.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
         col.control_pass()
         result = CQ.read_result(OUT, req["id"])

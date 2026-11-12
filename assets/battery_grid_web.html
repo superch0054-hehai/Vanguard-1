@@ -3,203 +3,234 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>BatteryLab · 四通道实时看板</title>
+  <title>BatteryLab · 八通道实时看板</title>
   <style>
     /* ★ 用 .gridpage 而不是 :root/body：同一份文件既作独立页（body 带此类），
-       也被平台套进 ui_ai.shell（div 带此类）。全局 body 规则会把平台外壳一起改掉。 */
+       也被平台套进 ui_ai.shell（div 带此类）。全局 body 规则会把平台外壳一起改掉。
+       菜单/弹窗会挂到 document.body（嵌入平台时在 .gridpage 外），所以用
+       gridmenu / gridmodal 唯一类名并写字面色值，不依赖这里的变量。 */
     .gridpage { font-family:"Microsoft YaHei","PingFang SC",system-ui,sans-serif; color:#1e293b; background:#f1f5f9; margin:0 }
     body.gridpage { min-height:100vh }
     .gridpage * { box-sizing:border-box }
-    button,input { font:inherit } button { cursor:pointer } button:disabled { cursor:not-allowed; opacity:.55 }
-    .shell { max-width:1480px; margin:auto; padding:28px 24px 60px }
-    header { display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:20px; padding-bottom:24px; border-bottom:1px solid #dbe3ea }
-    .eyebrow { color:#2563eb; font-size:12px; font-weight:700; letter-spacing:.2em; text-transform:uppercase }
-    h1 { margin:8px 0 6px; font-size:clamp(26px,3vw,36px); letter-spacing:.01em; color:#0f172a }
-    .sub { color:#64748b; font-size:14px; margin:0 } .header-right { display:flex; gap:12px; align-items:center; flex-wrap:wrap }
-    .pill { border:1px solid #bfdbfe; background:#eff6ff; border-radius:100px; padding:9px 15px; color:#1d4ed8; font-size:13px }
-    .refresh { border:1px solid #2563eb; color:#fff; background:#2563eb; padding:10px 16px; border-radius:7px }
-    .stats { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:14px; margin:26px 0 }
-    .stat { border:1px solid #e2e8f0; border-radius:8px; padding:16px 18px; background:#fff; box-shadow:0 2px 8px #0f172a0d }
-    .stat span { color:#64748b; font-size:13px } .stat strong { display:block; font-size:28px; margin-top:8px; color:#0f172a }
-    .stat:nth-child(2) strong { color:#16a34a }.stat:nth-child(3) strong { color:#ca8a04 }.stat:nth-child(4) strong { color:#dc2626 }
-    .section-head { display:flex; justify-content:space-between; align-items:center; margin:30px 0 14px; gap:16px }
-    h2 { font-size:19px; margin:0; color:#0f172a } .hint { color:#64748b; font-size:13px }
-    .grid { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:16px }
-    .card { --accent:#ef4444; border:1px solid #e2e8f0; border-left:6px solid var(--accent); border-radius:8px; padding:18px; background:#fff; box-shadow:0 3px 12px #0f172a12 }
-    .card.running { --accent:#22c55e } .card.warn { --accent:#eab308 }
-    .card-head { display:flex; align-items:flex-start; justify-content:space-between; gap:12px }
-    .number { color:#64748b; font-size:12px; letter-spacing:.12em } h3 { margin:5px 0 0; font-size:19px; color:#0f172a }
-    .badge { font-size:12px; color:var(--accent); background:#f8fafc; border:1px solid #cbd5e1; border-radius:100px; padding:6px 9px; white-space:nowrap }
-    .metrics { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:9px; margin:18px 0 }
-    .metric { background:#f8fafc; border:1px solid #e2e8f0; border-radius:6px; padding:10px 11px; min-width:0 }
-    .metric small { color:#64748b; font-size:12px } .metric b { display:block; margin-top:6px; font-size:18px; font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; color:#0f172a }
-    .metric .stepval { font-size:15px }
-    .metric .steptime { display:block; margin-top:3px; font-size:12px; font-style:normal; color:#64748b }
-    .meta { display:flex; flex-wrap:wrap; gap:7px; margin-bottom:16px }
-    .meta span { border:1px solid #cbd5e1; border-radius:6px; color:#475569; padding:5px 8px; font-size:12px }
-    .card-note { color:#dc2626; margin:0 0 12px; font-size:12px }
-    .actions { border-top:1px solid #e2e8f0; padding-top:14px; display:flex; justify-content:space-between; align-items:center; gap:10px }
-    .updated { color:#64748b; font-size:12px }
-    .ctl { margin-top:26px; border-top:1px solid #dbe3ea; padding-top:18px }
-    .ctl-card { border:1px solid #e2e8f0; border-radius:10px; padding:14px 16px;
-                background:#fff; margin-top:12px }
-    .ctl-row { display:flex; align-items:center; justify-content:space-between;
-               gap:12px; flex-wrap:wrap }
-    .ctl-row h3 { margin:0; font-size:17px; color:#0f172a }
-    .ctl-state { margin-left:8px; font-size:11.5px; font-weight:500; color:#64748b }
-    .ctl-note { color:#64748b; font-size:12.5px; margin:0 }
-    .ctl-btns { display:flex; gap:8px; flex-wrap:wrap }
-    .ctl-btns button { border:1px solid #2563eb; color:#fff; background:#2563eb;
-                       border-radius:7px; padding:8px 12px; font:inherit; cursor:pointer }
-    .ctl-btns button:disabled { opacity:.5; cursor:not-allowed }
-    /* 启动/暂停/接续：只做界面演示，不发请求 —— 用虚线框和浅色与真控制区分开 */
-    .ctl-btns button.ctl-preview { border:1px dashed #94a3b8; background:#fff; color:#475569 }
-    .ctl-btns button.ctl-preview:hover { background:#f1f5f9 }
-    .ctl-status { color:#64748b; font-size:12.5px; margin-top:8px; min-height:1.2em }
-    .ctl-disabled { border:1px dashed #cbd5e1; border-radius:10px; padding:14px 16px;
-                    color:#64748b; background:#f8fafc; margin-top:12px }
-    .foot { margin-top:24px; color:#64748b; font-size:12px; line-height:1.8 }
-    .notice { min-height:21px; color:#b45309; font-size:13px } #notice { margin:18px 0 0; color:#b45309 }
-    @media(max-width:1180px) { .grid { grid-template-columns:repeat(2,minmax(0,1fr)) } }
-    @media(max-width:850px) { .grid { grid-template-columns:1fr } .stats { grid-template-columns:repeat(2,1fr) } }
-    @media(max-width:520px) { .shell { padding:20px 14px 50px } .card { padding:16px } .metrics { gap:8px }.metric b {font-size:17px} }
+    .gridpage button { font:inherit; cursor:pointer }
+    .gridpage button:disabled { cursor:not-allowed; opacity:.55 }
+    .gridpage .shell { max-width:1480px; margin:auto; padding:28px 24px 60px }
+    .gridpage header { display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:20px; padding-bottom:24px; border-bottom:1px solid #dbe3ea }
+    .gridpage .eyebrow { color:#2563eb; font-size:12px; font-weight:700; letter-spacing:.2em; text-transform:uppercase }
+    .gridpage h1 { margin:8px 0 6px; font-size:clamp(26px,3vw,36px); letter-spacing:.01em; color:#0f172a }
+    .gridpage .sub { color:#64748b; font-size:14px; margin:0 }
+    .gridpage .header-right { display:flex; gap:12px; align-items:center; flex-wrap:wrap }
+    .gridpage .refresh { border:1px solid #2563eb; color:#fff; background:#2563eb; padding:10px 16px; border-radius:7px }
+    .gridpage .banner-bad { display:flex; align-items:flex-start; gap:8px; margin:18px 0 0;
+      padding:10px 12px; border:1px solid #f3c2bd; border-radius:8px;
+      background:#fdecea; color:#b42318; font-size:13px; line-height:1.6 }
+    .gridpage .banner-bad[hidden] { display:none }
+    .gridpage .stats { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:14px; margin:26px 0 }
+    .gridpage .stat { border:1px solid #e2e8f0; border-radius:8px; padding:16px 18px; background:#fff; box-shadow:0 2px 8px #0f172a0d }
+    .gridpage .stat span { color:#64748b; font-size:13px }
+    .gridpage .stat strong { display:block; font-size:28px; margin-top:8px; color:#0f172a }
+    .gridpage .stat:nth-child(2) strong { color:#16a34a }
+    .gridpage .stat:nth-child(3) strong { color:#ca8a04 }
+    .gridpage .stat:nth-child(4) strong { color:#dc2626 }
+    .gridpage .section-head { display:flex; justify-content:space-between; align-items:baseline; margin:30px 0 14px; gap:16px; flex-wrap:wrap }
+    .gridpage h2 { font-size:19px; margin:0; color:#0f172a }
+    .gridpage .hint { color:#64748b; font-size:13px }
+    .gridpage .grid-mobile-note { display:none; font-size:12px; color:#64748b;
+      border:1px dashed #cbd5e1; border-radius:8px; padding:10px 12px; margin:0 0 14px }
+
+    /* 8 张通道卡：桌面 4×2，≤1100 两列，≤720 单列 */
+    .gridpage .channels { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:16px; margin:0 }
+    .gridpage .channel { position:relative; background:#fff; border:1px solid #e2e8f0;
+      border-radius:10px; padding:14px 14px 12px 16px; box-shadow:0 2px 8px #0f172a0d;
+      overflow:clip; min-width:0; outline:none }
+    .gridpage .channel:focus-visible { outline:2px solid #2563eb; outline-offset:2px }
+    .gridpage .channel::before { content:""; position:absolute; left:0; top:0; bottom:0;
+      width:4px; background:#cbd5e1 }
+    .gridpage .channel.sev-ok::before { background:#22c55e }
+    .gridpage .channel.sev-warn::before { background:#eab308 }
+    .gridpage .channel.sev-bad::before { background:#ef4444 }
+    .gridpage .channel.sev-off::before { background:#cbd5e1 }
+    .gridpage .channel.off { background:#f8fafc; border-style:dashed }
+    .gridpage .ch-head { display:flex; align-items:flex-start; justify-content:space-between; gap:8px }
+    .gridpage .ch-id { display:flex; align-items:center; gap:6px; min-width:0; flex-wrap:wrap }
+    .gridpage .ch-name { font-size:17px; font-weight:600; color:#0f172a; line-height:1.2 }
+    .gridpage .ch-more { width:26px; height:26px; flex:0 0 auto; display:inline-grid; place-items:center;
+      border:1px solid #cbd5e1; border-radius:6px; background:#fff; color:#64748b;
+      font:inherit; font-size:14px; line-height:1; cursor:pointer }
+    .gridpage .ch-more:hover { border-color:#2563eb; color:#2563eb }
+    .gridpage .ch-test { font-size:11px; color:#64748b; margin-top:4px; white-space:nowrap;
+      overflow:hidden; text-overflow:ellipsis }
+    .gridpage .ch-metrics { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:6px; margin:10px 0 }
+    .gridpage .metric { background:#f8fafc; border-radius:6px; padding:6px 8px; min-width:0 }
+    .gridpage .metric > span { display:block; font-size:11px; color:#64748b }
+    .gridpage .metric b { display:block; font-size:15px; font-weight:600; color:#0f172a; margin-top:2px;
+      white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+    .gridpage .ch-ctl { font-size:11px; color:#b45309; line-height:1.5; margin:0 0 6px }
+    .gridpage .ch-note { font-size:11px; color:#b91c1c; line-height:1.5; margin:0 0 6px }
+    .gridpage .ch-foot { display:flex; align-items:center; justify-content:space-between; gap:6px;
+      border-top:1px solid #e2e8f0; padding-top:8px; font-size:10.5px; color:#64748b }
+    .gridpage .ch-foot a { font-weight:600; white-space:nowrap; color:#2563eb; text-decoration:none }
+    .gridpage .ch-foot .muted { color:#94a3b8 }
+    .gridpage .foot { margin-top:24px; color:#64748b; font-size:12px; line-height:1.8 }
+
+    /* 状态 pill：颜色之外一定有文字 */
+    .gridpage .pill, .gridmenu .pill { display:inline-flex; align-items:center; gap:5px;
+      height:22px; padding:0 8px; border:1px solid #cbd5e1; border-radius:100px;
+      background:#f8fafc; color:#475569; font-size:12px; white-space:nowrap }
+    .gridpage .pill::before, .gridmenu .pill::before { content:""; width:5px; height:5px;
+      border-radius:50%; background:currentColor }
+    .gridpage .pill.run, .gridmenu .pill.run { background:#eaf6ed; color:#1a7f37; border-color:#bfe3c8 }
+    .gridpage .pill.warn, .gridmenu .pill.warn { background:#fdf5e2; color:#8a5a00; border-color:#efd9a8 }
+    .gridpage .pill.bad, .gridmenu .pill.bad { background:#fdecea; color:#b42318; border-color:#f3c2bd }
+    .gridpage .pill.mute, .gridmenu .pill.mute { background:#f1f5f9; color:#64748b; border-color:#e2e8f0 }
+
+    /* 快照过期：数值与状态色一起退掉 —— 颜色会让人以为还是实时值 */
+    .gridpage.is-stale .channel .ch-name,
+    .gridpage.is-stale .channel .ch-test,
+    .gridpage.is-stale .channel .metric b { color:#64748b }
+    .gridpage.is-stale .channel::before { background:#cbd5e1 !important }
+    .gridpage.is-stale .channel .pill { opacity:.7 }
+
+    /* 右键菜单：fixed 定位，靠近视口边缘时由脚本夹取。
+       挂在 body 上，类名与页面元素隔离，避免和平台外壳互相影响。 */
+    .gridmenu { position:fixed; z-index:120; min-width:236px; padding:6px;
+      background:#fff; border:1px solid #cfdeea; border-radius:10px;
+      box-shadow:0 8px 24px rgba(11,45,69,.12); color:#1b2430 }
+    .gridmenu[hidden] { display:none }
+    .gridmenu-head { display:flex; align-items:center; gap:8px; padding:5px 10px 8px;
+      border-bottom:1px solid #e3eef7; margin-bottom:4px; flex-wrap:wrap }
+    .gridmenu-head b { font-size:13px; font-weight:600; color:#0b2d45 }
+    .gridmenu-meta { margin-left:auto; font-size:10.5px; color:#5c6b7a; white-space:nowrap }
+    .gridmenu-item { display:flex; align-items:center; gap:9px; width:100%; height:32px;
+      padding:0 10px; border:0; border-radius:6px; background:transparent; color:#1b2430;
+      font:inherit; font-size:13px; text-align:left; cursor:pointer }
+    .gridmenu-item:hover, .gridmenu-item:focus-visible { background:#f2f7fb; outline:none }
+    .gridmenu-item svg { width:14px; height:14px; flex:0 0 auto; stroke:currentColor;
+      fill:none; stroke-width:1.6; color:#5c6b7a }
+    .gridmenu-item.is-danger { color:#b42318 }
+    .gridmenu-item.is-danger svg { color:#b42318 }
+    .gridmenu-item.is-disabled { opacity:.45; cursor:not-allowed }
+    .gridmenu-item.is-disabled:hover { background:transparent }
+    .gridmenu-badge { margin-left:auto; font-size:10px; color:#5c6b7a;
+      border:1px solid #e3eef7; border-radius:999px; padding:1px 6px; white-space:nowrap }
+    .gridmenu-arrow { margin-left:auto; color:#5c6b7a; font-size:15px; line-height:1 }
+    .gridmenu-sep { height:1px; background:#e3eef7; margin:5px 6px }
+    .gridmenu-label { font-size:10.5px; color:#5c6b7a; padding:4px 10px 3px }
+
+    /* 页内确认：不用 window.confirm，能写清通道、动作、风险和过期时间 */
+    .gridmodal { position:fixed; inset:0; z-index:130; display:grid; place-items:center;
+      padding:16px; color:#1b2430 }
+    .gridmodal[hidden] { display:none }
+    .gridmodal-back { position:absolute; inset:0; background:rgba(11,45,69,.42) }
+    .gridmodal-card { position:relative; width:min(420px,100%); background:#fff;
+      border:1px solid #e3eef7; border-radius:14px; box-shadow:0 8px 24px rgba(11,45,69,.12);
+      padding:20px 22px; max-height:calc(100vh - 32px); overflow:auto }
+    .gridmodal-card h2 { margin:0 0 8px; font-size:17px; font-weight:600; color:#0b2d45 }
+    .gridmodal-card p { margin:0 0 10px; font-size:13px; color:#5c6b7a; line-height:1.65 }
+    .gridmodal-risk { font-size:12px; color:#b42318; background:#fdecea;
+      border:1px solid #f3c2bd; border-radius:8px; padding:8px 10px; margin:0 0 10px }
+    .gridmodal-risk[hidden] { display:none }
+    .gridmodal-note { font-size:11px; color:#5c6b7a; border-top:1px solid #e3eef7;
+      padding-top:8px; margin-top:12px }
+    .gridmodal-actions { display:flex; justify-content:flex-end; gap:8px; margin-top:14px }
+    .gridmodal-actions button { border-radius:7px; padding:8px 14px; font:inherit;
+      font-size:13px; cursor:pointer }
+    .gridmodal-actions .btn-secondary { border:1px solid #cfdeea; background:#fff; color:#1b2430 }
+    .gridmodal-actions .btn-primary { border:1px solid #0d71ad; background:#0d71ad; color:#fff }
+    .gridmodal-actions button:focus-visible { outline:2px solid #0d71ad; outline-offset:1px }
+
+    @media(max-width:1100px) { .gridpage .channels { grid-template-columns:repeat(2,minmax(0,1fr)) } }
+    @media(max-width:850px) { .gridpage .stats { grid-template-columns:repeat(2,minmax(0,1fr)) } }
+    @media(max-width:720px) {
+      .gridpage .shell { padding:20px 14px 50px }
+      .gridpage .channels { grid-template-columns:1fr }
+      .gridpage .ch-more { display:none }
+      .gridpage .grid-mobile-note { display:block }
+    }
   </style>
 </head>
 <body class="gridpage">
   <main class="shell">
     <header>
-      <div><div class="eyebrow">BATTERYLAB / LIVE CONSOLE</div><h1>新威电池测试 · 通道总览</h1><p class="sub">四个通道，四个格子。采集器每 10 秒读取设备，本页只读快照、不操作设备。</p></div>
+      <div><div class="eyebrow">BATTERYLAB / LIVE CONSOLE</div><h1>新威电池测试 · 通道总览</h1><p class="sub">八个通道，八个格子。采集器每 10 秒读取设备；右键任意通道卡打开控制菜单。</p></div>
       <div class="header-right"><span class="pill" id="connection">连接中…</span><button class="refresh" id="refresh">立即刷新</button></div>
     </header>
-    <div id="notice" role="status" aria-live="polite"></div>
+    <div class="banner-bad" id="notice" role="status" aria-live="polite" hidden></div>
     <section class="stats" aria-label="状态统计">
-      <div class="stat"><span>监控通道</span><strong id="total">4</strong></div>
+      <div class="stat"><span>监控通道</span><strong id="total">8</strong></div>
       <div class="stat"><span>正常运行</span><strong id="running">0</strong></div>
       <div class="stat"><span>警告 / 停止</span><strong id="warning">0</strong></div>
       <div class="stat"><span>异常 / 离线</span><strong id="error">0</strong></div>
     </section>
-    <div class="section-head"><h2>通道实时信息</h2><span class="hint" id="last-updated">每 10 秒读取一次采集器快照</span></div>
-    <section class="grid" id="cards" aria-label="电池通道列表"></section>
-    <section class="ctl" id="control" aria-label="控制实验通道">
-      <div class="section-head"><h2>控制实验通道</h2>
-        <span class="hint">仅 10-6 / 10-7 / 10-8 · 点灯、清标记、声光复位（启动/暂停/接续为界面按钮，未接设备）</span></div>
-      <div id="ctlArea"><div class="ctl-status">正在读取控制配置…</div></div>
-    </section>
-    <div class="foot">绿：测试正常运行 · 黄：暂停、停止、完成或实时值缺失 · 红：保护、异常或离线。数据由采集器每 10 秒从设备读取一次并写入快照；本页只读快照，因此刷新页面不会增加设备连接，也不会向设备发送任何命令。SOH 来自相同测试号的已采集摘要，不是实时测量值；暂无摘要时显示 “—”。工步时间来自设备当前工步的相对时间，按“时:分:秒”显示；电压/容量/能量显示协议原值，单位以现场协议配置为准。</div>
+    <div class="section-head"><h2>通道实时信息</h2><span class="hint" id="last-updated">8 路 · 每 10 秒读取一次采集器快照</span></div>
+    <div class="grid-mobile-note">控制请在桌面端操作：移动端不提供启动、停止和设备控制。</div>
+    <section class="channels" id="cards" aria-label="电池通道列表"></section>
+    <div class="foot">绿：运行中 · 黄：暂停或已停止 · 灰：空闲或离线。数据由采集器每 10 秒从设备读取一次并写入快照；本页只读快照，刷新页面不会增加设备连接。右键通道卡或点 ⋯ 打开控制菜单：点灯/熄灭/清标记/声光复位写入 60 秒控制队列，由采集器串行执行；启动/停止/暂停/接续下一期上线。SOH 来自相同测试号的已采集摘要，不是实时测量值；暂无摘要时显示 “—”。电压/容量显示协议原值，单位以现场协议配置为准。</div>
   </main>
   <script>
     "use strict";
-    const channels = ["27-188-10-1", "27-188-10-2", "27-188-10-3", "27-188-10-4"];
+    const channels = [
+      "27-188-10-1", "27-188-10-2", "27-188-10-3", "27-188-10-4",
+      "27-188-10-5", "27-188-10-6", "27-188-10-7", "27-188-10-8"
+    ];
     const REFRESH_MS = 10000;
     const state = { entries: new Map(), busy: false, timer: null };
     const $ = id => document.getElementById(id);
     const txt = v => v === null || v === undefined || v === "" ? "—" : String(v);
     const value = v => typeof v === "number" ? Number(v.toFixed(4)).toString() : txt(v);
-    const labels = { running:"正常运行", warn:"警告 / 已停止", error:"异常", offline:"离线 / 无快照" };
-    const CONTROL_CHANNELS = ["27-188-10-6", "27-188-10-7", "27-188-10-8"];
-    const CONTROL_ACTIONS = [
-      ["light_on", "点灯"], ["light_off", "熄灭"],
-      ["clearflag", "清标记"], ["resetalarm", "声光复位"]
-    ];
-    /* ★ 启动 / 暂停 / 接续：用户 2026-10-26 要求先加按钮，**不接后端**。
-       它们只在本页写一句提示，绝不调用 ctlAsk / fetch —— 不碰设备、不入控制队列。 */
-    const CTL_PREVIEW_ACTIONS = [
-      ["start", "启动"], ["pause", "暂停"], ["continue", "接续"]
-    ];
-    const ctlBusy = new Map();
-    const ctlText = new Map();
-    let ctlStatusMap = {};
     const ctlShort = ch => ch.split("-").slice(2).join("-");
+    const ctlBusy = new Set();
+    const ctlText = new Map();
+    let ctlEnabled = false;
+    let bindCardMenu = () => {};
+    let closeControlMenu = () => {};
 
-    function ctlRender(enabled) {
-      const area = $("ctlArea");
-      area.replaceChildren();
-      if (!enabled) {
-        const box = document.createElement("div");
-        box.className = "ctl-disabled";
-        box.textContent = "控制未启用：需要管理员在盒子上创建 .control_enabled 文件。";
-        area.appendChild(box);
-        return;
+    /* 设备状态 → 卡状态。运行中/已暂停/已停止/空闲/离线，颜色之外都有文字。 */
+    const STATE_META = {
+      running: { text: "运行中", cls: "run", sev: "sev-ok" },
+      paused: { text: "已暂停", cls: "warn", sev: "sev-warn" },
+      stop: { text: "已停止", cls: "mute", sev: "sev-warn" },
+      idle: { text: "空闲", cls: "mute", sev: "sev-off" },
+      offline: { text: "离线", cls: "mute", sev: "sev-off" }
+    };
+    function ctlState(item) {
+      if (!item || item.status === "offline") return "offline";
+      const s = String(item.deviceStatus || "").toLowerCase();
+      if (s === "working") return "running";
+      if (s === "pause") return "paused";
+      if (s === "stop" || s === "finish" || s === "protect") {
+        return item.testId ? "stop" : "idle";
       }
-      CONTROL_CHANNELS.forEach(ch => {
-        const card = document.createElement("div");
-        card.className = "ctl-card";
-        const row = document.createElement("div");
-        row.className = "ctl-row";
-        const left = document.createElement("div");
-        const h = document.createElement("h3");
-        h.textContent = ctlShort(ch);
-        const st = ctlStatusMap[ch] || "unknown";
-        const state = document.createElement("span");
-        state.className = "ctl-state";
-        state.textContent = st === "working" ? "测试中" :
-                            (st === "stop" ? "已停止" : st);
-        h.appendChild(state);
-        const note = document.createElement("p");
-        note.className = "ctl-note";
-        note.textContent = st === "working"
-          ? "正在跑测试，点灯/熄灭已禁用；启动/暂停/接续是界面按钮，不会操作设备。"
-          : "低风险演示通道；启动/暂停/接续是界面按钮，不会操作设备。";
-        left.append(h, note);
-        const btns = document.createElement("div");
-        btns.className = "ctl-btns";
-        CONTROL_ACTIONS.forEach(([action, label]) => {
-          const b = document.createElement("button");
-          b.type = "button";
-          b.textContent = label;
-          const lightBlocked = st === "working" &&
-                               (action === "light_on" || action === "light_off");
-          b.disabled = lightBlocked || ctlBusy.get(ch) === action;
-          if (lightBlocked) b.title = "通道正在测试，设备会拒绝点灯";
-          b.onclick = () => ctlAsk(ch, action, label);
-          btns.appendChild(b);
-        });
-        CTL_PREVIEW_ACTIONS.forEach(([action, label]) => {
-          const b = document.createElement("button");
-          b.type = "button";
-          b.textContent = label;
-          b.className = "ctl-preview";
-          b.dataset.preview = action;
-          b.title = "界面按钮：暂未接入设备控制";
-          b.onclick = () => ctlPreview(ch, label);
-          btns.appendChild(b);
-        });
-        row.append(left, btns);
-        const status = document.createElement("div");
-        status.className = "ctl-status";
-        status.id = "ctlStatus_" + ch;
-        status.textContent = ctlText.get(ch) || "";
-        card.append(row, status);
-        area.appendChild(card);
-      });
+      return "offline";
     }
+    const stateMeta = st => STATE_META[st] || STATE_META.offline;
+    const stateText = st => stateMeta(st).text;
 
-    function ctlStatus(ch, text) {
-      ctlText.set(ch, text);
-      const el = document.getElementById("ctlStatus_" + ch);
-      if (el) el.textContent = text;
-    }
-
-    function ctlPreview(ch, label) {
-      /* 只写界面提示：不确认、不发请求、不进控制队列（用户明确"不做背后功能"）。 */
-      ctlStatus(ch, label + "：界面按钮，暂未接入设备控制。");
-    }
-
+    /* ---------------- 低风险控制：提交 → 轮询回执 ---------------- */
     async function ctlInit() {
       try {
         const r = await fetch("/neware/grid/api/control/config", {cache: "no-store"});
         const cfg = await r.json();
-        ctlStatusMap = cfg.channel_status || {};
-        ctlRender(Boolean(cfg.enabled));
+        ctlEnabled = Boolean(cfg.enabled);
       } catch (e) {
-        ctlRender(false);
+        ctlEnabled = false;   // 读不到配置就按“未启用”处理（fail closed）
       }
     }
 
+    function ctlCard(ch) {
+      return document.querySelector('.channel[data-ch="' + ch + '"]');
+    }
+
+    function ctlStatus(ch, text) {
+      ctlText.set(ch, text);
+      const el = document.querySelector('.channel[data-ch="' + ch + '"] .ch-ctl');
+      if (el) { el.hidden = !text; el.textContent = text; }
+    }
+
     async function ctlAsk(ch, action, label) {
-      if (!window.confirm("确认对 " + ctlShort(ch) + " 执行 " + label + "？")) return;
-      ctlBusy.set(ch, action);
-      ctlRender(true);
+      const card = ctlCard(ch);
+      ctlBusy.add(ch);
+      if (card) card.setAttribute("aria-busy", "true");
       ctlStatus(ch, "已提交，等待采集器执行…");
       try {
         const r = await fetch("/neware/grid/api/control", {
@@ -215,7 +246,8 @@
         ctlStatus(ch, "提交失败：" + e.message);
       } finally {
         ctlBusy.delete(ch);
-        ctlRender(true);
+        const now = ctlCard(ch);
+        if (now) now.removeAttribute("aria-busy");
       }
     }
 
@@ -242,6 +274,7 @@
       ctlStatus(ch, "36 秒内没有拿到设备结果；请求会在 60 秒时自动作废。");
     }
 
+    /* ---------------- 卡片 ---------------- */
     const STEP_LABELS = {
       cc:"恒流充电", dc:"恒流放电", cv:"恒压充电", dv:"恒压放电",
       cccv:"恒流恒压充电", cccd:"恒流恒压放电", pcccv:"电池组恒流恒压",
@@ -263,46 +296,104 @@
       const el = document.createElement(tag); if (className) el.className = className;
       el.textContent = text; parent.appendChild(el); return el;
     }
-    function card(item, index) {
+
+    function card(item) {
+      const st = ctlState(item);
+      const meta = stateMeta(st);
+      const short = ctlShort(item.channel);
       const wrapper = document.createElement("article");
-      wrapper.className = "card " + (["running", "warn"].includes(item.status) ? item.status : "error");
-      const head = addText(wrapper, "div", "", "card-head");
-      const title = addText(head, "div", "");
-      addText(title, "div", "CHANNEL / " + String(index + 1).padStart(2,"0"), "number");
-      addText(title, "h3", item.channel);
-      addText(head, "div", item.stale ? "快照已过期" : (labels[item.status] || "异常"), "badge");
-      const metrics = addText(wrapper, "div", "", "metrics");
+      wrapper.className = "channel " + meta.sev + (st === "offline" ? " off" : "");
+      wrapper.dataset.ch = item.channel;
+      wrapper.dataset.short = short;
+      wrapper.dataset.state = st;
+      wrapper.dataset.test = item.testId || "";
+      wrapper.tabIndex = 0;
+      wrapper.setAttribute("aria-label",
+        short + "，" + meta.text + "。按回车或右键打开控制菜单");
+      if (ctlBusy.has(item.channel)) wrapper.setAttribute("aria-busy", "true");
+
+      const head = addText(wrapper, "div", "", "ch-head");
+      const idBox = addText(head, "div", "", "ch-id");
+      addText(idBox, "b", short, "ch-name");
+      addText(idBox, "span", meta.text, "pill " + meta.cls);
+      const more = document.createElement("button");
+      more.type = "button";
+      more.className = "ch-more";
+      more.setAttribute("aria-haspopup", "menu");
+      more.setAttribute("aria-expanded", "false");
+      more.setAttribute("aria-label", "打开 " + short + " 控制菜单");
+      more.innerHTML = '<span aria-hidden="true">⋯</span>';
+      head.appendChild(more);
+
+      const testId = item.testId === null || item.testId === undefined
+                     ? "" : String(item.testId);
+      const testBits = [];
+      if (testId) {
+        testBits.push(testId);
+        if (item.stepType) testBits.push(stepName(item.stepType));
+        if (item.stepTimeS !== null && item.stepTimeS !== undefined) {
+          testBits.push("已 " + hms(item.stepTimeS));
+        }
+      } else if (st === "offline") {
+        testBits.push("无快照");
+      } else {
+        testBits.push("还没有测试");
+      }
+      addText(wrapper, "div", testBits.join(" · "), "ch-test");
+
+      const metrics = addText(wrapper, "div", "", "ch-metrics");
       const metric = (label, val) => {
         const cell = addText(metrics, "div", "", "metric");
-        addText(cell, "small", label); addText(cell, "b", val); return cell;
+        addText(cell, "span", label);
+        addText(cell, "b", val);
+        return cell;
       };
-      metric("SOH", item.soh == null ? "—" : value(item.soh) + " %");
-      const stepCell = addText(metrics, "div", "", "metric");
-      addText(stepCell, "small", "工步 STEP");
-      addText(stepCell, "b", stepName(item.stepType), "stepval");
-      addText(stepCell, "i", item.stepTimeS == null ? "工步时间 —" : "已 " + hms(item.stepTimeS),
-              "steptime");
-      metric("循环 CYCLE", txt(item.cycleId));
-      metric("电压 VOLT", value(item.volt));
-      metric("容量 CAP", value(item.cap));
-      metric("能量 ENG", value(item.eng));
-      const meta = addText(wrapper,"div","","meta");
-      addText(meta,"span","TEST ID  " + txt(item.testId));
-      addText(meta,"span","STATUS  " + txt(item.deviceStatus));
-      if (item.message) addText(wrapper, "p", item.message, "card-note");
-      const footer = addText(wrapper,"div","","actions");
-      addText(footer,"span",item.updateAt ? "采集器读取于 " + new Date(item.updateAt).toLocaleTimeString() : "暂无实时数据","updated");
+      metric("电压", value(item.volt));
+      metric("容量", value(item.cap));
+      metric("容量保持率", item.soh === null || item.soh === undefined
+                          ? "—" : value(item.soh) + " %");
+      metric("圈数", txt(item.cycleId));
+
+      if (item.message) addText(wrapper, "p", item.message, "ch-note");
+
+      const ctlLine = addText(wrapper, "div", ctlText.get(item.channel) || "", "ch-ctl");
+      ctlLine.setAttribute("role", "status");
+      if (!ctlText.get(item.channel)) ctlLine.hidden = true;
+
+      const foot = addText(wrapper, "div", "", "ch-foot");
+      addText(foot, "span", item.updateAt
+        ? "更新于 " + new Date(item.updateAt).toLocaleTimeString()
+        : "暂无实时数据");
+      if (testId) {
+        const link = document.createElement("a");
+        link.href = "/neware/analysis?ds=" + encodeURIComponent(item.channel + "|" + testId);
+        link.textContent = "分析 →";
+        foot.appendChild(link);
+      } else {
+        addText(foot, "span", st === "offline" ? "采集器没读到" : "等待启动", "muted");
+      }
       return wrapper;
     }
+
     function render() {
-      const area = $("cards"); area.replaceChildren();
-      channels.forEach((key, i) => area.appendChild(card(state.entries.get(key) ||
-        {channel:key, status:"offline", deviceStatus:"unknown"}, i)));
+      closeControlMenu();   // 卡片重建会换掉菜单锚点；先收起，避免操作到已脱离文档的节点
+      const area = $("cards");
+      area.replaceChildren();
+      channels.forEach(key => {
+        const item = state.entries.get(key) ||
+          {channel: key, status: "offline", deviceStatus: "unknown"};
+        const node = card(item);
+        area.appendChild(node);
+        bindCardMenu(node);
+      });
+      const states = channels.map(key => ctlState(state.entries.get(key)));
       $("total").textContent = channels.length;
-      $("running").textContent = channels.filter(k=>state.entries.get(k)?.status==="running").length;
-      $("warning").textContent = channels.filter(k=>state.entries.get(k)?.status==="warn").length;
-      $("error").textContent = channels.filter(k=>!["running","warn"].includes(state.entries.get(k)?.status)).length;
+      $("running").textContent = states.filter(s => s === "running").length;
+      $("warning").textContent =
+        states.filter(s => s === "paused" || s === "stop").length;
+      $("error").textContent = states.filter(s => s === "offline").length;
     }
+
     async function refresh() {
       if (state.busy) return;
       state.busy = true;
@@ -310,23 +401,326 @@
         const response = await fetch("/neware/grid/api/battery-list", {cache:"no-store"});
         if (!response.ok) throw new Error("HTTP " + response.status);
         const list = await response.json();
-        state.entries = new Map(list.filter(item=>channels.includes(item.channel)).map(item=>[item.channel,item]));
+        state.entries = new Map(list.filter(item=>channels.includes(item.channel))
+                                   .map(item=>[item.channel,item]));
         const stale = list.length > 0 && list.every(item => item.stale);
+        const root = document.querySelector(".gridpage");
+        if (root) root.classList.toggle("is-stale", stale);
         $("connection").textContent = stale ? "采集器快照已过期" : "已读取采集器快照";
-        $("last-updated").textContent = "本页刷新：" + new Date().toLocaleTimeString() + " · 每 10 秒读取采集器快照";
-        $("notice").textContent = stale ? (list[0].message || "采集器最近一次读取已超过 30 秒") : "";
+        $("last-updated").textContent = "8 路 · 本页刷新 " +
+          new Date().toLocaleTimeString() + " · 每 10 秒读取采集器快照";
+        const notice = $("notice");
+        notice.hidden = !stale;
+        notice.textContent = stale
+          ? (list[0].message || "采集器最近一次读取已超过 30 秒，卡片数值可能不是最新值。")
+          : "";
         render();
       } catch(e) {
         state.entries = new Map(); render();
+        const root = document.querySelector(".gridpage");
+        if (root) root.classList.remove("is-stale");
         $("connection").textContent = "连接失败";
+        $("notice").hidden = false;
         $("notice").textContent = "后端暂不可用：" + e.message;
       } finally { state.busy = false; }
     }
+
+    /* ---------------- 控制通道：右键 / ⋯ 菜单（8 卡共用） ---------------- */
+    function initControlMenu() {
+      const SVG = {
+        start: '<path d="M5 3.5l7 4.5-7 4.5z"/>',
+        stop: '<rect x="4.5" y="4.5" width="7" height="7" rx="1"/>',
+        pause: '<path d="M5 3v10M11 3v10"/>',
+        cont: '<path d="M4 3.5l6 4.5-6 4.5z"/><path d="M12.5 3v10"/>',
+        bulb: '<path d="M8 2.2a3.8 3.8 0 0 0-2.2 6.9c.4.3.6.7.6 1.1v.9h3.2v-.9c0-.4.2-.8.6-1.1A3.8 3.8 0 0 0 8 2.2z"/><path d="M6.4 13h3.2"/>',
+        bulbOff: '<path d="M8 2.2a3.8 3.8 0 0 0-2.2 6.9c.4.3.6.7.6 1.1v.9h3.2v-.9c0-.4.2-.8.6-1.1A3.8 3.8 0 0 0 8 2.2z"/><path d="M6.4 13h3.2"/><path d="M2.5 2.5l11 11"/>',
+        tag: '<path d="M2.5 7.2V2.5h4.7l6.3 6.3-4.7 4.7z"/><circle cx="5.2" cy="5.2" r=".8"/>',
+        bell: '<path d="M4 7a4 4 0 0 1 8 0v3l1.5 2h-11L4 10z"/><path d="M6.2 13a1.8 1.8 0 0 0 3.6 0"/>',
+        eye: '<path d="M1.5 8s2.3-4 6.5-4 6.5 4 6.5 4-2.3 4-6.5 4S1.5 8 1.5 8z"/><circle cx="8" cy="8" r="1.8"/>',
+        chart: '<path d="M3 13V3"/><path d="M3 13h10"/><path d="M5.2 10.2l2.8-3.6 2 1.9 3-4.2"/>'
+      };
+      function svg(name) {
+        return '<svg viewBox="0 0 16 16" aria-hidden="true">' + (SVG[name] || "") + "</svg>";
+      }
+      const esc = v => String(v === null || v === undefined ? "" : v)
+        .replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
+      const LOW = [
+        { act: "light_on", label: "点灯", icon: "bulb" },
+        { act: "light_off", label: "熄灭", icon: "bulbOff" },
+        { act: "clearflag", label: "清标记", icon: "tag", danger: true },
+        { act: "resetalarm", label: "声光复位", icon: "bell" }
+      ];
+
+      const menu = document.createElement("div");
+      menu.className = "gridmenu";
+      menu.setAttribute("role", "menu");
+      menu.hidden = true;
+      document.body.appendChild(menu);
+
+      const modal = document.createElement("div");
+      modal.className = "gridmodal";
+      modal.hidden = true;
+      modal.innerHTML =
+        '<div class="gridmodal-back" data-close></div>' +
+        '<div class="gridmodal-card" role="dialog" aria-modal="true" aria-labelledby="ctlTitle">' +
+        '<h2 id="ctlTitle">确认执行？</h2>' +
+        '<p id="ctlBody"></p>' +
+        '<div class="gridmodal-risk" id="ctlRisk" hidden></div>' +
+        '<p class="gridmodal-note">只有点「确认执行」才会写入控制队列；不会直接连接设备。</p>' +
+        '<div class="gridmodal-actions">' +
+        '<button class="btn-secondary gridmodal-cancel" type="button" data-close>取消</button>' +
+        '<button class="btn-primary" type="button" id="ctlConfirm">确认执行</button>' +
+        "</div></div>";
+      document.body.appendChild(modal);
+
+      const titleEl = modal.querySelector("#ctlTitle");
+      const bodyEl = modal.querySelector("#ctlBody");
+      const riskEl = modal.querySelector("#ctlRisk");
+      const confirmBtn = modal.querySelector("#ctlConfirm");
+      const cancelBtn = modal.querySelector(".gridmodal-cancel");
+
+      let current = null;
+      let currentTrigger = null;
+      let lastFocus = null;
+      let pending = null;
+
+      function item(o) {
+        let cls = "gridmenu-item" + (o.danger ? " is-danger" : "") +
+          (o.disabled ? " is-disabled" : "");
+        let attrs = ' type="button" role="menuitem" data-kind="' + o.kind + '"';
+        if (o.act) attrs += ' data-act="' + o.act + '"';
+        if (o.href) attrs += ' data-href="' + o.href + '"';
+        if (o.label) attrs += ' data-label="' + o.label + '"';
+        if (o.disabled) {
+          attrs += ' aria-disabled="true" tabindex="-1" title="' + o.reason + '"';
+        }
+        let tail = "";
+        if (o.disabled && o.badge) {
+          tail = '<span class="gridmenu-badge">' + o.badge + "</span>";
+        } else if (o.arrow) {
+          tail = '<span class="gridmenu-arrow" aria-hidden="true">›</span>';
+        }
+        return '<button class="' + cls + '"' + attrs + ">" + svg(o.icon) +
+          "<span>" + o.text + "</span>" + tail + "</button>";
+      }
+
+      function build(card) {
+        const st = card.dataset.state;
+        const m = stateMeta(st);
+        const test = card.dataset.test || "";
+        const ch = card.dataset.ch;
+        const enc = encodeURIComponent;
+        const detailHref = test
+          ? "/neware/dataset?channel=" + enc(ch) + "&testid=" + enc(test) : "";
+        const analysisHref = test
+          ? "/neware/analysis?ds=" + enc(ch + "|" + test) : "";
+        const lightBlocked = st === "running";
+
+        let html = '<div class="gridmenu-head" role="presentation"><b>' +
+          esc(card.dataset.short) + "</b>" +
+          '<span class="pill ' + m.cls + '">' + m.text + "</span>" +
+          '<span class="gridmenu-meta">' +
+          (test ? "测试号 " + esc(test) : "无测试号") + "</span></div>";
+        html += '<div class="gridmenu-label" role="presentation">测试程序</div>';
+        html += item({ kind: "start", icon: "start", text: "启动…",
+          disabled: true, reason: "启动配置页下一期上线", badge: "下一期" });
+        html += item({ kind: "stop", icon: "stop", text: "停止",
+          disabled: true, reason: "停止接口下一期上线", badge: "下一期", danger: true });
+        html += item({ kind: "preview", icon: "pause", text: "暂停",
+          disabled: true, reason: "暂停接口下一期上线", badge: "下一期" });
+        html += item({ kind: "preview", icon: "cont", text: "接续",
+          disabled: true, reason: "接续接口下一期上线", badge: "下一期" });
+        html += '<div class="gridmenu-sep" role="separator"></div>' +
+          '<div class="gridmenu-label" role="presentation">低风险控制</div>';
+        if (!ctlEnabled) {
+          html += '<div class="gridmenu-label" role="presentation">' +
+            "控制未启用：需要管理员创建 .control_enabled</div>";
+        }
+        LOW.forEach(function (a) {
+          const blocked = lightBlocked &&
+            (a.act === "light_on" || a.act === "light_off");
+          const disabled = blocked || !ctlEnabled;
+          const reason = !ctlEnabled
+            ? "控制功能未启用：需要管理员在盒子上创建 .control_enabled"
+            : blocked ? "通道正在测试，设备会拒绝点灯" : "";
+          const badge = !ctlEnabled ? "未启用" : blocked ? "测试中禁用" : "";
+          html += item({ kind: "low", icon: a.icon, text: a.label, act: a.act,
+            label: a.label, disabled: disabled, reason: reason, badge: badge,
+            danger: a.danger });
+        });
+        html += '<div class="gridmenu-sep" role="separator"></div>' +
+          '<div class="gridmenu-label" role="presentation">查看</div>';
+        html += item({ kind: "nav", icon: "eye", text: "查看详情",
+          href: detailHref, disabled: !test, reason: "没有测试号",
+          badge: test ? "" : "无测试号" });
+        html += item({ kind: "nav", icon: "chart", text: "在分析页打开",
+          href: analysisHref, disabled: !test, reason: "没有测试号",
+          badge: test ? "" : "无测试号" });
+        menu.innerHTML = html;
+      }
+
+      function close(restore) {
+        if (menu.hidden) return;
+        menu.hidden = true;
+        if (current) {
+          const b = current.querySelector(".ch-more");
+          if (b) b.setAttribute("aria-expanded", "false");
+        }
+        if (restore && currentTrigger) currentTrigger.focus();
+        current = null;
+      }
+
+      function open(card, x, y, anchorRect) {
+        close(false);
+        current = card;
+        build(card);
+        menu.hidden = false;
+        const pad = 8;
+        const mw = menu.offsetWidth;
+        const mh = menu.offsetHeight;
+        let left = anchorRect ? anchorRect.right - mw : x;
+        let top = anchorRect ? anchorRect.bottom + 6 : y;
+        left = Math.max(pad, Math.min(left, window.innerWidth - mw - pad));
+        top = Math.max(pad, Math.min(top, window.innerHeight - mh - pad));
+        menu.style.left = left + "px";
+        menu.style.top = top + "px";
+        const b = card.querySelector(".ch-more");
+        if (b) b.setAttribute("aria-expanded", "true");
+        const first = menu.querySelector(".gridmenu-item:not(.is-disabled)");
+        if (first) first.focus();
+      }
+
+      function openModal(o) {
+        titleEl.textContent = o.title;
+        bodyEl.textContent = o.body;
+        riskEl.hidden = !o.risk;
+        riskEl.textContent = o.risk || "";
+        confirmBtn.textContent = o.ok || "确认执行";
+        pending = o.onOk;
+        lastFocus = currentTrigger;
+        modal.hidden = false;
+        confirmBtn.focus();
+      }
+
+      function closeModal(restore) {
+        if (modal.hidden) return;
+        modal.hidden = true;
+        pending = null;
+        if (restore && lastFocus) lastFocus.focus();
+      }
+
+      function askLow(card, act, label) {
+        openModal({
+          title: "确认对 " + card.dataset.short + " 执行「" + label + "」？",
+          body: "指令会写入控制队列，采集器在 60 秒内串行执行；超过 60 秒未执行就过期，不会补执行。",
+          risk: act === "clearflag"
+            ? "清标记会清除该通道的测试程序标记；如果通道还在跑，请先确认这确实是你想做的。"
+            : "",
+          ok: "确认执行",
+          onOk: function () { ctlAsk(card.dataset.ch, act, label); }
+        });
+      }
+
+      function bindCard(card) {
+        const btn = card.querySelector(".ch-more");
+        if (btn) {
+          btn.addEventListener("click", function (e) {
+            e.stopPropagation();
+            if (!menu.hidden && current === card) { close(true); return; }
+            currentTrigger = btn;
+            open(card, 0, 0, btn.getBoundingClientRect());
+          });
+        }
+        card.addEventListener("contextmenu", function (e) {
+          e.preventDefault();
+          currentTrigger = btn || card;
+          open(card, e.clientX, e.clientY, null);
+        });
+        card.addEventListener("keydown", function (e) {
+          if (e.target !== card) return;
+          if (e.key === "Enter" || e.key === " " || e.key === "ContextMenu") {
+            e.preventDefault();
+            currentTrigger = btn || card;
+            const r = card.getBoundingClientRect();
+            open(card, r.left + 24, r.bottom + 6, null);
+          }
+        });
+      }
+      bindCardMenu = bindCard;
+      closeControlMenu = function () { close(false); };
+
+      menu.addEventListener("click", function (e) {
+        const it = e.target.closest(".gridmenu-item");
+        if (!it || it.classList.contains("is-disabled")) return;
+        const card = current;
+        const kind = it.dataset.kind;
+        close(false);
+        if (kind === "nav") {
+          if (it.dataset.href) location.href = it.dataset.href;
+        } else if (kind === "low") {
+          askLow(card, it.dataset.act, it.dataset.label);
+        }
+      });
+
+      menu.addEventListener("keydown", function (e) {
+        const items = Array.prototype.slice.call(
+          menu.querySelectorAll(".gridmenu-item:not(.is-disabled)"));
+        if (!items.length) return;
+        const i = items.indexOf(document.activeElement);
+        if (e.key === "ArrowDown") {
+          e.preventDefault();
+          items[i < 0 ? 0 : (i + 1) % items.length].focus();
+        } else if (e.key === "ArrowUp") {
+          e.preventDefault();
+          items[i < 0 ? items.length - 1 : (i - 1 + items.length) % items.length].focus();
+        } else if (e.key === "Home") {
+          e.preventDefault();
+          items[0].focus();
+        } else if (e.key === "End") {
+          e.preventDefault();
+          items[items.length - 1].focus();
+        } else if (e.key === "Escape") {
+          e.preventDefault();
+          close(true);
+        } else if (e.key === "Tab") {
+          close(false);
+        }
+      });
+
+      document.addEventListener("pointerdown", function (e) {
+        if (menu.hidden) return;
+        if (menu.contains(e.target)) return;
+        if (current && current.contains(e.target) && e.target.closest(".ch-more")) return;
+        close(false);
+      });
+      window.addEventListener("scroll", function () { close(false); }, true);
+      window.addEventListener("resize", function () { close(false); });
+
+      modal.addEventListener("click", function (e) {
+        if (e.target.closest("[data-close]")) closeModal(true);
+      });
+      modal.addEventListener("keydown", function (e) {
+        if (e.key === "Escape") { e.preventDefault(); closeModal(true); return; }
+        if (e.key === "Tab") {
+          e.preventDefault();
+          if (document.activeElement === cancelBtn) confirmBtn.focus();
+          else cancelBtn.focus();
+        }
+      });
+      confirmBtn.addEventListener("click", function () {
+        const fn = pending;
+        closeModal(false);
+        if (fn) fn();
+      });
+    }
+
     $("refresh").onclick = refresh;
+    initControlMenu();
     async function init() {
-      render(); await refresh();
+      render();
+      await refresh();
       ctlInit();
-      state.timer=setInterval(refresh,REFRESH_MS);
+      state.timer = setInterval(refresh, REFRESH_MS);
     }
     init();
   </script>

@@ -385,7 +385,7 @@ def test_routes() -> int:
         code2, home2 = get(base + "/neware/data")
         c.ok(code2 == 200 and "27-188-10-1" in home2, "新威数据页 /neware/data 仍能列出数据集")
         code3, grid = get(base + "/neware/grid")
-        c.ok(code3 == 200 and "新威电池测试" in grid, "★ /neware/grid 返回四通道看板", str(code3))
+        c.ok(code3 == 200 and "新威电池测试" in grid, "★ /neware/grid 返回八通道看板", str(code3))
         c.ok("famwrap" in grid and "famlink on' href='/neware/grid'" in grid,
              "★★ 看板保留平台侧栏，并高亮「运行台」")
         c.ok(grid.count("<html") == 1 and grid.count("<body") == 1
@@ -397,8 +397,8 @@ def test_routes() -> int:
         except Exception:
             _cfg = {}
         c.ok(code4 == 200 and _cfg.get("controlEnabled") is False
-             and len(_cfg.get("channels") or []) == 4,
-             "★★ 看板 API 只读（controlEnabled=false、四通道）", cfg[:120])
+             and len(_cfg.get("channels") or []) == 8,
+             "★★ 看板 API 只读（controlEnabled=false、八通道）", cfg[:120])
         c.ok(_cfg.get("refreshMs") == 10000 and _cfg.get("source") == "collector",
              "★ 看板按 10 秒读采集器快照（refreshMs=10000）", cfg[:120])
         c.ok("GridService" not in inspect.getsource(console.Handler),
@@ -415,17 +415,18 @@ def test_routes() -> int:
             live = json.loads(body5)
         except Exception:
             live = []
-        c.ok(code5 == 200 and len(live) == 4
+        c.ok(code5 == 200 and len(live) == 8
              and live[0]["channel"] == grid_live.LIVE_CHANNELS[0]
              and live[0]["status"] == "running"
              and live[0]["testId"] == "247" and live[0]["volt"] == 3.42,
-             "★★ 看板接口读采集器快照（不连设备也拿到四通道实测值）", body5[:160])
+             "★★ 看板接口读采集器快照（不连设备也拿到八通道实测值）", body5[:160])
         c.ok(all(row.get("stale") is False for row in live),
              "新鲜的采集器快照不算过期")
         c.ok(live and live[0].get("stepTimeS") == 143.9,
              "★ 快照带工步时间（relativetime 秒）", str(live[0].get("stepTimeS")))
-        c.ok("工步 STEP" in grid and "stepTimeS" in grid and "电流 CURR" not in grid,
-             "★ 实时格子六项参数：SOH/工步+时间/循环/电压/容量/能量，去掉电流")
+        c.ok("容量保持率" in grid and "圈数" in grid and "stepTimeS" in grid
+             and "电流 CURR" not in grid,
+             "★ 通道卡 2×2 指标：电压/容量/保持率/圈数（工步时间在测试号行）")
         c.ok("<h2>通道实时信息</h2>" in grid and "<h2>实时格子</h2>" not in grid,
              "★ 看板区块标题叫「通道实时信息」")
         code7, frame = get(base + "/donghua/workbench/frame")
@@ -447,10 +448,12 @@ def test_routes() -> int:
         except Exception:
             _ctl = {}
         c.ok(code10 == 200 and _ctl.get("enabled") is False
-             and _ctl.get("channels") == ["27-188-10-6", "27-188-10-7",
-                                           "27-188-10-8"]
+             and _ctl.get("channels") == ["27-188-10-1", "27-188-10-2",
+                                           "27-188-10-3", "27-188-10-4",
+                                           "27-188-10-5", "27-188-10-6",
+                                           "27-188-10-7", "27-188-10-8"]
              and _ctl.get("expires_after_s") == 60,
-             "★ 控制配置接口：未使能但返回白名单与过期时间", ctlcfg[:160])
+             "★ 控制配置接口：未使能但返回 8 路白名单与过期时间", ctlcfg[:160])
         ctl_req = urllib.request.Request(
             base + "/neware/grid/api/control",
             data=json.dumps({"channel": "27-188-10-6", "action": "light_on",
@@ -465,31 +468,24 @@ def test_routes() -> int:
         code11, ctlres = get(
             base + "/neware/grid/api/control/result?id=20990101-000000-aaaaaa")
         c.ok(code11 == 404, "★ 结果不存在返回 404，不造状态", str(code11))
-        c.ok("控制实验通道" in grid and "ctlAsk" in grid
-             and "27-188-10-6" in grid and "27-188-10-7" in grid
-             and "27-188-10-8" in grid,
-             "★ 看板底部有 10-6/10-7/10-8 控制区")
+        c.ok("initControlMenu" in grid and "contextmenu" in grid
+             and 'role="menuitem"' in grid and "ch-more" in grid
+             and "ch-ctl" in grid and "ctlState" in grid,
+             "★ 8 张通道卡共用同一右键控制菜单")
+        c.ok("ctl-card" not in grid and "控制实验通道" not in grid,
+             "★ 不再有独立的控制实验通道区")
         c.ok("light_on" in grid and "light_off" in grid
              and "clearflag" in grid and "resetalarm" in grid,
-             "★ 控制区只有四个低风险动作")
-        c.ok("ctlAsk('stop'" not in grid and "ctlAsk('start'" not in grid,
-             "★ 控制区没有 start/stop")
-        c.ok("CTL_PREVIEW_ACTIONS" in grid and "启动" in grid and "暂停" in grid
-             and "接续" in grid and "ctl-preview" in grid,
-             "★ 控制区新增「启动/暂停/接续」三个界面按钮")
-        _pv = grid.split("function ctlPreview", 1)[-1].split("async function ctlInit", 1)[0]
-        c.ok("ctlPreview(ch, label)" in grid
-             and "ctlAsk(ch, 'start'" not in grid
-             and "ctlAsk(ch, 'pause'" not in grid
-             and "ctlAsk(ch, 'continue'" not in grid
-             and "fetch" not in _pv and "ctlAsk" not in _pv and "暂未接入设备" in _pv,
-             "★★ 三个新按钮只写界面提示，不发请求、不进控制队列")
+             "★ 菜单里的低风险动作仍是四个")
+        c.ok("下一期" in grid and "/neware/grid/start" not in grid
+             and "window.confirm(" not in grid,
+             "★ 启动/停止/暂停/接续本期置灰（下一期），确认用页内对话框")
         old_stamp = (datetime.now().astimezone()
                      - timedelta(seconds=120)).isoformat(timespec="seconds")
         grid_live.write_snapshot(DATA, fresh_rows, updated_at=old_stamp)
         code6, body6 = get(base + "/neware/grid/api/battery-list")
         stale = json.loads(body6)
-        c.ok(code6 == 200 and len(stale) == 4
+        c.ok(code6 == 200 and len(stale) == 8
              and all(row["stale"] and row["status"] == "offline" for row in stale),
              "★★ 采集器停写超过 30 秒 → 看板按离线显示", body6[:160])
         c.ok("过期" in (stale[0].get("message") or ""),

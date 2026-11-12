@@ -267,11 +267,11 @@ def test_degraded_keeps_good_snapshot(c: Checker) -> None:
                 ok = col.live_pass()
 
     out = buf.getvalue()
-    c.ok(ok is False, "★ 四路全 unknown → 不写快照")
+    c.ok(ok is False, "★ 8 路全 unknown → 不写快照")
     c.eq(col.conn_state, C.CONN_DEGRADED, "★★ 状态变 DEGRADED")
     c.eq(col._live_anomalies, 1, "★ 连续异常轮数 +1")
     c.ok(len(state_lines(out)) == 1, "★ 只打一行状态转换", out)
-    c.ok("四路 deviceStatus 全 unknown" in out,
+    c.ok("8 路 deviceStatus 全 unknown" in out,
          "★ 原因写清楚了是哪条命令没回来", out)
     c.eq(path.read_bytes(), good,
          "★★ 上一份好快照一个字节都没被覆盖（空包不冒充）")
@@ -300,7 +300,7 @@ def test_degraded_keeps_good_snapshot(c: Checker) -> None:
 
     c.ok(ok2 is False, "★ 实时值全空 → 也不写快照")
     c.eq(col2.conn_state, C.CONN_DEGRADED, "★ 实时值全空同样算异常轮")
-    c.ok("四路 updateAt 全空" in buf2.getvalue(),
+    c.ok("8 路 updateAt 全空" in buf2.getvalue(),
          "★ 原因指向实时值查询（与状态查询区分开）", buf2.getvalue())
     c.eq(path.read_bytes(), good2, "★★ 实时值全空也不覆盖好快照")
 

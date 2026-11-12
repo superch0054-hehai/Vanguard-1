@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""四通道实时快照的读写（**采集器写、页面读**）。
+"""八通道实时快照的读写（**采集器写、页面读**）。
 
 为什么要这一层：现场只有一个进程可以连 BTS 502。`collector.py` 是它 ——
-每 10 秒把四个通道的实时状态写成一份快照，页面只读文件。
+每 10 秒把八个通道的实时状态写成一份快照，页面只读文件。
 这样网页刷新、多人同时打开、Agent 查询都不会再和采集器抢同一条设备连接。
 
 ★ 这个模块**不建立任何网络连接**：`build_snapshot()` 只使用调用方给的 client，
@@ -24,8 +24,9 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-# 看板固定四通道（用户 2026-10-21 明确：只读 1..4，不启用控制）。
-LIVE_CHANNELS = ("27-188-10-1", "27-188-10-2", "27-188-10-3", "27-188-10-4")
+# 看板固定八通道（2026-11-11：10-1..10-8 全部为实验室专属通道）。
+LIVE_CHANNELS = ("27-188-10-1", "27-188-10-2", "27-188-10-3", "27-188-10-4",
+                 "27-188-10-5", "27-188-10-6", "27-188-10-7", "27-188-10-8")
 LIVE_REL = "grid_live.json"
 SCHEMA_VERSION = 1
 # 采集器每 10 秒写一次；连续丢 3 次就明确标过期（免得页面拿旧值当实时值）。
@@ -88,7 +89,7 @@ def current_soh(data_dir: Path, channel: str, test_id: Any) -> float | None:
 
 
 def build_snapshot(client: Any, data_dir: Path) -> list[dict[str, Any]]:
-    """用**调用方已有的** client 读一次四通道；失败也返回四行（不抛异常）。
+    """用**调用方已有的** client 读一次八通道；失败也返回八行（不抛异常）。
 
     这是采集器主循环里的一个步骤：任何一项读不到都不该把采集服务带崩，
     所以错误被收成每一行的 `message`，让页面如实显示“离线/实时值缺失”。
@@ -176,7 +177,7 @@ def _parse_time(value: Any) -> float | None:
 def write_snapshot(data_dir: Path, rows: list[dict[str, Any]],
                    updated_at: str | None = None,
                    stale_after_s: int = STALE_AFTER_S) -> Path:
-    """原子写快照；缺的通道补空行，保证页面永远拿到四条。"""
+    """原子写快照；缺的通道补空行，保证页面永远拿到八条。"""
     root = Path(data_dir)
     root.mkdir(parents=True, exist_ok=True)
     by_key = {row.get("channel"): row for row in rows}
@@ -195,7 +196,7 @@ def write_snapshot(data_dir: Path, rows: list[dict[str, Any]],
 
 
 def read_snapshots(data_dir: Path, now: float | None = None) -> list[dict[str, Any]]:
-    """读快照并判过期。**任何异常都收成四条离线行**，页面不许因此 500。
+    """读快照并判过期。**任何异常都收成八条离线行**，页面不许因此 500。
 
     过期时保留最后一次读数（`stale=true` + 每行 message），但状态一律 `offline`
     —— 页面不能把几分钟前的值画成“现在”。

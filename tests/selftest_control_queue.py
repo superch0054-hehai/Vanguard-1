@@ -47,10 +47,22 @@ class ControlQueueTests(unittest.TestCase):
     def test_whitelist_and_actions(self):
         self.assertEqual(
             cq.CONTROL_CHANNELS,
-            ("27-188-10-6", "27-188-10-7", "27-188-10-8"))
+            ("27-188-10-1", "27-188-10-2", "27-188-10-3", "27-188-10-4",
+             "27-188-10-5", "27-188-10-6", "27-188-10-7", "27-188-10-8"))
         self.assertEqual(
             set(cq.CONTROL_ACTIONS),
             {"light_on", "light_off", "clearflag", "resetalarm"})
+
+    def test_all_eight_channels_accepted_ninth_rejected(self):
+        """10-5 以前根本不在白名单里；10-9 必须仍然拒绝。"""
+        for i in range(1, 9):
+            channel = f"27-188-10-{i}"
+            req = cq.submit(self.root, dict(GOOD, channel=channel,
+                                            confirmChannel=channel))
+            self.assertEqual(req["channel"], channel)
+        with self.assertRaises(cq.ControlRequestError):
+            cq.submit(self.root, dict(GOOD, channel="27-188-10-9",
+                                      confirmChannel="27-188-10-9"))
 
     def test_submit_writes_atomic_request_and_audit(self):
         req = self.submit(client="192.168.1.23")
@@ -77,8 +89,8 @@ class ControlQueueTests(unittest.TestCase):
         self.assertEqual(rows[-1]["event"], "refused")
 
     def test_rejects_wrong_channel_action_or_confirmation(self):
-        bad_channel = dict(GOOD, channel="27-188-10-1",
-                           confirmChannel="27-188-10-1")
+        bad_channel = dict(GOOD, channel="27-188-10-9",
+                           confirmChannel="27-188-10-9")
         with self.assertRaises(cq.ControlRequestError):
             self.submit(bad_channel)
         with self.assertRaises(cq.ControlRequestError):

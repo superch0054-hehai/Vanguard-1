@@ -66,7 +66,7 @@ ACTIONS = [
     {"id": "data", "title": "电池数据总览",
      "desc": "逐圈曲线、容量与库伦效率", "href": "/neware/data"},
     {"id": "live", "title": "运行台",
-     "desc": "四通道实时看板", "href": "/neware/grid"},
+     "desc": "八通道实时看板", "href": "/neware/grid"},
     {"id": "reports", "title": "历史报告",
      "desc": "打开或下载最近生成的报告", "href": "/neware/reports"},
 ]
@@ -2244,14 +2244,15 @@ GRID_EMBED_CSS = """
 .gridpage .shell{max-width:none;margin:0;padding:0 0 8px}
 .gridpage header{padding-bottom:18px}
 .gridpage h1{font-size:26px}
-/* 平台有 208px 侧栏：四列会挤成一条条，改两列；窄屏仍按看板自己的单列 */
-@media(min-width:851px){.gridpage .grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
-@media(max-width:850px){.gridpage .grid{grid-template-columns:1fr}}
+/* 与 mock-02 的 appbody 同宽（1200）：平台默认外层 .ail 1080 → 内容 1032，
+   4 列只剩 177px，「容量保持率」会被挤成两行。8 卡列数仍交给页面自己的断点。 */
+.ail{max-width:1248px}
+.famwrap{max-width:1200px}
 """
 
 
 def render_grid(root: Path) -> bytes:
-    """四通道看板：复用 `battery_grid_web.html` 的同一份内容，套平台外壳（保留侧栏）。
+    """八通道看板：复用 `battery_grid_web.html` 的同一份内容，套平台外壳（保留侧栏）。
 
     ★ **不复制页面代码**：从 HTML 里取 `<style>` 与 `<body>`；否则平台页和独立页
       会各长各的，改一处忘一处（本项目的经典事故）。
@@ -2264,7 +2265,7 @@ def render_grid(root: Path) -> bytes:
     body = re.search(r"<body[^>]*>(.*?)</body>", source, re.S)
     if style is None or body is None:
         raise ValueError("battery_grid_web.html 缺少 <style> 或 <body>")
-    return shell(root, "四通道实时看板", "/neware/grid",
+    return shell(root, "八通道实时看板", "/neware/grid",
                  f"<div class='gridpage'>{body.group(1)}</div>",
                  extra_css=style.group(1) + GRID_EMBED_CSS)
 

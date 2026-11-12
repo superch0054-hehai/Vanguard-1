@@ -72,12 +72,12 @@ from probe import soh_preview
 import grid_live
 import control_queue
 
-# ★ 本项目只关心这七颗：10-1~10-4 是实验数据（1/2 长循环、3/4 倍率），10-6/-7/-8 是控制演示通道。
+# ★ 本项目 8 路专属通道：10-1~10-4 是实验数据（1/2 长循环、3/4 倍率），10-5~10-8 是专属/控制通道。
 # ⚠️ 2026-10-03 踩过：手动跑 `--incremental-now` 没带 `--channels`，旧默认是
 #   「自动发现设备上全部通道」，于是把别人 58 个通道的测试数据全拉进了 data/live/。
-#   现在不填 `--channels` 就只扫下面这七颗 —— 别人的测试一概不碰。
+#   现在不填 `--channels` 就只扫下面这八颗 —— 别人的测试一概不碰。
 WATCH_CHANNELS = ("27-188-10-1,27-188-10-2,27-188-10-3,27-188-10-4,"
-                  "27-188-10-6,27-188-10-7,27-188-10-8")
+                  "27-188-10-5,27-188-10-6,27-188-10-7,27-188-10-8")
 
 VERSION = "1.0"
 
@@ -127,7 +127,7 @@ class Config:
     channels: list[str] = field(default_factory=list)   # 空 = 自动发现全部
     data_dir: Path = paths.DATA_DIR
     poll_interval: float = 30.0      # 轮询间隔，协议实时性不优于 5 秒
-    # ★ 四通道看板的实时快照：**只有采集器连 BTS**，每 10 秒写一次快照；
+    # ★ 八通道看板的实时快照：**只有采集器连 BTS**，每 10 秒写一次快照；
     #   页面只读文件。设 0 可关闭（排障/离线环境）。
     live_interval: float = 10.0
     settle_seconds: float = 30.0     # 发现结束后先等一会儿，给中位机时间
@@ -157,7 +157,7 @@ class Config:
         cfg.transport = args.transport or env.get("BTS_TRANSPORT", cfg.transport)
         cfg.pipe = args.pipe or env.get("BTS_PIPE")
 
-        # ★ 不填 --channels / 环境变量时，只用本项目的六颗（见 WATCH_CHANNELS）：
+        # ★ 不填 --channels / 环境变量时，只用本项目的 8 路（见 WATCH_CHANNELS）：
         #   以前这里是"空 → 自动发现设备上全部通道"，2026-10-03 因此误拉了别人 58 个通道。
         raw_channels = (args.channels or env.get("BTS_CHANNELS")
                         or WATCH_CHANNELS)
@@ -381,7 +381,7 @@ class Collector:
     def _note_anomaly(self, kind: str, why: str) -> bool:
         """记一轮“设备没有正常回答”，到阈值就主动断开。返回是否已断开。
 
-        ★ 计数单位是**轮**，不是“每条失败的命令”：同一轮里四路全空也只算一次。
+        ★ 计数单位是**轮**，不是“每条失败的命令”：同一轮里 8 路全空也只算一次。
           否则一次半死连接会在同一轮里瞬间凑够阈值，把“两轮确认”变成“立刻断开”。
         """
         if kind == "poll":
@@ -1409,7 +1409,7 @@ class Collector:
         if now >= self.next_incremental:
             self._run_incremental_safely()
 
-    # -- 实时快照（四通道看板） -------------------------------------------
+    # -- 实时快照（八通道看板） -------------------------------------------
 
     @staticmethod
     def _snapshot_problem(rows: list[dict[str, Any]]) -> str:
@@ -1417,18 +1417,18 @@ class Collector:
 
         判据（与原来的布尔版完全一致，只是把原因说出来，好让状态日志一眼看出
         是哪一条命令没回来）：
-        * 不是四行 → 状态查询没结果；
-        * 四行连 `deviceStatus` 都是 unknown → 状态查询没结果；
-        * 四行都没有 `updateAt` → 实时值查询没结果。
+        * 不是八行 → 状态查询没结果；
+        * 八行连 `deviceStatus` 都是 unknown → 状态查询没结果；
+        * 八行都没有 `updateAt` → 实时值查询没结果。
         只缺一两路（例如某通道真离线）仍是有效快照，照常写，页面会单独标警告。
         """
         if len(rows) != len(grid_live.LIVE_CHANNELS):
             return f"只拿到 {len(rows)} 路通道（应为 {len(grid_live.LIVE_CHANNELS)} 路）"
         if all(str(row.get("deviceStatus") or "unknown") == "unknown"
                for row in rows):
-            return "四路 deviceStatus 全 unknown（状态查询没结果）"
+            return "8 路 deviceStatus 全 unknown（状态查询没结果）"
         if all(row.get("updateAt") is None for row in rows):
-            return "四路 updateAt 全空（实时值查询没结果）"
+            return "8 路 updateAt 全空（实时值查询没结果）"
         return ""
 
     def _live_failed(self, message: str) -> bool:
@@ -1730,7 +1730,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--data-dir", help="数据落盘根目录（默认 runtime/data）")
     p.add_argument("--interval", type=float, help="轮询间隔秒（默认 30）")
     p.add_argument("--live-interval", type=float,
-                   help="四通道看板快照间隔秒（默认 10；0=关闭）")
+                   help="八通道看板快照间隔秒（默认 10；0=关闭）")
     p.add_argument("--timeout", type=float, help="单条命令超时秒（默认 30）")
     p.add_argument("--no-detail", action="store_true",
                    help="只采工步层，不采明细（明细数据量大）")
