@@ -172,6 +172,16 @@ class GridTests(unittest.TestCase):
                                  self.payload("27-188-10-9"), "a" * 32)
         self.assertEqual(Transport.connects, 0)
 
+    def test_service_default_channels_match_eight(self):
+        """生产入口 service.sh 会显式传 --channels，漏改它 WATCH_CHANNELS 就白改。"""
+        src = (SCRIPTS_DIR / "service.sh").read_text(encoding="utf-8")
+        line = next((l.strip() for l in src.splitlines()
+                     if l.strip().startswith("CHANNELS=")), "")
+        self.assertEqual(
+            line,
+            'CHANNELS="${CHANNELS:-27-188-10-1,27-188-10-2,27-188-10-3,27-188-10-4,'
+            '27-188-10-5,27-188-10-6,27-188-10-7,27-188-10-8}"')
+
     def test_eight_channels_everywhere(self):
         """后端四份通道清单必须一致：少一路就会“看板有卡、快照没数”。"""
         import collector
