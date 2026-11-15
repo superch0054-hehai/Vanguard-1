@@ -165,7 +165,7 @@
     <div class="section-head"><h2>通道实时信息</h2><span class="hint" id="last-updated">8 路 · 每 10 秒读取一次采集器快照</span></div>
     <div class="grid-mobile-note">控制请在桌面端操作：移动端不提供启动、停止和设备控制。</div>
     <section class="channels" id="cards" aria-label="电池通道列表"></section>
-    <div class="foot">绿：运行中 · 黄：暂停或已停止 · 灰：空闲或离线。数据由采集器每 10 秒从设备读取一次并写入快照；本页只读快照，刷新页面不会增加设备连接。右键通道卡或点 ⋯ 打开控制菜单：点灯/熄灭/清标记/声光复位写入 60 秒控制队列，由采集器串行执行；启动/停止/暂停/接续下一期上线。SOH 来自相同测试号的已采集摘要，不是实时测量值；暂无摘要时显示 “—”。电压/容量显示协议原值，单位以现场协议配置为准。</div>
+    <div class="foot">绿：运行中 · 黄：暂停/已停止 · 灰：空闲/离线。右键通道卡打开控制菜单。</div>
   </main>
   <script>
     "use strict";
@@ -466,7 +466,7 @@
         '<h2 id="ctlTitle">确认执行？</h2>' +
         '<p id="ctlBody"></p>' +
         '<div class="gridmodal-risk" id="ctlRisk" hidden></div>' +
-        '<p class="gridmodal-note">只有点「确认执行」才会写入控制队列；不会直接连接设备。</p>' +
+        '<p class="gridmodal-note">确认后写入控制队列。</p>' +
         '<div class="gridmodal-actions">' +
         '<button class="btn-secondary gridmodal-cancel" type="button" data-close>取消</button>' +
         '<button class="btn-primary" type="button" id="ctlConfirm">确认执行</button>' +
@@ -515,6 +515,11 @@
         const analysisHref = test
           ? "/neware/analysis?ds=" + enc(ch + "|" + test) : "";
         const lightBlocked = st === "running";
+        const startable = st === "stop" || st === "idle";
+        const startReason = st === "running" ? "通道正在测试，不能再次启动"
+          : st === "paused" ? "通道已暂停；先接续或停止"
+          : "状态未知，先确认设备在线";
+        const startBadge = st === "running" ? "运行中" : st === "paused" ? "已暂停" : "离线";
 
         let html = '<div class="gridmenu-head" role="presentation"><b>' +
           esc(card.dataset.short) + "</b>" +
@@ -523,7 +528,8 @@
           (test ? "测试号 " + esc(test) : "无测试号") + "</span></div>";
         html += '<div class="gridmenu-label" role="presentation">测试程序</div>';
         html += item({ kind: "start", icon: "start", text: "启动…",
-          disabled: true, reason: "启动配置页下一期上线", badge: "下一期" });
+          disabled: !startable, reason: startReason, badge: startBadge,
+          arrow: true, href: "/neware/grid/start?channel=" + enc(ch) });
         html += item({ kind: "stop", icon: "stop", text: "停止",
           disabled: true, reason: "停止接口下一期上线", badge: "下一期", danger: true });
         html += item({ kind: "preview", icon: "pause", text: "暂停",
@@ -612,7 +618,7 @@
       function askLow(card, act, label) {
         openModal({
           title: "确认对 " + card.dataset.short + " 执行「" + label + "」？",
-          body: "指令会写入控制队列，采集器在 60 秒内串行执行；超过 60 秒未执行就过期，不会补执行。",
+          body: "写入控制队列；60 秒内未执行自动作废。",
           risk: act === "clearflag"
             ? "清标记会清除该通道的测试程序标记；如果通道还在跑，请先确认这确实是你想做的。"
             : "",
@@ -656,6 +662,8 @@
         const kind = it.dataset.kind;
         close(false);
         if (kind === "nav") {
+          if (it.dataset.href) location.href = it.dataset.href;
+        } else if (kind === "start") {
           if (it.dataset.href) location.href = it.dataset.href;
         } else if (kind === "low") {
           askLow(card, it.dataset.act, it.dataset.label);

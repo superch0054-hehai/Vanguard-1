@@ -54,6 +54,7 @@ done
 # ── 清单（显式；app 下所有 .py、tests 下所有 selftest + bootstrap） ───────────
 APP_PY="$(ls app/*.py 2>/dev/null)"
 TESTS="$(ls tests/_bootstrap.py tests/selftest*.py 2>/dev/null)"
+TEST_FIXTURES="$(ls tests/fixtures/*.xml 2>/dev/null)"
 SCRIPTS="$(ls scripts/*.sh 2>/dev/null)"
 ASSETS="$(ls assets/echarts.min.js assets/battery_grid_web.html 2>/dev/null)"
 ROOT_FILES="VERSION"
@@ -77,7 +78,7 @@ fi
 # ── 1. 清点 ─────────────────────────────────────────────────────────────────
 step "1. 清点要部署的文件"
 missing=""
-for f in $APP_PY $TESTS $SCRIPTS $ASSETS $ROOT_FILES; do [ -f "$f" ] || missing="$missing $f"; done
+for f in $APP_PY $TESTS $TEST_FIXTURES $SCRIPTS $ASSETS $ROOT_FILES; do [ -f "$f" ] || missing="$missing $f"; done
 [ -d scaffold ] || die "缺少 scaffold/"
 [ -d model_ops ] || die "缺少 model_ops/"
 [ -d donghua ] || die "缺少 donghua/"
@@ -96,7 +97,7 @@ done
 find app tests scripts scaffold model_ops donghua -name __pycache__ -type d -prune -exec rm -rf {} + 2>/dev/null || true
 
 lhash() { tr -d '\r' < "$1" | md5sum | cut -d' ' -f1; }
-rhash() { ssh "$BOX" "tr -d '\r' < '$1' 2>/dev/null | md5sum | cut -d' ' -f1"; }
+rhash() { ssh "$BOX" "if [ -f '$1' ]; then tr -d '\r' < '$1' | md5sum | cut -d' ' -f1; fi"; }
 rexists() { ssh "$BOX" "[ -e '$1' ] && echo yes || echo no"; }
 
 # ── 2. --check ──────────────────────────────────────────────────────────────
@@ -113,6 +114,7 @@ if [ "$CHECK_ONLY" = "1" ]; then
   }
   for f in $APP_PY; do [ -f "$f" ] && check_one "$f" "$APP/$(basename "$f")" "app/$(basename "$f")"; done
   for f in $TESTS; do [ -f "$f" ] && check_one "$f" "$TESTS_DIR/$(basename "$f")" "tests/$(basename "$f")"; done
+  for f in $TEST_FIXTURES; do [ -f "$f" ] && check_one "$f" "$TESTS_DIR/fixtures/$(basename "$f")" "tests/fixtures/$(basename "$f")"; done
   for f in $SCRIPTS; do [ -f "$f" ] && check_one "$f" "$SCRIPTS_DIR/$(basename "$f")" "scripts/$(basename "$f")"; done
   for f in $ASSETS; do [ -f "$f" ] && check_one "$f" "$ASSETS_DIR/$(basename "$f")" "assets/$(basename "$f")"; done
   for f in $ROOT_FILES; do [ -f "$f" ] && check_one "$f" "$LAB/$f" "$f"; done
@@ -129,9 +131,10 @@ fi
 # ── 3. 备份盒子上将被覆盖的文件 ─────────────────────────────────────────────
 step "3. 备份盒子上将被覆盖的文件 → $BK"
 {
-  echo "mkdir -p '$BK/app' '$BK/tests' '$BK/scripts' '$BK/assets' '$BK/报告工具' '$BK/脚手架' '$BK/model_ops' '$BK/donghua' '$BK/legacy_flat'"
+  echo "mkdir -p '$BK/app' '$BK/tests' '$BK/tests/fixtures' '$BK/scripts' '$BK/assets' '$BK/报告工具' '$BK/脚手架' '$BK/model_ops' '$BK/donghua' '$BK/legacy_flat'"
   for f in $APP_PY; do echo "[ -f '$APP/$(basename "$f")' ] && cp -a '$APP/$(basename "$f")' '$BK/app/'"; done
   for f in $TESTS; do echo "[ -f '$TESTS_DIR/$(basename "$f")' ] && cp -a '$TESTS_DIR/$(basename "$f")' '$BK/tests/'"; done
+  for f in $TEST_FIXTURES; do echo "[ -f '$TESTS_DIR/fixtures/$(basename "$f")' ] && cp -a '$TESTS_DIR/fixtures/$(basename "$f")' '$BK/tests/fixtures/'"; done
   for f in $SCRIPTS; do echo "[ -f '$SCRIPTS_DIR/$(basename "$f")' ] && cp -a '$SCRIPTS_DIR/$(basename "$f")' '$BK/scripts/'"; done
   for f in $ASSETS; do echo "[ -f '$ASSETS_DIR/$(basename "$f")' ] && cp -a '$ASSETS_DIR/$(basename "$f")' '$BK/assets/'"; done
   for f in $SHARE_TOOLS_PY; do echo "[ -f '$TOOLS/$(basename "$f")' ] && cp -a '$TOOLS/$(basename "$f")' '$BK/报告工具/'"; done
@@ -154,9 +157,10 @@ fi"
 
 # ── 4. 传文件 ───────────────────────────────────────────────────────────────
 step "4. 传文件"
-ssh "$BOX" "mkdir -p '$APP' '$TESTS_DIR' '$SCRIPTS_DIR' '$ASSETS_DIR' '$CONFIG_DIR' '$RUNTIME_DIR/data' '$RUNTIME_DIR/logs' '$RUNTIME_DIR/state' '$RUNTIME_DIR/run' '$RUNTIME_DIR/backups' '$VENDOR_DIR' '$SCAFFOLD_DIR' '$OPS_DIR' '$DONGHUA_DIR' '$TOOLS' '$SHARE_SCAFFOLD'"
+ssh "$BOX" "mkdir -p '$APP' '$TESTS_DIR' '$TESTS_DIR/fixtures' '$SCRIPTS_DIR' '$ASSETS_DIR' '$CONFIG_DIR' '$RUNTIME_DIR/data' '$RUNTIME_DIR/logs' '$RUNTIME_DIR/state' '$RUNTIME_DIR/run' '$RUNTIME_DIR/backups' '$VENDOR_DIR' '$SCAFFOLD_DIR' '$OPS_DIR' '$DONGHUA_DIR' '$TOOLS' '$SHARE_SCAFFOLD'"
 scp -q $APP_PY "$BOX:$APP/" || die "传 app/ 失败"
 scp -q $TESTS "$BOX:$TESTS_DIR/" || die "传 tests/ 失败"
+[ -n "$TEST_FIXTURES" ] && { scp -q $TEST_FIXTURES "$BOX:$TESTS_DIR/fixtures/" || die "传 tests/fixtures/ 失败"; }
 scp -q $SCRIPTS "$BOX:$SCRIPTS_DIR/" || die "传 scripts/ 失败"
 scp -q $ASSETS "$BOX:$ASSETS_DIR/" || die "传 assets/ 失败"
 scp -q $ROOT_FILES "$BOX:$LAB/" || die "传 VERSION 失败"
@@ -202,6 +206,7 @@ step "6. 内容核对（忽略行尾符）"
 fail=0
 for f in $APP_PY; do [ -f "$f" ] && { [ "$(lhash "$f")" = "$(rhash "$APP/$(basename "$f")")" ] || { echo "  ❌ app/$(basename "$f")"; fail=1; }; }; done
 for f in $TESTS; do [ -f "$f" ] && { [ "$(lhash "$f")" = "$(rhash "$TESTS_DIR/$(basename "$f")")" ] || { echo "  ❌ tests/$(basename "$f")"; fail=1; }; }; done
+for f in $TEST_FIXTURES; do [ -f "$f" ] && { [ "$(lhash "$f")" = "$(rhash "$TESTS_DIR/fixtures/$(basename "$f")")" ] || { echo "  ❌ tests/fixtures/$(basename "$f")"; fail=1; }; }; done
 for f in $SCRIPTS; do [ -f "$f" ] && { [ "$(lhash "$f")" = "$(rhash "$SCRIPTS_DIR/$(basename "$f")")" ] || { echo "  ❌ scripts/$(basename "$f")"; fail=1; }; }; done
 for f in $ASSETS; do [ -f "$f" ] && { [ "$(lhash "$f")" = "$(rhash "$ASSETS_DIR/$(basename "$f")")" ] || { echo "  ❌ assets/$(basename "$f")"; fail=1; }; }; done
 for f in $ROOT_FILES; do [ -f "$f" ] && { [ "$(lhash "$f")" = "$(rhash "$LAB/$f")" ] || { echo "  ❌ $f"; fail=1; }; }; done

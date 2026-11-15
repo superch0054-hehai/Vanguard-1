@@ -57,6 +57,7 @@ import mcp_actions
 import mcp_auth          # /mcp 的可选共享 token（没有 token 文件时 = 完全开放，旧行为）
 import ui_ai
 import ui_analysis       # 数据分析工作台（正式页 /neware/analysis，套平台外壳）
+import ui_start          # 启动实验任务页（/neware/grid/start，无侧栏；S3 前不下发）
 VERSION = "1.0"
 DEFAULT_PORT = 8090
 DEFAULT_DATA_DIR = str(paths.DATA_DIR)
@@ -1692,6 +1693,16 @@ class Handler(BaseHTTPRequestHandler):
                            "text/plain; charset=utf-8")
                 return
             self._send(grid_page, 200, "text/html; charset=utf-8")
+        elif path in ("/neware/grid/start", "/neware/grid/start/"):
+            # ★ 任务页：无侧栏；只配置、不下发（确认启动在 S3 前禁用）。
+            try:
+                start_page = ui_start.render_start(Path(self.data_dir),
+                                                   q.get("channel", ""))
+            except ValueError as exc:
+                self._send(f"启动页：{exc}。请从运行台的通道卡进入。".encode("utf-8"),
+                           400, "text/plain; charset=utf-8")
+                return
+            self._send(start_page, 200, "text/html; charset=utf-8")
         elif path == "/neware/grid/api/battery-list":
             self._json(self._grid_snapshots())
         elif path == "/neware/grid/api/config":

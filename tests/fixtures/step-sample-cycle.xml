@@ -1,0 +1,127 @@
+<?xml version="1.0" encoding="utf-8"?>
+<root>
+  <config type="Step File" version="18" client_version="BTS Client 8.0.1.489(2025.11.24)(R3)" date="20260529223859" Guid="38cae70e-afd5-4fc3-a8ac-cb16f25f09f0">
+    <Head_Info>
+      <Operate Value="66" />
+      <Scale Value="1" />
+      <Start_Step Value="1" Hide_Ctrl_Step="0" />
+      <Creator Value="HK" />
+      <PN Value="2026.5.29" />
+      <RateType Value="104" />
+      <SCQ Value="2034" />
+      <SCQ_F Value="2.034E-05" />
+      <SpecificCap Value="300" />
+    </Head_Info>
+    <Whole_Prt>
+      <Protect>
+        <Main>
+          <Volt>
+            <Upper Value="50000" />
+            <Lower Value="-50000" />
+          </Volt>
+        </Main>
+      </Protect>
+      <Record>
+        <Main>
+          <Time Value="30000" />
+          <Volt Value="200" />
+        </Main>
+      </Record>
+    </Whole_Prt>
+    <Step_Info Num="12">
+      <Step1 Step_ID="1" Step_Type="4">
+        <Limit>
+          <Main>
+            <Time Value="43200000" />
+          </Main>
+        </Limit>
+      </Step1>
+      <Step2 Step_ID="2" Step_Type="2">
+        <Limit>
+          <Main>
+            <Curr Value="0.06102" />
+            <Rate Value="0.1" />
+            <Stop_Volt Value="100" />
+          </Main>
+        </Limit>
+      </Step2>
+      <Step3 Step_ID="3" Step_Type="4">
+        <Limit>
+          <Main>
+            <Time Value="180000" />
+          </Main>
+        </Limit>
+      </Step3>
+      <Step4 Step_ID="4" Step_Type="1">
+        <Limit>
+          <Main>
+            <Curr Value="0.06102" />
+            <Rate Value="0.1" />
+            <Stop_Volt Value="20000" />
+          </Main>
+        </Limit>
+      </Step4>
+      <Step5 Step_ID="5" Step_Type="4">
+        <Limit>
+          <Main>
+            <Time Value="180000" />
+          </Main>
+        </Limit>
+      </Step5>
+      <Step6 Step_ID="6" Step_Type="5">
+        <Limit>
+          <Other>
+            <Start_Step Value="2" />
+            <Cycle_Count Value="3" />
+          </Other>
+        </Limit>
+      </Step6>
+      <Step7 Step_ID="7" Step_Type="2">
+        <Limit>
+          <Main>
+            <Curr Value="0.6102" />
+            <Rate Value="1" />
+            <Stop_Volt Value="100" />
+          </Main>
+        </Limit>
+      </Step7>
+      <Step8 Step_ID="8" Step_Type="4">
+        <Limit>
+          <Main>
+            <Time Value="180000" />
+          </Main>
+        </Limit>
+      </Step8>
+      <Step9 Step_ID="9" Step_Type="1">
+        <Limit>
+          <Main>
+            <Curr Value="0.6102" />
+            <Rate Value="1" />
+            <Stop_Volt Value="20000" />
+          </Main>
+        </Limit>
+      </Step9>
+      <Step10 Step_ID="10" Step_Type="4">
+        <Limit>
+          <Main>
+            <Time Value="180000" />
+          </Main>
+        </Limit>
+      </Step10>
+      <Step11 Step_ID="11" Step_Type="5">
+        <Limit>
+          <Other>
+            <Start_Step Value="7" />
+            <Cycle_Count Value="5000" />
+          </Other>
+        </Limit>
+      </Step11>
+      <Step12 Step_ID="12" Step_Type="6">
+      </Step12>
+    </Step_Info>
+    <User_Info Count="100" />
+    <SMBUS>
+      <SMBUS_Info Num="0" AdjacentInterval="0" />
+    </SMBUS>
+  </config>
+</root>

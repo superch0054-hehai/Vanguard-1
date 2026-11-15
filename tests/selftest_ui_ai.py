@@ -391,6 +391,19 @@ def test_routes() -> int:
         c.ok(grid.count("<html") == 1 and grid.count("<body") == 1
              and "<div class='gridpage'>" in grid,
              "★ 看板内容作为片段嵌进外壳（没有第二套 html/body）")
+        code_s, start_page = get(base + "/neware/grid/start?channel=10-7")
+        c.ok(code_s == 200 and "启动实验" in start_page
+             and start_page.count('class="step-panel"') == 4
+             and "工步号" in start_page,
+             "★ 启动页从 ?channel= 进入，4 步框架", str(code_s))
+        c.ok("<div class='famwrap'>" not in start_page
+             and "<aside class='famside'>" not in start_page,
+             "★★ 启动页是任务页，无侧栏")
+        c.ok('id="startBtn"' in start_page and "下一期" in start_page,
+             "★ S3 前确认启动按钮禁用")
+        code_bad, bad = get(base + "/neware/grid/start?channel=10-9")
+        c.ok(code_bad == 400 and "通道参数无效" in bad,
+             "★★ 非法通道参数返回 400，不误开启动页", str(code_bad))
         code4, cfg = get(base + "/neware/grid/api/config")
         try:
             _cfg = json.loads(cfg)
@@ -477,9 +490,10 @@ def test_routes() -> int:
         c.ok("light_on" in grid and "light_off" in grid
              and "clearflag" in grid and "resetalarm" in grid,
              "★ 菜单里的低风险动作仍是四个")
-        c.ok("下一期" in grid and "/neware/grid/start" not in grid
+        c.ok("下一期" in grid and "/neware/grid/start?channel=" in grid
+             and "ctlAsk(ch, 'start'" not in grid
              and "window.confirm(" not in grid,
-             "★ 启动/停止/暂停/接续本期置灰（下一期），确认用页内对话框")
+             "★ 启动跳 S2 配置页；停止/暂停/接续置灰（下一期），确认用页内对话框")
         old_stamp = (datetime.now().astimezone()
                      - timedelta(seconds=120)).isoformat(timespec="seconds")
         grid_live.write_snapshot(DATA, fresh_rows, updated_at=old_stamp)

@@ -312,16 +312,18 @@ def human_ts(ts) -> str:
     return s or "—"
 
 
-def shell(root: Path, title: str, active: str, body: str, extra_css: str = "") -> bytes:
+def shell(root: Path, title: str, active: str, body: str, extra_css: str = "",
+          with_sidebar: bool = True) -> bytes:
     """所有页面统一入口：外壳 + 页头（页头由这里拼，避免两处传 active 写岔）。
 
     extra_css：该页专属样式（见 ⑥），拼在外壳样式**之后**再整体渲染；
     首页传 HOME_CSS。默认空串 = 只要外壳样式。
+    with_sidebar=False：任务页（如启动实验）不套 208px 家族侧栏。
     """
     fam = ""
-    if active == "/neware" or active == "/ai" or active in ("/reports", "/dataset") or active.startswith("/neware/"):
+    if with_sidebar and (active == "/neware" or active == "/ai" or active in ("/reports", "/dataset") or active.startswith("/neware/")):
         fam = "neware"
-    elif active == "/donghua" or active.startswith("/donghua/"):
+    elif with_sidebar and (active == "/donghua" or active.startswith("/donghua/")):
         fam = "donghua"
     css = (SHELL_CSS + FAMILY_CSS + extra_css).replace("__SEAL__", _c().seal_uri())
     if fam:
