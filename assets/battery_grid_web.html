@@ -182,6 +182,7 @@
     const ctlBusy = new Set();
     const ctlText = new Map();
     let ctlEnabled = false;
+    let startstopEnabled = false;
     let bindCardMenu = () => {};
     let closeControlMenu = () => {};
 
@@ -214,6 +215,13 @@
         ctlEnabled = Boolean(cfg.enabled);
       } catch (e) {
         ctlEnabled = false;   // 读不到配置就按“未启用”处理（fail closed）
+      }
+      try {
+        const r2 = await fetch("/neware/grid/api/startstop/config", {cache: "no-store"});
+        const cfg2 = await r2.json();
+        startstopEnabled = Boolean(cfg2.enabled);
+      } catch (e) {
+        startstopEnabled = false;
       }
     }
 
@@ -272,6 +280,66 @@
         return;
       }
       ctlStatus(ch, "36 秒内没有拿到设备结果；请求会在 60 秒时自动作废。");
+    }
+
+    async function startstopAsk(ch, action, extra) {
+      const card = ctlCard(ch);
+      ctlBusy.add(ch);
+      if (card) card.setAttribute("aria-busy", "true");
+      ctlStatus(ch, "已提交，等待采集器执行…");
+      try {
+        const body = Object.assign({channel: ch, action: action,
+                                    confirm: true, confirmChannel: ch}, extra || {});
+        const r = await fetch("/neware/grid/api/startstop", {
+          method: "POST",
+          headers: {"Content-Type": "application/json"},
+          body: JSON.stringify(body)
+        });
+        const d = await r.json();
+        if (!r.ok || !d.ok) throw new Error(d.error || "提交失败");
+        await startstopPoll(ch, d.id, action);
+      } catch (e) {
+        ctlStatus(ch, "提交失败：" + e.message);
+      } finally {
+        ctlBusy.delete(ch);
+        const now = ctlCard(ch);
+        if (now) now.removeAttribute("aria-busy");
+      }
+    }
+
+    async function startstopPoll(ch, id, action) {
+      for (let i = 0; i < 150; i++) {
+        await new Promise(resolve => setTimeout(resolve, 2000));
+        const r = await fetch("/neware/grid/api/startstop/result?id=" +
+                              encodeURIComponent(id), {cache: "no-store"});
+        if (!r.ok) continue;
+        const d = await r.json();
+        if (d.state === "queued") {
+          ctlStatus(ch, "已提交，等待采集器执行…");
+          continue;
+        }
+        if (d.state === "done") {
+          if (d.ok) {
+            ctlStatus(ch, action === "stop" ? "设备确认停止" : "设备确认启动");
+            if (action === "stop") {
+              const card = ctlCard(ch);
+              if (card) {
+                card.dataset.state = "stop";
+                const pill = card.querySelector(".ch-id .pill");
+                if (pill) { pill.className = "pill mute"; pill.textContent = "已停止"; }
+              }
+            }
+          } else {
+            ctlStatus(ch, "设备确认失败：" + (d.error || ""));
+          }
+          return;
+        }
+        const prefix = {expired: "请求已过期", refused: "请求被拒绝",
+                        failed: "执行失败"}[d.state] || "未完成";
+        ctlStatus(ch, prefix + "：" + (d.error || ""));
+        return;
+      }
+      ctlStatus(ch, "300 秒内没有拿到设备结果；请求已过期，可重新提交。");
     }
 
     /* ---------------- 卡片 ---------------- */
@@ -466,7 +534,7 @@
         '<h2 id="ctlTitle">确认执行？</h2>' +
         '<p id="ctlBody"></p>' +
         '<div class="gridmodal-risk" id="ctlRisk" hidden></div>' +
-        '<p class="gridmodal-note">确认后写入控制队列。</p>' +
+        '<p class="gridmodal-note" id="ctlNote">确认后写入控制队列。</p>' +
         '<div class="gridmodal-actions">' +
         '<button class="btn-secondary gridmodal-cancel" type="button" data-close>取消</button>' +
         '<button class="btn-primary" type="button" id="ctlConfirm">确认执行</button>' +
@@ -478,11 +546,13 @@
       const riskEl = modal.querySelector("#ctlRisk");
       const confirmBtn = modal.querySelector("#ctlConfirm");
       const cancelBtn = modal.querySelector(".gridmodal-cancel");
+      const noteEl = modal.querySelector("#ctlNote");
 
       let current = null;
       let currentTrigger = null;
       let lastFocus = null;
       let pending = null;
+      let infoMode = false;
 
       function item(o) {
         let cls = "gridmenu-item" + (o.danger ? " is-danger" : "") +
@@ -520,6 +590,13 @@
           : st === "paused" ? "通道已暂停；先接续或停止"
           : "状态未知，先确认设备在线";
         const startBadge = st === "running" ? "运行中" : st === "paused" ? "已暂停" : "离线";
+        const stoppable = st === "running" || st === "paused";
+        const stopDisabled = !stoppable || !startstopEnabled || !test;
+        const stopReason = !startstopEnabled ? "启动/停止未使能：缺少 .startstop_enabled"
+          : !test ? "没有测试号，无法核对停止对象"
+          : st === "offline" ? "状态未知，不能停止" : "通道没有在跑测试";
+        const stopBadge = !startstopEnabled ? "未使能"
+          : !test ? "无测试号" : st === "offline" ? "离线" : "未运行";
 
         let html = '<div class="gridmenu-head" role="presentation"><b>' +
           esc(card.dataset.short) + "</b>" +
@@ -531,7 +608,7 @@
           disabled: !startable, reason: startReason, badge: startBadge,
           arrow: true, href: "/neware/grid/start?channel=" + enc(ch) });
         html += item({ kind: "stop", icon: "stop", text: "停止",
-          disabled: true, reason: "停止接口下一期上线", badge: "下一期", danger: true });
+          disabled: stopDisabled, reason: stopReason, badge: stopBadge, danger: true });
         html += item({ kind: "preview", icon: "pause", text: "暂停",
           disabled: true, reason: "暂停接口下一期上线", badge: "下一期" });
         html += item({ kind: "preview", icon: "cont", text: "接续",
@@ -556,6 +633,8 @@
         });
         html += '<div class="gridmenu-sep" role="separator"></div>' +
           '<div class="gridmenu-label" role="presentation">查看</div>';
+        html += item({ kind: "params", icon: "eye", text: "启动参数…",
+          disabled: !test, reason: "没有测试号", badge: test ? "" : "无测试号" });
         html += item({ kind: "nav", icon: "eye", text: "查看详情",
           href: detailHref, disabled: !test, reason: "没有测试号",
           badge: test ? "" : "无测试号" });
@@ -597,6 +676,11 @@
       }
 
       function openModal(o) {
+        infoMode = false;
+        confirmBtn.hidden = false;
+        cancelBtn.textContent = "取消";
+        noteEl.hidden = false;
+        bodyEl.style.whiteSpace = "";
         titleEl.textContent = o.title;
         bodyEl.textContent = o.body;
         riskEl.hidden = !o.risk;
@@ -608,10 +692,33 @@
         confirmBtn.focus();
       }
 
+      function openInfoModal(title, text) {
+        titleEl.textContent = title;
+        bodyEl.textContent = text;
+        bodyEl.style.whiteSpace = "pre-line";
+        riskEl.hidden = true;
+        riskEl.textContent = "";
+        confirmBtn.hidden = true;
+        cancelBtn.textContent = "关闭";
+        noteEl.hidden = true;
+        infoMode = true;
+        pending = null;
+        lastFocus = currentTrigger;
+        modal.hidden = false;
+        cancelBtn.focus();
+      }
+
       function closeModal(restore) {
         if (modal.hidden) return;
         modal.hidden = true;
         pending = null;
+        if (infoMode) {
+          infoMode = false;
+          confirmBtn.hidden = false;
+          cancelBtn.textContent = "取消";
+          noteEl.hidden = false;
+          bodyEl.style.whiteSpace = "";
+        }
         if (restore && lastFocus) lastFocus.focus();
       }
 
@@ -625,6 +732,60 @@
           ok: "确认执行",
           onOk: function () { ctlAsk(card.dataset.ch, act, label); }
         });
+      }
+
+      function askStop(card) {
+        const test = card.dataset.test || "";
+        openModal({
+          title: "确认停止 " + card.dataset.short + " 的测试？",
+          body: "测试号 " + test + "；停止后不可接续。",
+          risk: "停止不可恢复；请确认测试号与通道一致。",
+          ok: "确认停止",
+          onOk: function () {
+            startstopAsk(card.dataset.ch, "stop", { expectedTestId: test });
+          }
+        });
+      }
+
+      function showStartParams(card) {
+        const ch = card.dataset.ch;
+        fetch("/neware/grid/api/startparams?channel=" + encodeURIComponent(ch),
+              {cache: "no-store"})
+          .then(function (r) {
+            return r.json().then(function (d) { return { ok: r.ok, d: d }; });
+          })
+          .then(function (res) {
+            if (!res.ok || !res.d.ok) {
+              openInfoModal("启动参数 · " + card.dataset.short,
+                            res.d.error || "没有通过平台启动的记录");
+              return;
+            }
+            const rec = res.d.record || {};
+            const fmt = rec.fileType === 1 ? "EXCEL"
+              : (rec.fileType === 0 ? "NDA" : "—");
+            const started = rec.started_at
+              ? new Date(rec.started_at).toLocaleString() : "—";
+            const lines = [
+              "通道：" + (rec.channel || ch),
+              "启动时间：" + started,
+              "测试号：" + (card.dataset.test || "—"),
+              "工步文件：" + (rec.stepFile || "—"),
+              "电池条码：" + (rec.barcode || "—"),
+              "电池批号：" + (rec.batch || "—"),
+              "创建者：" + (rec.creator || "—"),
+              "备注：" + (rec.note || "—"),
+              "活性物质：" + (rec.mass ? rec.mass + " mg" : "—"),
+              "标称比容量：" + (rec.capacity ? rec.capacity + " mAh/g" : "—"),
+              "倍率模式：" + (rec.rateMode ? "是" : "否"),
+              "备份目录：" + (rec.backupDir || "—"),
+              "备份格式：" + fmt
+            ];
+            openInfoModal("启动参数 · " + card.dataset.short, lines.join("\n"));
+          })
+          .catch(function (e) {
+            openInfoModal("启动参数 · " + card.dataset.short,
+                          "读取失败：" + e.message);
+          });
       }
 
       function bindCard(card) {
@@ -665,6 +826,10 @@
           if (it.dataset.href) location.href = it.dataset.href;
         } else if (kind === "start") {
           if (it.dataset.href) location.href = it.dataset.href;
+        } else if (kind === "stop") {
+          askStop(card);
+        } else if (kind === "params") {
+          showStartParams(card);
         } else if (kind === "low") {
           askLow(card, it.dataset.act, it.dataset.label);
         }
@@ -711,6 +876,7 @@
         if (e.key === "Escape") { e.preventDefault(); closeModal(true); return; }
         if (e.key === "Tab") {
           e.preventDefault();
+          if (infoMode || confirmBtn.hidden) { cancelBtn.focus(); return; }
           if (document.activeElement === cancelBtn) confirmBtn.focus();
           else cancelBtn.focus();
         }

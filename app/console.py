@@ -50,6 +50,7 @@ from make_share import first_cycle_outlier_ratio
 from neware_client import STEPTYPE_NAMES
 import grid_live
 import control_queue
+import startstop_queue
 from probe import soh_preview, bucket_finished, RETENTION_BASELINE_CYCLE   # 口径都出自 probe
 import agent_client
 import agent_health       # 助手健康检查（只读；页面上的「助手正常/异常」用它）
@@ -1232,6 +1233,60 @@ class Handler(BaseHTTPRequestHandler):
             return
         self._json({"ok": True, "id": req["id"], "msg": "已提交，等待采集器执行"})
 
+    # -- 启动/停止：独立高风险队列（默认未使能） ---------------------------
+
+    def _serve_startstop_config(self):
+        self._json({
+            "enabled": startstop_queue.is_enabled(),
+            "channels": list(startstop_queue.CHANNELS),
+            "actions": list(startstop_queue.ACTIONS),
+            "expires_after_s": startstop_queue.EXPIRES_AFTER_S,
+            "defaultRoot": ui_start.DEFAULT_TEMPLATE_DIR,
+        })
+
+    def _serve_startstop_result(self, rid: str):
+        result = startstop_queue.status(Path(self.data_dir), rid)
+        if result is None:
+            self._json({"ok": False, "error": "没有这个设备命令请求"}, 404)
+            return
+        self._json(result)
+
+    def _serve_startparams(self, channel: str):
+        ch = str(channel or "").strip()
+        if ch not in startstop_queue.CHANNELS:
+            self._json({"ok": False, "error": "通道无效"}, 400)
+            return
+        record = startstop_queue.read_start(Path(self.data_dir), ch)
+        if record is None:
+            self._json({"ok": False, "error": "没有通过平台启动的记录"}, 404)
+            return
+        self._json({"ok": True, "record": record})
+
+    def _serve_startstop_submit(self):
+        """只写设备命令队列；这个进程不连接 BTS。"""
+        try:
+            n = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            n = 0
+        if n <= 0 or n > 8192:
+            self._json({"ok": False, "error": "请求体必须是 8KB 以内的 JSON"}, 400)
+            return
+        try:
+            payload = json.loads(self.rfile.read(n).decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            self._json({"ok": False, "error": "请求不是合法 JSON"}, 400)
+            return
+        client = self.client_address[0] if self.client_address else "unknown"
+        try:
+            req = startstop_queue.submit(Path(self.data_dir), payload, client=client)
+        except startstop_queue.StartStopBusy as exc:
+            self._json({"ok": False, "error": str(exc)}, 429)
+            return
+        except startstop_queue.StartStopError as exc:
+            self._json({"ok": False, "error": str(exc)}, 403)
+            return
+        self._json({"ok": True, "id": req["id"], "msg": "已提交，等待采集器执行"})
+
     # -- 东华运行台：同源代理 8095 SPA（HTTPS 平台里不嵌入 HTTP 页面） --------
 
     def _serve_donghua_frame(self):
@@ -1713,6 +1768,12 @@ class Handler(BaseHTTPRequestHandler):
             self._serve_control_config()
         elif path == "/neware/grid/api/control/result":
             self._serve_control_result(q.get("id", ""))
+        elif path == "/neware/grid/api/startstop/config":
+            self._serve_startstop_config()
+        elif path == "/neware/grid/api/startstop/result":
+            self._serve_startstop_result(q.get("id", ""))
+        elif path == "/neware/grid/api/startparams":
+            self._serve_startparams(q.get("channel", ""))
         elif path == "/neware/reports":
             # ★ 报告页：列出共享目录里已有的产物（只读，不生成任何东西）。
             self._send(ui_ai.render_reports(self.data_dir, self.share_dir))
@@ -1897,6 +1958,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if u0.path == "/neware/grid/api/control":
             self._serve_control_submit()
+            return
+        if u0.path == "/neware/grid/api/startstop":
+            self._serve_startstop_submit()
             return
         if u0.path == DH_WORK_PREFIX + "/start":
             self._serve_donghua_start()

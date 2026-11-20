@@ -214,6 +214,7 @@ class GridTests(unittest.TestCase):
         import collector
         import control_queue
         import grid_live
+        import startstop_queue
 
         expected = ("27-188-10-1", "27-188-10-2", "27-188-10-3",
                     "27-188-10-4", "27-188-10-5", "27-188-10-6",
@@ -221,6 +222,7 @@ class GridTests(unittest.TestCase):
         self.assertEqual(tuple(collector.WATCH_CHANNELS.split(",")), expected)
         self.assertEqual(tuple(grid_live.LIVE_CHANNELS), expected)
         self.assertEqual(tuple(control_queue.CONTROL_CHANNELS), expected)
+        self.assertEqual(tuple(startstop_queue.CHANNELS), expected)
         self.assertEqual(tuple(web.CHANNEL_LIST), expected)
         self.assertEqual(len(grid_live.LIVE_CHANNELS), 8)
         self.assertEqual(len(control_queue.CONTROL_CHANNELS), 8)
@@ -251,11 +253,20 @@ class GridPageContractTests(unittest.TestCase):
         self.assertNotIn("能量 ENG", self.src)
 
     def test_start_links_to_config_page_stop_deferred(self):
-        # S2 只接“启动配置页”跳转；真正下发 start/stop 仍留给 S3。
+        # 启动走 S2 配置页；停止走独立设备命令队列；暂停/接续仍留“下一期”
         self.assertIn("/neware/grid/start?channel=", self.src)
+        self.assertIn("/neware/grid/api/startstop", self.src)
         self.assertIn("下一期", self.src)
         self.assertNotIn("ctlAsk(ch, 'start'", self.src)
         self.assertNotIn("ctlAsk(ch, 'stop'", self.src)
+
+    def test_stop_uses_high_risk_queue(self):
+        for token in ("askStop", "startstopAsk", "startstopEnabled",
+                      "expectedTestId", "startstopPoll"):
+            self.assertIn(token, self.src)
+        for token in ("启动参数…", "/neware/grid/api/startparams",
+                      "showStartParams", "openInfoModal"):
+            self.assertIn(token, self.src)
 
 
 class StartPageTests(unittest.TestCase):
@@ -314,7 +325,8 @@ class StartPageTests(unittest.TestCase):
         self.assertIn("不能再次启动", body)
         self.assertIn('data-blocked="1"', body)
         self.assertIn('id="startBtn"', body)
-        self.assertIn("下一期", body)
+        self.assertIn("确认启动", body)
+        self.assertIn("未使能", body)
         self.assertEqual(body.count('class="step-panel"'), 4)
         for token in ("工步号", "工步名称", "截止倍率(C)", "电池条码", "备份目录", "确认启动"):
             self.assertIn(token, body)
@@ -325,10 +337,10 @@ class StartPageTests(unittest.TestCase):
         self.assertIn("已停止", body)
         self.assertIn('data-blocked="0"', body)
         self.assertNotIn("不能再次启动", body)
-        # S3 前按钮仍禁用
+        # 未使能时按钮仍禁用（S3 的队列默认关闭）
         start_tag = body.split('id="startBtn"', 1)[1].split(">", 1)[0]
         self.assertIn("disabled", start_tag)
-        self.assertIn("下一期", body)
+        self.assertIn("确认启动（未使能）", body)
         # hidden 属性必须真的隐藏按钮（.btn 的 display 会盖掉浏览器默认样式）
         self.assertIn(".btn[hidden]{display:none}", body)
 
@@ -345,19 +357,31 @@ class StartPageTests(unittest.TestCase):
         self.assertNotIn("<aside class='famside'>", body)
         self.assertIn('href="/neware/grid"', body)
 
-    def test_no_device_calls_or_upload(self):
+    def test_queue_submit_not_direct_device_call(self):
         self.write_snapshot({"27-188-10-7": "stop"})
         body = self.render("10-7")
-        for token in ("fetch(", "XMLHttpRequest", "/api/start", "ctlAsk", "confirm("):
+        for token in ("XMLHttpRequest", "/api/channels/", "client.start",
+                      "ctlAsk", "window.confirm("):
             self.assertNotIn(token, body)
-        # 真实解析在浏览器里做；文件不上传
+        # 真实解析在浏览器里做；启动只提交队列，不直连设备
         self.assertIn("DOMParser", body)
         self.assertIn("parseStepXml", body)
         self.assertIn("await file.text()", body)
         self.assertIn("不上传", body)
+        self.assertIn("/neware/grid/api/startstop", body)
         self.assertIn("恒流充电", body)
         self.assertIn("电流(mA)", body)
         self.assertIn("容量(mAh)", body)
+
+    def test_start_page_has_high_risk_queue_ui(self):
+        body = self.render("10-7")
+        for token in ('id="bRoot"', 'id="startCtl"', "startstopInit",
+                      "startAsk", "startmodal", "缺少 .startstop_enabled",
+                      "batch: state.batch", "rateMode:"):
+            self.assertIn(token, body)
+        # 起始工步来自 XML，不再让页面伪造一个可编辑值
+        self.assertIn('id="metaStart"', body)
+        self.assertNotIn('id="startStep"', body)
 
     def test_table_units_match_real_schema(self):
         body = self.render("10-7")

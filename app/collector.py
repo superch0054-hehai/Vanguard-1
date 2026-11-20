@@ -71,6 +71,7 @@ from neware_client import (
 from probe import soh_preview
 import grid_live
 import control_queue
+import startstop_queue
 
 # ★ 本项目 8 路专属通道：10-1~10-4 是实验数据（1/2 长循环、3/4 倍率），10-5~10-8 是专属/控制通道。
 # ⚠️ 2026-10-03 踩过：手动跑 `--incremental-now` 没带 `--channels`，旧默认是
@@ -1610,6 +1611,184 @@ class Collector:
             "error": error,
         }
 
+    # -- 启动/停止设备命令（高风险，独立队列） -----------------------------
+
+    @staticmethod
+    def _row_key(row: dict[str, Any]) -> str:
+        return "-".join(str(row.get(k)) for k in
+                        ("devtype", "devid", "subdevid", "chlid"))
+
+    def startstop_pass(self, max_items: int = 1) -> int:
+        """执行启动/停止队列。本地闸 + 设备闸，全程只用 self.client。
+
+        与低风险 `control_pass` 分开：start/stop 会改变测试本身，
+        过期时间、审计文件、结果目录都独立。
+        """
+        requests = startstop_queue.pending_requests(self.root)
+        if not requests:
+            return 0
+        if self.cfg.dry_run:
+            for req in requests:
+                result = self._startstop_result(req, "refused", ok=False,
+                                                error="dry-run：设备命令不执行")
+                self._startstop_finish(req, result)
+                self._startstop_audit("refused", req, reason="dry-run")
+            return len(requests)
+        if self.client is None:
+            return 0
+
+        handled = 0
+        for req in requests:
+            if handled >= max_items:
+                break
+            if (req.get("_invalid")
+                    or req.get("channel") not in startstop_queue.CHANNELS
+                    or req.get("action") not in startstop_queue.ACTIONS):
+                reason = str(req.get("_invalid") or "通道或动作不在白名单")
+                result = self._startstop_result(req, "refused", ok=False, error=reason)
+                self._startstop_finish(req, result)
+                self._startstop_audit("refused", req, reason=reason)
+                handled += 1
+                continue
+            if not startstop_queue.is_enabled():
+                result = self._startstop_result(
+                    req, "refused", ok=False, error="启动/停止未使能")
+                self._startstop_finish(req, result)
+                self._startstop_audit("refused", req, reason="not enabled")
+                handled += 1
+                continue
+            if startstop_queue.is_expired(req):
+                result = self._startstop_result(
+                    req, "expired", ok=False,
+                    error=f"请求已超过 {startstop_queue.EXPIRES_AFTER_S} 秒，作废")
+                self._startstop_finish(req, result)
+                self._startstop_audit("expired", req)
+                handled += 1
+                continue
+
+            self._startstop_audit("requested", req)
+            try:
+                assert self.client is not None
+                ch = parse_channel(str(req["channel"]))
+                if req["action"] == "start":
+                    acks = self._startstop_start(ch, req)
+                else:
+                    acks = self._startstop_stop(ch, req)
+                ok = bool(acks) and all(row.get("ok") for row in acks)
+                result = self._startstop_result(
+                    req, "done", ok=ok, ack=acks,
+                    error=None if ok else "设备回包为 false")
+                self._startstop_audit("executed", req, ok=ok)
+            except startstop_queue.StartStopError as exc:
+                result = self._startstop_result(
+                    req, "refused", ok=False, error=str(exc)[:300])
+                self._startstop_audit("refused", req, reason=result["error"])
+            except NewareError as exc:
+                # 协议层 assert_startable 的拒绝也是 refused；通讯错误才是 failed。
+                state = "refused" if "拒绝启动" in str(exc) else "failed"
+                result = self._startstop_result(
+                    req, state, ok=False,
+                    error=f"{type(exc).__name__}: {exc}"[:300])
+                self._startstop_audit(state, req, error=result["error"])
+                if state == "failed":
+                    self._degrade(f"设备命令 {req.get('action')} 通讯失败")
+            except Exception as exc:  # noqa: BLE001
+                result = self._startstop_result(
+                    req, "failed", ok=False,
+                    error=f"{type(exc).__name__}: {exc}"[:300])
+                self._startstop_audit("failed", req, error=result["error"])
+
+            if req["action"] == "start" and result.get("ok"):
+                try:
+                    startstop_queue.record_start(self.root, req)
+                except Exception as exc:      # noqa: BLE001
+                    log(f"启动参数记录失败（{req.get('id')}）：{exc}", "ERROR")
+
+            self._startstop_finish(req, result)
+            handled += 1
+
+        startstop_queue.prune_results(self.root)
+        return handled
+
+    def _startstop_start(self, ch: Any, req: dict[str, Any]) -> list[dict[str, Any]]:
+        rows = [r for r in self.client.parse_status(self.client.getchlstatus([ch]))
+                if self._row_key(r) == req["channel"]]
+        if len(rows) != 1:
+            raise startstop_queue.StartStopError("无法确认目标通道的状态，拒绝启动")
+        status = str(rows[0].get("status") or "").lower()
+        if status not in ("finish", "stop", "protect"):
+            raise startstop_queue.StartStopError(
+                f"通道状态为 {status or 'unknown'}，只允许在 finish/stop/protect 启动")
+        backup = None
+        if req.get("backupDir"):
+            backup = {"backupdir": req["backupDir"],
+                      "filetype": int(req.get("fileType") or 0)}
+        response = self.client.start([(ch, req["stepFile"], req["barcode"])],
+                                     backup=backup)
+        acks = [r for r in NewareClient.parse_ack(response)
+                if r.get("tag") == "start" and self._row_key(r) == req["channel"]]
+        if not acks:
+            raise startstop_queue.StartStopError("设备没有返回 start 回执")
+        return [{"tag": r.get("tag"), "ack": r.get("ack"), "ok": r.get("ok")}
+                for r in acks]
+
+    def _startstop_stop(self, ch: Any, req: dict[str, Any]) -> list[dict[str, Any]]:
+        rows = [r for r in self.client.parse_status(self.client.getchlstatus([ch]))
+                if self._row_key(r) == req["channel"]]
+        if len(rows) != 1:
+            raise startstop_queue.StartStopError("无法确认目标通道的状态，拒绝停止")
+        status = str(rows[0].get("status") or "").lower()
+        if status not in ("working", "pause"):
+            raise startstop_queue.StartStopError(
+                f"通道状态为 {status or 'unknown'}，只有 working/pause 允许停止")
+        tests = [r for r in self.client.parse_inquiredf(self.client.inquiredf([ch]))
+                 if self._row_key(r) == req["channel"]]
+        expected = str(req.get("expectedTestId") or "")
+        if len(tests) != 1 or not expected or \
+                str(tests[0].get("testid") or "") != expected:
+            raise startstop_queue.StartStopError("测试号已变化或无法确认，请刷新页面后重试")
+        response = self.client.stop([ch])
+        acks = [r for r in NewareClient.parse_ack(response)
+                if r.get("tag") == "stop" and self._row_key(r) == req["channel"]]
+        if not acks:
+            raise startstop_queue.StartStopError("设备没有返回 stop 回执")
+        return [{"tag": r.get("tag"), "ack": r.get("ack"), "ok": r.get("ok")}
+                for r in acks]
+
+    def _startstop_finish(self, req: dict[str, Any],
+                          result: dict[str, Any]) -> None:
+        try:
+            startstop_queue.finish_request(self.root, req, result)
+        except Exception as exc:      # noqa: BLE001
+            log(f"设备命令结果写入失败（请求 {req.get('id')}）：{exc}", "ERROR")
+
+    @staticmethod
+    def _startstop_audit(event: str, req: dict[str, Any], **detail: Any) -> None:
+        try:
+            startstop_queue.audit(event, req, **detail)
+        except Exception as exc:      # noqa: BLE001
+            log(f"设备命令审计写入失败（{event} / {req.get('id')}）：{exc}", "ERROR")
+
+    @staticmethod
+    def _startstop_result(req: dict[str, Any], state: str, *, ok: bool,
+                          ack: list[dict[str, Any]] | None = None,
+                          error: str | None = None) -> dict[str, Any]:
+        return {
+            "id": req.get("id"),
+            "channel": req.get("channel"),
+            "action": req.get("action"),
+            "state": state,
+            "ok": ok,
+            "ack": ack or [],
+            "executed_at": datetime.now().isoformat(timespec="seconds"),
+            "created_at": req.get("created_at"),
+            "expires_after_s": (req.get("expires_after_s")
+                                or startstop_queue.EXPIRES_AFTER_S),
+            "source": req.get("source"),
+            "client": req.get("client"),
+            "error": error,
+        }
+
     # -- 心跳 -------------------------------------------------------------
 
     def _write_heartbeat(self, statuses: dict[str, str]) -> None:
@@ -1692,6 +1871,8 @@ class Collector:
                         next_live = float("inf")
                 # 低风险控制：排在 live 之后、同一个设备连接串行执行。
                 self.control_pass()
+                # 启动/停止：独立队列、独立审计；同样串行执行。
+                self.startstop_pass()
                 if self.cfg.once:
                     log("--once：本轮结束，退出")
                     return 0

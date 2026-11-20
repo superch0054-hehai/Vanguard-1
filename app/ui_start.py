@@ -143,9 +143,27 @@ CSS = """
 .startpage .startbar{position:sticky;bottom:0;display:flex;align-items:center;
   justify-content:space-between;gap:12px;flex-wrap:wrap;margin-top:16px;padding:12px 0;
   border-top:1px solid var(--line);background:var(--bg)}
-.startpage .startbar-sum{font-size:12.5px;color:var(--mut);min-width:0;overflow:hidden;
-  text-overflow:ellipsis;white-space:nowrap}
+.startpage .startbar-sum{display:flex;flex-direction:column;gap:2px;font-size:12.5px;
+  color:var(--mut);min-width:0;overflow:hidden}
+.startpage .startbar-sum #startSummary{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.startpage .startbar-sum #startCtl{font-size:11.5px;color:var(--warn);line-height:1.4}
 .startpage .startbar-actions{display:flex;gap:8px;flex-wrap:wrap}
+.startmodal{position:fixed;inset:0;z-index:130;display:grid;place-items:center;
+  padding:16px;color:var(--fg)}
+.startmodal[hidden]{display:none}
+.startmodal-back{position:absolute;inset:0;background:rgba(11,45,69,.42)}
+.startmodal-card{position:relative;width:min(420px,100%);background:var(--panel);
+  border:1px solid var(--line);border-radius:14px;box-shadow:0 8px 24px rgba(11,45,69,.18);
+  padding:20px 22px}
+.startmodal-card h2{margin:0 0 8px;font-size:17px;color:var(--ink)}
+.startmodal-card p{margin:0 0 10px;font-size:13px;color:var(--mut);line-height:1.65}
+.startmodal .check{display:flex;align-items:center;gap:6px;font-size:13px;margin:10px 0 0}
+.startmodal-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:14px}
+.startmodal-actions button{border-radius:7px;padding:8px 14px;font:inherit;
+  font-size:13px;cursor:pointer}
+.startmodal-actions .btn-secondary{border:1px solid var(--line);background:var(--panel);color:var(--fg)}
+.startmodal-actions .btn-primary{border:1px solid var(--accent);background:var(--accent);color:#fff}
+.startmodal-actions button:disabled{opacity:.55;cursor:not-allowed}
 @media(max-width:900px){
   .startpage .split{grid-template-columns:1fr}
   .startpage .review{grid-template-columns:1fr}
@@ -282,12 +300,18 @@ function parseStepXml(text) {
   const prevBtn = document.getElementById("prevBtn");
   const nextBtn = document.getElementById("nextBtn");
   const startBtn = document.getElementById("startBtn");
+  const startCtl = document.getElementById("startCtl");
   const summary = document.getElementById("startSummary");
   const page = document.querySelector(".startpage");
+  const fullChannel = page.dataset.channel;
   const blocked = page.dataset.blocked === "1";
   let current = 0;
-  const state = { file: "", parsed: null, startStep: "1",
-                  barcode: "", batch: "", creator: "", dir: "", fmt: "NDA" };
+  let startstopEnabled = false;
+  let startBusy = false;
+  let startDone = false;
+  const state = { file: "", parsed: null,
+                  barcode: "", batch: "", creator: "", dir: "", fmt: "NDA",
+                  root: document.getElementById("bRoot").value.trim() };
 
   function show(i) {
     current = Math.max(0, Math.min(panels.length - 1, i));
@@ -301,6 +325,7 @@ function parseStepXml(text) {
     nextBtn.hidden = last;
     startBtn.hidden = !last;
     nextBtn.disabled = !state.parsed;
+    refreshStartBtn();
     if (last) review();
     summary.textContent = chShort + " · " + (state.file || "未选工步文件")
       + (state.parsed ? " · " + state.parsed.steps.length + " 步" : "");
@@ -315,7 +340,8 @@ function parseStepXml(text) {
     setText("rChannel", chShort + " · " + chState);
     setText("rFile", state.file || "—");
     setText("rSteps", state.parsed ? state.parsed.steps.length + " 步" : "—");
-    setText("rStart", state.startStep || "—");
+    setText("rStart", state.parsed && state.parsed.meta.startStep
+      ? state.parsed.meta.startStep : "—");
     setText("rBarcode", state.barcode || "—");
     setText("rBatch", state.batch || "—");
     setText("rCreator", state.creator || "—");
@@ -325,6 +351,7 @@ function parseStepXml(text) {
       [!blocked, blocked ? "通道当前不可启动：" + chReason : "通道状态可启动"],
       [!!state.parsed, state.parsed ? "已解析工步文件（" + state.parsed.steps.length + " 步）" : "未选择/未解析工步文件"],
       [!!state.barcode, state.barcode ? "已填电池条码" : "电池条码未填"],
+      [rootOk(), rootOk() ? "工步根目录有效" : "工步根目录无效"],
       [!!state.dir, state.dir ? "已填备份目录" : "备份目录未填"]
     ];
     const box = document.getElementById("rChecks");
@@ -349,6 +376,46 @@ function parseStepXml(text) {
     setText("metaCreator", meta.creator);
     setText("metaPN", meta.pn);
     setText("metaCap", meta.specificCap);
+    setText("metaStart", meta.startStep);
+  }
+
+  function rootValue() {
+    let v = state.root;
+    const sep = String.fromCharCode(92);
+    while (v.endsWith("/") || v.endsWith(sep)) v = v.slice(0, -1);
+    return v;
+  }
+  function rootOk() {
+    const v = rootValue();
+    return /^[A-Za-z]:/.test(v) && v.charAt(2) === String.fromCharCode(92);
+  }
+  function filePath() {
+    return rootValue() + String.fromCharCode(92) + state.file;
+  }
+  function setCtl(text) { startCtl.textContent = text || ""; }
+
+  function canStart() {
+    return startstopEnabled && !blocked && !!state.parsed && !!state.barcode
+      && rootOk() && !startBusy && !startDone;
+  }
+
+  function refreshStartBtn() {
+    startBtn.disabled = !canStart();
+    startBtn.textContent = startstopEnabled
+      ? (startBusy ? "提交中…" : (startDone ? "已提交" : "确认启动"))
+      : "确认启动（未使能）";
+    startBtn.title = startstopEnabled ? "" : "启动/停止未使能：缺少 .startstop_enabled";
+  }
+
+  async function startstopInit() {
+    try {
+      const r = await fetch("/neware/grid/api/startstop/config", {cache: "no-store"});
+      const cfg = await r.json();
+      startstopEnabled = Boolean(cfg.enabled);
+    } catch (e) {
+      startstopEnabled = false;
+    }
+    refreshStartBtn();
   }
 
   function renderSteps(parsed) {
@@ -389,9 +456,10 @@ function parseStepXml(text) {
   tabs.forEach(function (t, i) { t.addEventListener("click", function () { show(i); }); });
   prevBtn.addEventListener("click", function () { show(current - 1); });
   nextBtn.addEventListener("click", function () { show(current + 1); });
-  document.getElementById("startStep").addEventListener("input", function (e) {
-    state.startStep = e.target.value;
+  document.getElementById("bRoot").addEventListener("input", function (e) {
+    state.root = e.target.value.trim();
     if (current === panels.length - 1) review();
+    refreshStartBtn();
   });
 
   /* 文件选择：HTTPS 用 showDirectoryPicker；HTTP 8091 退到 webkitdirectory。
@@ -447,15 +515,12 @@ function parseStepXml(text) {
       if (!file) throw new Error("读不到文件内容");
       const parsed = parseStepXml(await file.text());
       state.parsed = parsed;
+      startDone = false;
+      setCtl("");
       renderSteps(parsed);
       renderMeta(parsed.meta);
       setText("stepSub", parsed.steps.length +
         " 个工步 · 只读预览 · 浏览器本地解析 · 不上传");
-      const start = document.getElementById("startStep");
-      start.max = String(parsed.steps.length);
-      const s = Number(parsed.meta.startStep);
-      start.value = String(s >= 1 && s <= parsed.steps.length ? s : 1);
-      state.startStep = start.value;
     } catch (e) {
       showParseError(e && e.message ? e.message : "解析失败");
     }
@@ -499,6 +564,7 @@ function parseStepXml(text) {
       el.addEventListener("input", function () {
         state[pair[1]] = el.value.trim();
         if (current === panels.length - 1) review();
+        if (pair[1] === "barcode") refreshStartBtn();
       });
     });
   document.querySelectorAll('input[name="ffmt"]').forEach(function (el) {
@@ -508,6 +574,122 @@ function parseStepXml(text) {
     });
   });
 
+  const startModal = document.createElement("div");
+  startModal.className = "startmodal";
+  startModal.hidden = true;
+  startModal.innerHTML =
+    '<div class="startmodal-back" data-close></div>' +
+    '<div class="startmodal-card" role="dialog" aria-modal="true" aria-labelledby="smTitle">' +
+    '<h2 id="smTitle"></h2><p id="smBody"></p>' +
+    '<label class="check"><input type="checkbox" id="smReady"> 已装好样品，可以启动</label>' +
+    '<div class="startmodal-actions">' +
+    '<button class="btn btn-secondary" type="button" data-close>取消</button>' +
+    '<button class="btn btn-primary" type="button" id="smConfirm" disabled>确认启动</button>' +
+    "</div></div>";
+  document.body.appendChild(startModal);
+  const smReady = startModal.querySelector("#smReady");
+  const smConfirm = startModal.querySelector("#smConfirm");
+
+  function closeStartModal() { startModal.hidden = true; }
+
+  function openStartModal() {
+    if (!canStart()) return;
+    document.getElementById("smTitle").textContent = "确认启动 " + chShort + "？";
+    document.getElementById("smBody").textContent =
+      state.file + " · " + state.barcode + (state.dir ? " · 备份到 " + state.dir : "");
+    smReady.checked = false;
+    smConfirm.disabled = true;
+    startModal.hidden = false;
+    smReady.focus();
+  }
+
+  function openStartModalOrWarn() {
+    if (!startstopEnabled) {
+      setCtl("启动/停止未使能：缺少 .startstop_enabled");
+      return;
+    }
+    openStartModal();
+  }
+
+  startBtn.addEventListener("click", openStartModalOrWarn);
+  startModal.addEventListener("click", function (e) {
+    if (e.target.closest("[data-close]")) closeStartModal();
+  });
+  startModal.addEventListener("keydown", function (e) {
+    if (e.key === "Escape") { e.preventDefault(); closeStartModal(); }
+  });
+  smReady.addEventListener("change", function () {
+    smConfirm.disabled = !smReady.checked;
+  });
+  smConfirm.addEventListener("click", function () {
+    closeStartModal();
+    startAsk();
+  });
+
+  async function startAsk() {
+    startBusy = true;
+    setCtl("已提交，等待采集器执行…");
+    refreshStartBtn();
+    try {
+      const body = {
+        channel: fullChannel,
+        action: "start",
+        stepFile: filePath(),
+        barcode: state.barcode,
+        batch: state.batch,
+        creator: state.creator,
+        note: document.getElementById("bNote").value.trim(),
+        mass: document.getElementById("bMass").value.trim(),
+        capacity: document.getElementById("bCap").value.trim(),
+        rateMode: document.getElementById("bRate").checked,
+        confirm: true,
+        confirmChannel: fullChannel
+      };
+      if (state.dir) {
+        body.backupDir = state.dir;
+        body.fileType = state.fmt;
+      }
+      const r = await fetch("/neware/grid/api/startstop", {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify(body)
+      });
+      const d = await r.json();
+      if (!r.ok || !d.ok) throw new Error(d.error || "提交失败");
+      await startPoll(d.id);
+    } catch (e) {
+      setCtl("提交失败：" + e.message);
+    } finally {
+      startBusy = false;
+      refreshStartBtn();
+    }
+  }
+
+  async function startPoll(id) {
+    for (let i = 0; i < 150; i++) {
+      await new Promise(function (resolve) { setTimeout(resolve, 2000); });
+      const r = await fetch("/neware/grid/api/startstop/result?id=" +
+                            encodeURIComponent(id), {cache: "no-store"});
+      if (!r.ok) continue;
+      const d = await r.json();
+      if (d.state === "queued") {
+        setCtl("已提交，等待采集器执行…");
+        continue;
+      }
+      if (d.state === "done") {
+        startDone = Boolean(d.ok);
+        setCtl(d.ok ? "设备确认启动" : "设备确认失败：" + (d.error || ""));
+        return;
+      }
+      const prefix = {expired: "请求已过期", refused: "请求被拒绝",
+                      failed: "执行失败"}[d.state] || "未完成";
+      setCtl(prefix + "：" + (d.error || ""));
+      return;
+    }
+    setCtl("300 秒内没有拿到结果；请求已过期，可重新提交。");
+  }
+
+  startstopInit();
   show(0);
 })();
 """
@@ -633,9 +815,11 @@ def render_start(root: Path, channel: Any) -> bytes:
           <span>创建者 <b id="metaCreator">—</b></span>
           <span>PN <b id="metaPN">—</b></span>
           <span>标称比容量 <b id="metaCap">—</b> mAh/g</span>
-          <span class="grow"></span>
-          <label class="check" for="startStep">起始工步
-            <input class="input" id="startStep" type="number" value="1" min="1" style="width:80px"></label>
+          <span>起始工步 <b id="metaStart">—</b></span>
+        </div>
+        <div class="field" style="margin-top:10px">
+          <label for="bRoot">工步根目录（BTS 主机）</label>
+          <input class="input" id="bRoot" value="{html.escape(DEFAULT_TEMPLATE_DIR)}" autocomplete="off">
         </div>
       </div>
     </div>
@@ -725,12 +909,15 @@ def render_start(root: Path, channel: Any) -> bytes:
   </section>
 
   <div class="startbar">
-    <div class="startbar-sum" id="startSummary">{html.escape(short)} · 未选工步文件</div>
+    <div class="startbar-sum">
+      <span id="startSummary">{html.escape(short)} · 未选工步文件</span>
+      <span id="startCtl" role="status"></span>
+    </div>
     <div class="startbar-actions">
       <button class="btn btn-secondary" type="button" id="prevBtn" disabled>上一步</button>
       <button class="btn btn-primary" type="button" id="nextBtn" disabled>下一步</button>
       <button class="btn btn-primary" type="button" id="startBtn" hidden disabled
-              title="启动接口下一期上线（S3）">确认启动（下一期）</button>
+              title="启动/停止未使能">确认启动（未使能）</button>
     </div>
   </div>
 </div>

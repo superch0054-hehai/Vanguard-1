@@ -399,8 +399,8 @@ def test_routes() -> int:
         c.ok("<div class='famwrap'>" not in start_page
              and "<aside class='famside'>" not in start_page,
              "★★ 启动页是任务页，无侧栏")
-        c.ok('id="startBtn"' in start_page and "下一期" in start_page,
-             "★ S3 前确认启动按钮禁用")
+        c.ok('id="startBtn"' in start_page and "确认启动（未使能）" in start_page,
+             "★ 设备命令未使能时确认启动按钮禁用")
         code_bad, bad = get(base + "/neware/grid/start?channel=10-9")
         c.ok(code_bad == 400 and "通道参数无效" in bad,
              "★★ 非法通道参数返回 400，不误开启动页", str(code_bad))
@@ -481,6 +481,42 @@ def test_routes() -> int:
         code11, ctlres = get(
             base + "/neware/grid/api/control/result?id=20990101-000000-aaaaaa")
         c.ok(code11 == 404, "★ 结果不存在返回 404，不造状态", str(code11))
+        code_ss, sscfg = get(base + "/neware/grid/api/startstop/config")
+        try:
+            _ss = json.loads(sscfg)
+        except Exception:
+            _ss = {}
+        c.ok(code_ss == 200 and _ss.get("enabled") is False
+             and _ss.get("channels") == ["27-188-10-1", "27-188-10-2",
+                                          "27-188-10-3", "27-188-10-4",
+                                          "27-188-10-5", "27-188-10-6",
+                                          "27-188-10-7", "27-188-10-8"]
+             and _ss.get("expires_after_s") == 300
+             and "StepManager" in (_ss.get("defaultRoot") or ""),
+             "★ 启动/停止配置：默认未使能、8 路、300 秒过期", sscfg[:160])
+        ss_req = urllib.request.Request(
+            base + "/neware/grid/api/startstop",
+            data=json.dumps({
+                "channel": "27-188-10-7", "action": "start", "confirm": True,
+                "confirmChannel": "27-188-10-7",
+                "stepFile": r"D:\Program Files\NEWARE\BTSClient80\StepManager\Template\a.xml",
+                "barcode": "HH-1"}).encode("utf-8"),
+            headers={"Content-Type": "application/json"}, method="POST")
+        try:
+            rss = urllib.request.urlopen(ss_req, timeout=5)
+            c.ok(rss.status in (400, 403), "★ 未使能时启动提交被拒", str(rss.status))
+        except urllib.error.HTTPError as e:
+            c.ok(e.code in (400, 403), "★ 未使能时启动提交被拒", str(e.code))
+        code_ss2, ssres = get(
+            base + "/neware/grid/api/startstop/result?id=20990101-000000-aaaaaa")
+        c.ok(code_ss2 == 404, "★ 设备命令结果不存在返回 404", str(code_ss2))
+        code_sp, sp = get(
+            base + "/neware/grid/api/startparams?channel=27-188-10-7")
+        c.ok(code_sp == 404 and "没有通过平台启动的记录" in sp,
+             "★ 没有启动记录时返回 404，不造参数", str(code_sp))
+        code_sp2, _sp2 = get(
+            base + "/neware/grid/api/startparams?channel=27-188-10-9")
+        c.ok(code_sp2 == 400, "★ 启动参数接口拒绝白名单外通道", str(code_sp2))
         c.ok("initControlMenu" in grid and "contextmenu" in grid
              and 'role="menuitem"' in grid and "ch-more" in grid
              and "ch-ctl" in grid and "ctlState" in grid,
@@ -493,7 +529,7 @@ def test_routes() -> int:
         c.ok("下一期" in grid and "/neware/grid/start?channel=" in grid
              and "ctlAsk(ch, 'start'" not in grid
              and "window.confirm(" not in grid,
-             "★ 启动跳 S2 配置页；停止/暂停/接续置灰（下一期），确认用页内对话框")
+             "★ 启动跳配置页；停止走设备命令队列；暂停/接续下一期")
         old_stamp = (datetime.now().astimezone()
                      - timedelta(seconds=120)).isoformat(timespec="seconds")
         grid_live.write_snapshot(DATA, fresh_rows, updated_at=old_stamp)
@@ -3364,14 +3400,14 @@ def test_data_and_reports() -> int:
              "★ 报告页也列出了正式数据集那份（两个目录都列）")
         c.ok("/report/file?" in rep, "报告页给「打开 / 下载」入口")
         # ★ 报告页自己的标题（精确串，不用 "报告页 or 历史报告" 那种弱断言）。
-        c.ok("<h1>历史报告</h1>" in rep.split("<body", 1)[-1],
-             "报告页有自己的标题（<h1>历史报告</h1>）")
+        c.ok("<h1>报告</h1>" in rep.split("<body", 1)[-1],
+             "报告页有自己的标题（<h1>报告</h1>）")
         # ★ 正式数据集那份的「打开」链接必须是**两参数**（a/b）—— 旧版只在 4 段时拼参数，
         #   这条会退回裸链 /report/file（无 a/b → 404）。
         #   这里**取页面真正渲染出来的那个 href**（而不是自己拼一个），再按它去取 ——
         #   只有这样"链接错了"才会真的红（自己拼 URL 会把错误掩过去）。
         _frow = next((r for r in rep.split("<tr>") if "正式数据集.html" in r), "")
-        _fm = re.search(r"<a href='(/report/file[^']*)' target='_blank'>▶ 打开</a>", _frow)
+        _fm = re.search(r"href=['\"](/report/file[^'\"]*)['\"][^>]*>\s*打开\s*</a>", _frow)
         _flink = (_fm.group(1).replace("&amp;", "&")) if _fm else ""
         c.ok(_flink == "/report/file?a=10-1&b=10-2",
              "★ 正式数据集那份的链接是两参数（a/b），且 & 已转义成 &amp;", repr(_flink))
