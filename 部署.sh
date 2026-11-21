@@ -15,9 +15,18 @@
 #   /home/admin/jerry/batterylab-data/  共享目录（数据/报告/报告工具副本；不改结构）
 #
 # 用法：
-#   bash 部署.sh              # 部署并刷新共享目录
+#   bash 部署.sh              # 部署（只传变更文件）并按需刷新共享目录
 #   bash 部署.sh --check      # 只核对，不写
-#   bash 部署.sh --with-tests # 先跑本地 29 套再部署
+#   bash 部署.sh --with-tests # 先跑本地 selftest 再部署
+#   bash 部署.sh --share      # 强制刷新共享目录（make_share）
+#   bash 部署.sh --no-share   # 强制跳过 make_share
+#   bash 部署.sh --dirty-ok   # 允许带未提交改动部署（默认拒绝）
+#
+# 提速要点（2026-11-22）：
+#   * 远端 md5 一次批量算（路径清单走 stdin），不再每个文件一次 SSH（旧版 131 次）；
+#   * 只 scp 缺失/内容不同的文件；全部一致时不上传；
+#   * make_share 只在共享相关内容变更时跑（盒子 /refresh 与出报告闸门可另行刷新）；
+#   * 部署前后各一次批量核对，判定口径不变（忽略行尾符）。
 set -u
 cd "$(dirname "$0")" || exit 1
 
@@ -40,13 +49,19 @@ TOOLS="$SHARE/报告工具"
 ENTRY="换通道出报告.sh"
 STAMP="$(date +%Y%m%d_%H%M%S)"
 BK="$RUNTIME_DIR/backups/deploy/_backup_${STAMP}_部署"
+T0=$SECONDS
 
 CHECK_ONLY=0
 RUN_TESTS=0
+SHARE_MODE=auto      # auto | yes | no
+DIRTY_OK=0
 for a in "$@"; do
   case "$a" in
     --check) CHECK_ONLY=1 ;;
     --with-tests) RUN_TESTS=1 ;;
+    --share) SHARE_MODE=yes ;;
+    --no-share) SHARE_MODE=no ;;
+    --dirty-ok) DIRTY_OK=1 ;;
     *) echo "未知参数：$a"; exit 2 ;;
   esac
 done
@@ -63,7 +78,17 @@ SHARE_TOOLS_PY="app/probe.py app/figures.py app/figures_mpl.py app/report_pack.p
 SINGLE_HOME_PY="compose_paragraphs.py render.py validate_paragraphs.py"
 
 die() { echo "❌ $*" >&2; exit 1; }
-step() { echo; echo "── $* ──"; }
+step() { printf '\n── %s ── [%ss]\n' "$*" "$((SECONDS - T0))"; }
+
+TMP_D="$(mktemp -d "${TMPDIR:-/tmp}/deploy.XXXXXX")" || die "mktemp 失败"
+PAIRS="$TMP_D/pairs.tsv"     # 本地文件<TAB>远端路径<TAB>显示名（比对实例，可重复）
+RHASH="$TMP_D/rhash.txt"     # 远端路径 → md5 / MISSING
+LHASH="$TMP_D/lhash.txt"     # 本地文件 → md5（忽略 \r）
+CHANGED="$TMP_D/changed.txt" # 缺失或内容不同的远端路径
+trap 'rm -rf "$TMP_D"' EXIT
+
+# 哈希表（纯 bash 比对，避免每文件起 awk/grep 子进程 —— Windows 上进程开销比计算还大）
+declare -A RH=() LH=() CHG_SET=()
 
 # ── 0. 本地自检（可选） ─────────────────────────────────────────────────────
 if [ "$RUN_TESTS" = "1" ]; then
@@ -96,40 +121,126 @@ done
 [ -n "$fixed" ] && echo "  🔧 已转 LF：$fixed" || echo "  ✅ 本地 .sh 都已是 LF"
 find app tests scripts scaffold model_ops donghua -name __pycache__ -type d -prune -exec rm -rf {} + 2>/dev/null || true
 
-lhash() { tr -d '\r' < "$1" | md5sum | cut -d' ' -f1; }
-rhash() { ssh "$BOX" "if [ -f '$1' ]; then tr -d '\r' < '$1' | md5sum | cut -d' ' -f1; fi"; }
-rexists() { ssh "$BOX" "[ -e '$1' ] && echo yes || echo no"; }
+lhash_all() {
+  cut -f1 "$PAIRS" | sort -u | PYTHONUTF8=1 python -c '
+import hashlib, sys
+for p in sys.stdin:
+    p = p.rstrip("\n")
+    try:
+        print(hashlib.md5(open(p, "rb").read().replace(b"\r", b"")).hexdigest() + "\t" + p)
+    except OSError:
+        pass' > "$LHASH" || die "本地取哈希失败"
+}
 
-# ── 2. --check ──────────────────────────────────────────────────────────────
-if [ "$CHECK_ONLY" = "1" ]; then
-  step "2. 只核对（不写）"
-  fail=0
-  check_one() {   # $1=本地文件  $2=盒子文件  $3=显示名
-    local lmd rmd
-    lmd=$(lhash "$1"); rmd=$(rhash "$2")
-    if [ -z "$rmd" ]; then printf "  ❓ %-34s 盒子上没有\n" "${3:-$1}"; fail=1
-    elif [ "$lmd" = "$rmd" ]; then printf "  ✅ %-34s %s\n" "${3:-$1}" "${lmd:0:8}"
-    else printf "  ❌ %-34s 内容不同 %s vs %s\n" "${3:-$1}" "${lmd:0:8}" "${rmd:0:8}"; fail=1
+# 一次 SSH 批量算远端 md5：stdin 每行一个远端路径，stdout 每行 "hash path" 或 "MISSING path"。
+# 路径走 stdin 而不是命令行参数，中文/空格/引号都不用转义。
+remote_hash_batch() {
+  ssh "$BOX" 'while IFS= read -r p; do
+    [ -n "$p" ] || continue
+    if [ -f "$p" ]; then
+      printf "%s %s\n" "$(tr -d "\\r" < "$p" | md5sum | cut -d" " -f1)" "$p"
+    else
+      printf "MISSING %s\n" "$p"
     fi
-  }
-  for f in $APP_PY; do [ -f "$f" ] && check_one "$f" "$APP/$(basename "$f")" "app/$(basename "$f")"; done
-  for f in $TESTS; do [ -f "$f" ] && check_one "$f" "$TESTS_DIR/$(basename "$f")" "tests/$(basename "$f")"; done
-  for f in $TEST_FIXTURES; do [ -f "$f" ] && check_one "$f" "$TESTS_DIR/fixtures/$(basename "$f")" "tests/fixtures/$(basename "$f")"; done
-  for f in $SCRIPTS; do [ -f "$f" ] && check_one "$f" "$SCRIPTS_DIR/$(basename "$f")" "scripts/$(basename "$f")"; done
-  for f in $ASSETS; do [ -f "$f" ] && check_one "$f" "$ASSETS_DIR/$(basename "$f")" "assets/$(basename "$f")"; done
-  for f in $ROOT_FILES; do [ -f "$f" ] && check_one "$f" "$LAB/$f" "$f"; done
-  for f in $SHARE_TOOLS_PY; do [ -f "$f" ] && check_one "$f" "$TOOLS/$(basename "$f")" "报告工具/$(basename "$f")"; done
-  for f in scaffold/*; do [ -f "$f" ] && check_one "$f" "$SCAFFOLD_DIR/$(basename "$f")" "scaffold/$(basename "$f")"; done
-  for f in scaffold/*; do [ -f "$f" ] && check_one "$f" "$SHARE_SCAFFOLD/$(basename "$f")" "共享脚手架/$(basename "$f")"; done
-  for f in model_ops/*; do [ -f "$f" ] && check_one "$f" "$OPS_DIR/$(basename "$f")" "model_ops/$(basename "$f")"; done
-  [ -f "scaffold/$ENTRY" ] && check_one "scaffold/$ENTRY" "$SHARE/$ENTRY" "共享根/$ENTRY"
+  done'
+}
+
+# 比对实例：与旧版逐项核对完全一致（同一文件可能出现在多个远端位置）。
+# 每行：本地文件<TAB>远端路径<TAB>显示名
+build_pairs() {
+  local f
+  for f in $APP_PY; do [ -f "$f" ] && printf '%s\t%s\t%s\n' "$f" "$APP/${f##*/}" "app/${f##*/}"; done
+  for f in $TESTS; do [ -f "$f" ] && printf '%s\t%s\t%s\n' "$f" "$TESTS_DIR/${f##*/}" "tests/${f##*/}"; done
+  for f in $TEST_FIXTURES; do [ -f "$f" ] && printf '%s\t%s\t%s\n' "$f" "$TESTS_DIR/fixtures/${f##*/}" "tests/fixtures/${f##*/}"; done
+  for f in $SCRIPTS; do [ -f "$f" ] && printf '%s\t%s\t%s\n' "$f" "$SCRIPTS_DIR/${f##*/}" "scripts/${f##*/}"; done
+  for f in $ASSETS; do [ -f "$f" ] && printf '%s\t%s\t%s\n' "$f" "$ASSETS_DIR/${f##*/}" "assets/${f##*/}"; done
+  for f in $ROOT_FILES; do [ -f "$f" ] && printf '%s\t%s\t%s\n' "$f" "$LAB/$f" "$f"; done
+  for f in $SHARE_TOOLS_PY; do [ -f "$f" ] && printf '%s\t%s\t%s\n' "$f" "$TOOLS/${f##*/}" "报告工具/${f##*/}"; done
+  for f in scaffold/*; do [ -f "$f" ] && printf '%s\t%s\t%s\n' "$f" "$SCAFFOLD_DIR/${f##*/}" "scaffold/${f##*/}"; done
+  for f in scaffold/*; do [ -f "$f" ] && printf '%s\t%s\t%s\n' "$f" "$SHARE_SCAFFOLD/${f##*/}" "共享脚手架/${f##*/}"; done
+  for f in model_ops/*; do [ -f "$f" ] && printf '%s\t%s\t%s\n' "$f" "$OPS_DIR/${f##*/}" "model_ops/${f##*/}"; done
+  [ -f "scaffold/$ENTRY" ] && printf '%s\t%s\t%s\n' "scaffold/$ENTRY" "$SHARE/$ENTRY" "共享根/$ENTRY"
+}
+
+# 取远端哈希到 RHASH（一次 SSH）。
+fetch_hashes() {
+  cut -f2 "$PAIRS" | sort -u | remote_hash_batch > "$RHASH" || die "批量取远端哈希失败"
+}
+
+# 比对：verbose=1 打印每一行（--check），verbose=0 只报不同（部署核对）。返回失败数。
+compare_all() {   # $1=verbose
+  local verbose="${1:-0}" lf rf name lmd rmd bad=0
+  : > "$CHANGED"
+  CHG_SET=()
+  while IFS=$'\t' read -r lmd lf; do lmd="${lmd%$'\r'}"; lf="${lf%$'\r'}"; LH["$lf"]="$lmd"; done < "$LHASH"
+  while read -r rmd rf; do RH["$rf"]="$rmd"; done < "$RHASH"
+  while IFS=$'\t' read -r lf rf name; do
+    [ -f "$lf" ] || continue
+    lmd="${LH[$lf]:-}"; rmd="${RH[$rf]:-}"
+    if [ -z "$rmd" ] || [ "$rmd" = "MISSING" ]; then
+      printf '%s\n' "$rf" >> "$CHANGED"; CHG_SET["$rf"]=1
+      printf "  ❓ %-34s 盒子上没有\n" "${name:-$rf}"; bad=$((bad + 1))
+    elif [ "$lmd" = "$rmd" ]; then
+      [ "$verbose" = "1" ] && printf "  ✅ %-34s %s\n" "${name:-$rf}" "${rmd:0:8}"
+    else
+      printf '%s\n' "$rf" >> "$CHANGED"; CHG_SET["$rf"]=1
+      printf "  ❌ %-34s 内容不同 %s vs %s\n" "${name:-$rf}" "${lmd:0:8}" "${rmd:0:8}"
+      bad=$((bad + 1))
+    fi
+  done < "$PAIRS"
+  return "$bad"
+}
+
+# 某组里需要上传的本地文件（远端路径在 CHANGED 里）。
+chg_files() {   # $1=远端目录，其余=本地文件
+  local dir="$1" f; shift
+  for f in "$@"; do
+    [ -f "$f" ] || continue
+    [ -n "${CHG_SET["$dir/${f##*/}"]:-}" ] && printf '%s\n' "$f"
+  done
+  return 0
+}
+
+# ── 2. 差异（一次 SSH 批量取哈希） ──────────────────────────────────────────
+step "2. 差异（批量取远端 md5）"
+build_pairs > "$PAIRS"
+fetch_hashes
+lhash_all
+n_pairs=$(wc -l < "$PAIRS" | tr -d ' ')
+echo "  → 比对 $n_pairs 项（1 次 SSH + 1 次本地批量 md5）"
+
+if [ "$CHECK_ONLY" = "1" ]; then
+  step "2b. 只核对（不写）"
+  compare_all 1
+  fail=$?
   echo
   [ "$fail" = "0" ] && echo "✅ 两边一致" || echo "⚠️ 有不一致 —— 跑 bash 部署.sh 同步"
   exit "$fail"
 fi
 
-# ── 3. 备份盒子上将被覆盖的文件 ─────────────────────────────────────────────
-step "3. 备份盒子上将被覆盖的文件 → $BK"
+step "2b. 本次差异"
+compare_all 0
+n_diff=$?
+if [ "$n_diff" = "0" ]; then echo "  ✅ 无需上传（两边一致）"; else echo "  → 将上传 $n_diff 项变更"; fi
+
+# ── 3. 脏树闸（部署只从干净提交跑） ────────────────────────────────────────
+step "3. 脏树闸"
+if [ "$DIRTY_OK" = "1" ]; then
+  echo "  ⏭ --dirty-ok：跳过检查"
+elif git rev-parse --git-dir >/dev/null 2>&1; then
+  DIRTY="$(git status --porcelain -- VERSION app/*.py tests scripts scaffold model_ops donghua \
+           assets/echarts.min.js assets/battery_grid_web.html 2>/dev/null)"
+  if [ -n "$DIRTY" ]; then
+    printf '%s\n' "$DIRTY" | head -12 | sed 's/^/    /'
+    die "部署范围内有未提交改动 —— 先 commit，或加 --dirty-ok（旧版曾因脏树部署把盒子弄坏）"
+  fi
+  echo "  ✅ 部署范围内无未提交改动"
+else
+  echo "  ⚠️ 不是 git 仓库，跳过脏树检查"
+fi
+
+# ── 4. 备份盒子上将被覆盖的文件 ────────────────────────────────────────────
+step "4. 备份盒子上将被覆盖的文件 → $BK"
 {
   echo "mkdir -p '$BK/app' '$BK/tests' '$BK/tests/fixtures' '$BK/scripts' '$BK/assets' '$BK/报告工具' '$BK/脚手架' '$BK/model_ops' '$BK/donghua' '$BK/legacy_flat'"
   for f in $APP_PY; do echo "[ -f '$APP/$(basename "$f")' ] && cp -a '$APP/$(basename "$f")' '$BK/app/'"; done
@@ -155,21 +266,35 @@ if [ \"\$n\" -gt 3 ]; then
   echo \"  🧹 备份轮转：\$n → \$(ls -d '$RUNTIME_DIR/backups/deploy'/_backup_* 2>/dev/null | wc -l) 个\"
 fi"
 
-# ── 4. 传文件 ───────────────────────────────────────────────────────────────
-step "4. 传文件"
+# ── 5. 传文件（只传变更） ───────────────────────────────────────────────────
+step "5. 传文件（只传变更）"
 ssh "$BOX" "mkdir -p '$APP' '$TESTS_DIR' '$TESTS_DIR/fixtures' '$SCRIPTS_DIR' '$ASSETS_DIR' '$CONFIG_DIR' '$RUNTIME_DIR/data' '$RUNTIME_DIR/logs' '$RUNTIME_DIR/state' '$RUNTIME_DIR/run' '$RUNTIME_DIR/backups' '$VENDOR_DIR' '$SCAFFOLD_DIR' '$OPS_DIR' '$DONGHUA_DIR' '$TOOLS' '$SHARE_SCAFFOLD'"
-scp -q $APP_PY "$BOX:$APP/" || die "传 app/ 失败"
-scp -q $TESTS "$BOX:$TESTS_DIR/" || die "传 tests/ 失败"
-[ -n "$TEST_FIXTURES" ] && { scp -q $TEST_FIXTURES "$BOX:$TESTS_DIR/fixtures/" || die "传 tests/fixtures/ 失败"; }
-scp -q $SCRIPTS "$BOX:$SCRIPTS_DIR/" || die "传 scripts/ 失败"
-scp -q $ASSETS "$BOX:$ASSETS_DIR/" || die "传 assets/ 失败"
-scp -q $ROOT_FILES "$BOX:$LAB/" || die "传 VERSION 失败"
-scp -q $SHARE_TOOLS_PY "$BOX:$TOOLS/" || die "传共享 报告工具/ 失败"
+
+up_app="$(chg_files "$APP" $APP_PY)"
+up_tests="$(chg_files "$TESTS_DIR" $TESTS)"
+up_fixtures="$(chg_files "$TESTS_DIR/fixtures" $TEST_FIXTURES)"
+up_scripts="$(chg_files "$SCRIPTS_DIR" $SCRIPTS)"
+up_assets="$(chg_files "$ASSETS_DIR" $ASSETS)"
+up_root="$(chg_files "$LAB" $ROOT_FILES)"
+up_tools="$(chg_files "$TOOLS" $SHARE_TOOLS_PY)"
+up_n=0
+for grp in "$up_app" "$up_tests" "$up_fixtures" "$up_scripts" "$up_assets" "$up_root" "$up_tools"; do
+  [ -n "$grp" ] && up_n=$((up_n + $(printf '%s\n' "$grp" | wc -l)))
+done
+
+[ -n "$up_app" ] && { scp -q $up_app "$BOX:$APP/" || die "传 app/ 失败"; }
+[ -n "$up_tests" ] && { scp -q $up_tests "$BOX:$TESTS_DIR/" || die "传 tests/ 失败"; }
+[ -n "$up_fixtures" ] && { scp -q $up_fixtures "$BOX:$TESTS_DIR/fixtures/" || die "传 tests/fixtures/ 失败"; }
+[ -n "$up_scripts" ] && { scp -q $up_scripts "$BOX:$SCRIPTS_DIR/" || die "传 scripts/ 失败"; }
+[ -n "$up_assets" ] && { scp -q $up_assets "$BOX:$ASSETS_DIR/" || die "传 assets/ 失败"; }
+[ -n "$up_root" ] && { scp -q $up_root "$BOX:$LAB/" || die "传 VERSION 失败"; }
+[ -n "$up_tools" ] && { scp -q $up_tools "$BOX:$TOOLS/" || die "传共享 报告工具/ 失败"; }
+# 目录型（子目录多、体积小）：仍整目录同步，保证新增子目录不丢
 scp -q -r scaffold/. "$BOX:$SCAFFOLD_DIR/" || die "传 scaffold/ 失败"
 scp -q -r model_ops/. "$BOX:$OPS_DIR/" || die "传 model_ops/ 失败"
 scp -q -r donghua/app donghua/datasets donghua/samples donghua/requirements.txt donghua/config.report-pc.example.json "$BOX:$DONGHUA_DIR/" || die "传 donghua/ 失败"
 scp -q "scaffold/$ENTRY" "$BOX:$SHARE/$ENTRY" || die "传共享入口失败"
-echo "  → app/ tests/ scripts/ assets/ scaffold/ model_ops/ donghua/"
+echo "  → 变更文件 $up_n 个；scaffold/ model_ops/ donghua/ 整目录同步"
 echo "  → 共享目录/报告工具/、共享目录/报告任务_脚手架/、共享根/$ENTRY"
 
 # 脚手架同步到共享目录（先同步，再清掉共享里本地已删的文件）
@@ -191,8 +316,8 @@ for f in *; do
   esac
 done"
 
-# ── 5. 行尾符归一（盒子） ───────────────────────────────────────────────────
-step "5. 行尾符归一（.sh 必须 LF）"
+# ── 6. 行尾符归一（盒子） ───────────────────────────────────────────────────
+step "6. 行尾符归一（.sh 必须 LF）"
 ssh "$BOX" "bad=0
 for f in '$SCRIPTS_DIR'/*.sh '$SCAFFOLD_DIR'/*.sh '$OPS_DIR'/*.sh '$SHARE'/*.sh; do
   [ -f \"\$f\" ] || continue
@@ -201,24 +326,18 @@ done
 [ \"\$bad\" = 0 ] && echo '  ✅ 所有 .sh 都是 LF'
 find '$APP' '$TESTS_DIR' '$SCRIPTS_DIR' '$SCAFFOLD_DIR' '$OPS_DIR' '$DONGHUA_DIR' -name __pycache__ -type d -prune -exec rm -rf {} + 2>/dev/null || true"
 
-# ── 6. 逐项核对 ─────────────────────────────────────────────────────────────
-step "6. 内容核对（忽略行尾符）"
-fail=0
-for f in $APP_PY; do [ -f "$f" ] && { [ "$(lhash "$f")" = "$(rhash "$APP/$(basename "$f")")" ] || { echo "  ❌ app/$(basename "$f")"; fail=1; }; }; done
-for f in $TESTS; do [ -f "$f" ] && { [ "$(lhash "$f")" = "$(rhash "$TESTS_DIR/$(basename "$f")")" ] || { echo "  ❌ tests/$(basename "$f")"; fail=1; }; }; done
-for f in $TEST_FIXTURES; do [ -f "$f" ] && { [ "$(lhash "$f")" = "$(rhash "$TESTS_DIR/fixtures/$(basename "$f")")" ] || { echo "  ❌ tests/fixtures/$(basename "$f")"; fail=1; }; }; done
-for f in $SCRIPTS; do [ -f "$f" ] && { [ "$(lhash "$f")" = "$(rhash "$SCRIPTS_DIR/$(basename "$f")")" ] || { echo "  ❌ scripts/$(basename "$f")"; fail=1; }; }; done
-for f in $ASSETS; do [ -f "$f" ] && { [ "$(lhash "$f")" = "$(rhash "$ASSETS_DIR/$(basename "$f")")" ] || { echo "  ❌ assets/$(basename "$f")"; fail=1; }; }; done
-for f in $ROOT_FILES; do [ -f "$f" ] && { [ "$(lhash "$f")" = "$(rhash "$LAB/$f")" ] || { echo "  ❌ $f"; fail=1; }; }; done
-for f in $SHARE_TOOLS_PY; do [ -f "$f" ] && { [ "$(lhash "$f")" = "$(rhash "$TOOLS/$(basename "$f")")" ] || { echo "  ❌ 报告工具/$(basename "$f")"; fail=1; }; }; done
-for f in scaffold/*; do [ -f "$f" ] && { [ "$(lhash "$f")" = "$(rhash "$SCAFFOLD_DIR/$(basename "$f")")" ] || { echo "  ❌ scaffold/$(basename "$f")"; fail=1; }; }; done
-for f in scaffold/*; do [ -f "$f" ] && { [ "$(lhash "$f")" = "$(rhash "$SHARE_SCAFFOLD/$(basename "$f")")" ] || { echo "  ❌ 共享脚手架/$(basename "$f")"; fail=1; }; }; done
-for f in model_ops/*; do [ -f "$f" ] && { [ "$(lhash "$f")" = "$(rhash "$OPS_DIR/$(basename "$f")")" ] || { echo "  ❌ model_ops/$(basename "$f")"; fail=1; }; }; done
-[ -f "scaffold/$ENTRY" ] && { [ "$(lhash "scaffold/$ENTRY")" = "$(rhash "$SHARE/$ENTRY")" ] || { echo "  ❌ 共享根/$ENTRY"; fail=1; }; }
-[ "$fail" = "0" ] && echo "  ✅ 全部一致" || die "核对不过 —— 上面的文件没传对，别继续"
+# ── 7. 核对（重新批量取哈希） ───────────────────────────────────────────────
+step "7. 内容核对（忽略行尾符）"
+fetch_hashes
+compare_all 0
+fail=$?
+if [ "$fail" != "0" ]; then
+  die "核对不过（$fail 项）—— 上面的文件没传对，别继续"
+fi
+echo "  ✅ 全部一致"
 
-# ── 7. 清理多余副本（只挪进备份） ───────────────────────────────────────────
-step "7. 清理真正多余的副本（只挪进备份，不删）"
+# ── 8. 清理多余副本（只挪进备份） ───────────────────────────────────────────
+step "8. 清理真正多余的副本（只挪进备份，不删）"
 ssh "$BOX" "mkdir -p '$BK/多余副本'; moved=0
 for f in $SINGLE_HOME_PY; do
   for p in '$APP/'\$f '$LAB/'\$f; do
@@ -228,13 +347,24 @@ done
 if [ -f '$LAB/split_batch.py' ]; then mv '$LAB/split_batch.py' '$BK/多余副本/~/batterylab_split_batch.py' && echo '  📦 ~/batterylab/split_batch.py → 备份'; moved=1; fi
 [ \"\$moved\" = 0 ] && echo '  ✅ 没有多余副本'"
 
-# ── 8. 刷新共享目录 ─────────────────────────────────────────────────────────
-step "8. 刷新共享目录（make_share）"
-ssh "$BOX" "cd '$LAB' && python3 app/make_share.py --data-dir runtime/data --share-dir '$SHARE' --force" \
-  | tail -4 | sed 's/^/  /'
+# ── 9. 刷新共享目录（按需） ─────────────────────────────────────────────────
+step "9. 刷新共享目录（make_share，按需）"
+share_why="$(awk -v a="$APP/make_share.py" -v t="$TOOLS/" -v s="$SCAFFOLD_DIR/" \
+                  -v e="$SHARE/$ENTRY" -v ss="$SHARE_SCAFFOLD/" \
+  '$0==a || index($0,t)==1 || index($0,s)==1 || $0==e || index($0,ss)==1 {print; exit}' "$CHANGED" 2>/dev/null)"
+if [ "$SHARE_MODE" = "no" ]; then
+  echo "  ⏭ --no-share：跳过（共享目录由 /refresh 或出报告闸门另行刷新）"
+elif [ "$SHARE_MODE" = "yes" ] || [ -n "$share_why" ]; then
+  [ -n "$share_why" ] && echo "  → 共享相关内容有变更：$share_why"
+  [ "$SHARE_MODE" = "yes" ] && echo "  → --share 强制刷新"
+  ssh "$BOX" "cd '$LAB' && python3 app/make_share.py --data-dir runtime/data --share-dir '$SHARE' --force" \
+    | tail -4 | sed 's/^/  /'
+else
+  echo "  ⏭ 本次无共享相关变更，跳过（要强制刷新加 --share）"
+fi
 
 echo
-echo "✅ 部署完成"
+echo "✅ 部署完成（耗时 $((SECONDS - T0)) 秒）"
 echo "   备份：$BK"
 echo "   下一步出报告： ssh $BOX 'cd $SHARE && bash $ENTRY 10-1 10-2'"
 echo "   （体系/变量要填对时，先看 LABEL_A/LABEL_B 环境变量，见 AGENTS.md 七之三）"
