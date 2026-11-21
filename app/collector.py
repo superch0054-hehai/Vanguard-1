@@ -1672,8 +1672,10 @@ class Collector:
                 ch = parse_channel(str(req["channel"]))
                 if req["action"] == "start":
                     acks = self._startstop_start(ch, req)
-                else:
+                elif req["action"] == "stop":
                     acks = self._startstop_stop(ch, req)
+                else:
+                    acks = self._startstop_continue(ch, req)
                 ok = bool(acks) and all(row.get("ok") for row in acks)
                 result = self._startstop_result(
                     req, "done", ok=ok, ack=acks,
@@ -1752,6 +1754,30 @@ class Collector:
                 if r.get("tag") == "stop" and self._row_key(r) == req["channel"]]
         if not acks:
             raise startstop_queue.StartStopError("设备没有返回 stop 回执")
+        return [{"tag": r.get("tag"), "ack": r.get("ack"), "ok": r.get("ok")}
+                for r in acks]
+
+    def _startstop_continue(self, ch: Any,
+                            req: dict[str, Any]) -> list[dict[str, Any]]:
+        rows = [r for r in self.client.parse_status(self.client.getchlstatus([ch]))
+                if self._row_key(r) == req["channel"]]
+        if len(rows) != 1:
+            raise startstop_queue.StartStopError("无法确认目标通道的状态，拒绝接续")
+        status = str(rows[0].get("status") or "").lower()
+        if status != "pause":
+            raise startstop_queue.StartStopError(
+                f"通道状态为 {status or 'unknown'}，只有 pause 允许接续")
+        tests = [r for r in self.client.parse_inquiredf(self.client.inquiredf([ch]))
+                 if self._row_key(r) == req["channel"]]
+        expected = str(req.get("expectedTestId") or "")
+        if len(tests) != 1 or not expected or \
+                str(tests[0].get("testid") or "") != expected:
+            raise startstop_queue.StartStopError("测试号已变化或无法确认，请刷新页面后重试")
+        response = self.client.continue_run([ch])
+        acks = [r for r in NewareClient.parse_ack(response)
+                if r.get("tag") == "continue" and self._row_key(r) == req["channel"]]
+        if not acks:
+            raise startstop_queue.StartStopError("设备没有返回 continue 回执")
         return [{"tag": r.get("tag"), "ack": r.get("ack"), "ok": r.get("ok")}
                 for r in acks]
 

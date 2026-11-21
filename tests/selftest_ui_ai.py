@@ -492,6 +492,7 @@ def test_routes() -> int:
                                           "27-188-10-5", "27-188-10-6",
                                           "27-188-10-7", "27-188-10-8"]
              and _ss.get("expires_after_s") == 300
+             and _ss.get("actions") == ["start", "stop", "continue"]
              and "StepManager" in (_ss.get("defaultRoot") or ""),
              "★ 启动/停止配置：默认未使能、8 路、300 秒过期", sscfg[:160])
         ss_req = urllib.request.Request(
@@ -526,10 +527,11 @@ def test_routes() -> int:
         c.ok("light_on" in grid and "light_off" in grid
              and "clearflag" in grid and "resetalarm" in grid,
              "★ 菜单里的低风险动作仍是四个")
-        c.ok("下一期" in grid and "/neware/grid/start?channel=" in grid
+        c.ok("无接口" in grid and "接续" in grid
+             and "/neware/grid/start?channel=" in grid
              and "ctlAsk(ch, 'start'" not in grid
              and "window.confirm(" not in grid,
-             "★ 启动跳配置页；停止走设备命令队列；暂停/接续下一期")
+             "★ 启动跳配置页；停止/接续走设备命令队列；暂停无协议接口")
         old_stamp = (datetime.now().astimezone()
                      - timedelta(seconds=120)).isoformat(timespec="seconds")
         grid_live.write_snapshot(DATA, fresh_rows, updated_at=old_stamp)

@@ -253,16 +253,17 @@ class GridPageContractTests(unittest.TestCase):
         self.assertNotIn("能量 ENG", self.src)
 
     def test_start_links_to_config_page_stop_deferred(self):
-        # 启动走 S2 配置页；停止走独立设备命令队列；暂停/接续仍留“下一期”
+        # 启动走 S2 配置页；停止/接续走独立设备命令队列；暂停无协议接口
         self.assertIn("/neware/grid/start?channel=", self.src)
         self.assertIn("/neware/grid/api/startstop", self.src)
-        self.assertIn("下一期", self.src)
+        self.assertIn("无接口", self.src)
         self.assertNotIn("ctlAsk(ch, 'start'", self.src)
         self.assertNotIn("ctlAsk(ch, 'stop'", self.src)
 
     def test_stop_uses_high_risk_queue(self):
         for token in ("askStop", "startstopAsk", "startstopEnabled",
-                      "expectedTestId", "startstopPoll"):
+                      "expectedTestId", "startstopPoll", "askContinue",
+                      "无接口", "接续"):
             self.assertIn(token, self.src)
         for token in ("启动参数…", "/neware/grid/api/startparams",
                       "showStartParams", "openInfoModal"):

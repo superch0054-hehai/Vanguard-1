@@ -25,6 +25,10 @@ GOOD_STOP = {
     "channel": "27-188-10-7", "action": "stop", "confirm": True,
     "confirmChannel": "27-188-10-7", "expectedTestId": "282",
 }
+GOOD_CONTINUE = {
+    "channel": "27-188-10-7", "action": "continue", "confirm": True,
+    "confirmChannel": "27-188-10-7", "expectedTestId": "282",
+}
 
 
 class FakeClient:
@@ -65,6 +69,10 @@ class FakeClient:
     def stop(self, channels):
         FakeClient.calls.append(("stop", list(channels)))
         return self._resp("stop", FakeClient.ack_ok)
+
+    def continue_run(self, channels):
+        FakeClient.calls.append(("continue", list(channels)))
+        return self._resp("continue", FakeClient.ack_ok)
 
 
 class Base(unittest.TestCase):
@@ -109,10 +117,13 @@ class QueueTests(Base):
         self.assertTrue(start["rateMode"])
         stop = self.submit(GOOD_STOP)
         self.assertEqual(stop["expectedTestId"], "282")
-        self.assertEqual(len(Q.pending_requests(self.root)), 2)
+        cont = self.submit(GOOD_CONTINUE)
+        self.assertEqual((cont["action"], cont["expectedTestId"]),
+                         ("continue", "282"))
+        self.assertEqual(len(Q.pending_requests(self.root)), 3)
         events = [json.loads(x)["event"] for x in
                   self.audit.read_text(encoding="utf-8").splitlines()]
-        self.assertEqual(events, ["submitted", "submitted"])
+        self.assertEqual(events, ["submitted", "submitted", "submitted"])
 
     def test_rejects_bad_channel_action_and_confirmation(self):
         bad = [
@@ -240,6 +251,33 @@ class CollectorTests(Base):
         result = self.result(req["id"])
         self.assertEqual((result["state"], result["ok"]), ("done", False))
         self.assertIn("回包", result["error"])
+
+    def test_continue_success(self):
+        FakeClient.status = "pause"
+        req = self.submit(GOOD_CONTINUE)
+        self.collector(FakeClient()).startstop_pass()
+        result = self.result(req["id"])
+        self.assertEqual((result["state"], result["ok"]), ("done", True))
+        self.assertEqual(FakeClient.calls[0][0], "continue")
+
+    def test_continue_refused_when_not_paused(self):
+        FakeClient.status = "working"
+        req = self.submit(GOOD_CONTINUE)
+        self.collector(FakeClient()).startstop_pass()
+        result = self.result(req["id"])
+        self.assertEqual(result["state"], "refused")
+        self.assertIn("pause", result["error"])
+        self.assertEqual(FakeClient.calls, [])
+
+    def test_continue_refused_when_test_id_changed(self):
+        FakeClient.status = "pause"
+        FakeClient.testid = "999"
+        req = self.submit(GOOD_CONTINUE)
+        self.collector(FakeClient()).startstop_pass()
+        result = self.result(req["id"])
+        self.assertEqual(result["state"], "refused")
+        self.assertIn("测试号", result["error"])
+        self.assertEqual(FakeClient.calls, [])
 
     def test_executor_refuses_when_disabled(self):
         req = self.submit(GOOD_START)

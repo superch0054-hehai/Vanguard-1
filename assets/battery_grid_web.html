@@ -320,7 +320,9 @@
         }
         if (d.state === "done") {
           if (d.ok) {
-            ctlStatus(ch, action === "stop" ? "设备确认停止" : "设备确认启动");
+            const doneText = action === "stop" ? "设备确认停止"
+              : action === "continue" ? "设备确认接续" : "设备确认启动";
+            ctlStatus(ch, doneText);
             if (action === "stop") {
               const card = ctlCard(ch);
               if (card) {
@@ -597,6 +599,14 @@
           : st === "offline" ? "状态未知，不能停止" : "通道没有在跑测试";
         const stopBadge = !startstopEnabled ? "未使能"
           : !test ? "无测试号" : st === "offline" ? "离线" : "未运行";
+        const continuable = st === "paused";
+        const continueDisabled = !continuable || !startstopEnabled || !test;
+        const continueReason = !startstopEnabled
+          ? "启动/停止/接续未使能：缺少 .startstop_enabled"
+          : !test ? "没有测试号，无法核对接续对象"
+          : st === "offline" ? "状态未知，不能接续" : "没有暂停的测试";
+        const continueBadge = !startstopEnabled ? "未使能"
+          : !test ? "无测试号" : st === "offline" ? "离线" : "未暂停";
 
         let html = '<div class="gridmenu-head" role="presentation"><b>' +
           esc(card.dataset.short) + "</b>" +
@@ -610,9 +620,11 @@
         html += item({ kind: "stop", icon: "stop", text: "停止",
           disabled: stopDisabled, reason: stopReason, badge: stopBadge, danger: true });
         html += item({ kind: "preview", icon: "pause", text: "暂停",
-          disabled: true, reason: "暂停接口下一期上线", badge: "下一期" });
-        html += item({ kind: "preview", icon: "cont", text: "接续",
-          disabled: true, reason: "接续接口下一期上线", badge: "下一期" });
+          disabled: true, reason: "BTS 协议没有暂停命令；只能预约暂停，方案待定",
+          badge: "无接口" });
+        html += item({ kind: "continue", icon: "cont", text: "接续",
+          disabled: continueDisabled, reason: continueReason,
+          badge: continueBadge });
         html += '<div class="gridmenu-sep" role="separator"></div>' +
           '<div class="gridmenu-label" role="presentation">低风险控制</div>';
         if (!ctlEnabled) {
@@ -747,6 +759,18 @@
         });
       }
 
+      function askContinue(card) {
+        const test = card.dataset.test || "";
+        openModal({
+          title: "确认接续 " + card.dataset.short + " 的测试？",
+          body: "测试号 " + test + "；接续后继续当前测试。",
+          ok: "确认接续",
+          onOk: function () {
+            startstopAsk(card.dataset.ch, "continue", { expectedTestId: test });
+          }
+        });
+      }
+
       function showStartParams(card) {
         const ch = card.dataset.ch;
         fetch("/neware/grid/api/startparams?channel=" + encodeURIComponent(ch),
@@ -830,6 +854,8 @@
           askStop(card);
         } else if (kind === "params") {
           showStartParams(card);
+        } else if (kind === "continue") {
+          askContinue(card);
         } else if (kind === "low") {
           askLow(card, it.dataset.act, it.dataset.label);
         }
