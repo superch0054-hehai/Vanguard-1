@@ -1232,7 +1232,8 @@ class Collector:
 
     def _manifest_upsert(self, ch: Channel, testid: str, ddir: Path,
                          steps: list[dict[str, Any]], barcode: str,
-                         complete: bool) -> None:
+                         complete: bool,
+                         detail_count: int | None = None) -> None:
         """在索引（manifest.jsonl）里记一笔 —— **字段与 collect() 的记录完全一致**。
 
         为什么必须同格式：下游（make_share 的 summary、报告）会读 `soh`、`barcode`
@@ -1254,7 +1255,8 @@ class Collector:
             "collected_at": datetime.now().isoformat(timespec="seconds"),
             "upload_complete": bool(complete),
             "step_count": len(steps),
-            "detail_count": self._count_rows(ddir / "detail.csv"),
+            "detail_count": (detail_count if detail_count is not None
+                             else self._count_rows(ddir / "detail.csv")),
             "dir": str(ddir),
             "parser_version": f"collector {VERSION}",
             "soh": soh,
@@ -1311,7 +1313,8 @@ class Collector:
                     steps = self._refresh_steps(ch, testid, pdir)
                     self._write_progress(pdir, testid, got, total, finished=True)
                     self._manifest_upsert(ch, testid, pdir, steps,
-                                          self._barcode_of(ch), complete=complete)
+                                          self._barcode_of(ch), complete=complete,
+                                          detail_count=got)
             except BucketBusy as exc:
                 log(f"  [桶] {ch.key}（测试 {testid}）：另一个进程正在写这个桶"
                     f"（{exc}），本轮跳过", "ERROR")
@@ -1564,7 +1567,8 @@ class Collector:
                                      finished=cu.complete)
                 # 桶一出现就要在索引里 —— 否则报告/Agent 看不到这轮测试
                 self._manifest_upsert(cu.ch, cu.testid, pdir, steps,
-                                      self._barcode_of(cu.ch), complete=cu.complete)
+                                      self._barcode_of(cu.ch), complete=cu.complete,
+                                      detail_count=cu.wm + n_added)
                 log(f"  [桶] {cu.ch.key}：测试 {cu.testid} 新增 {n_added} 行"
                     f"（{cu.wm} → {cu.count}）"
                     + ("　已传完" if cu.complete else ""))
