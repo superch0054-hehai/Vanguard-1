@@ -636,9 +636,13 @@ class Collector:
             try:
                 # ★ 已经建过桶（我们盯着它跑过）→ 只需补最后一勺，不必整份重拉；
                 #   完全没见过的已结束测试 → 只能整份拉一次。
+                # ★ 2026-11-22：桶已存在的补尾**排队**（finish_tick 分轮做），
+                #   否则服务一启动就被"等上传 15s×N + 尾段下载"挡住，快照迟迟不出。
                 tid = self._current_testid(ch)
                 if tid and self._count_rows(self.bucket_dir(ch, tid) / "detail.csv") > 0:
-                    if self.finish_pass(ch):
+                    pending = self._finish_begin(ch)
+                    if pending is not None:
+                        self._pending_finish[ch.key] = pending
                         count += 1
                 elif self.collect(ch):
                     count += 1
@@ -2202,7 +2206,7 @@ class Collector:
                     if self.cfg.backfill:
                         b = self.backfill()
                         if b:
-                            log(f"启动补采了 {b} 份数据集")
+                            log(f"启动补采：{b} 个通道已排队（分轮补尾，先出快照）")
                 # ★ 2026-11-22：先听指挥 —— 控制/启停队列排在轮询、快照、搬运之前。
                 #   任何一条真的执行了，就让下一次快照立刻跑（不额外加查询频率）。
                 handled = self.control_pass()
