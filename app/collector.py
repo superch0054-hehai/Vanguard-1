@@ -2236,25 +2236,32 @@ class Collector:
                                 and gap > self.cfg.live_interval * 2 + 1):
                             log(f"perf: 快照间隔 {gap:.1f}s"
                                 f"（配置 {self.cfg.live_interval:g}s）", "WARN")
+                    live_started = time.monotonic()
                     self.live_pass()
+                    live_cost = time.monotonic() - live_started
+                    if live_cost > 1.0:
+                        log(f"perf: live {live_cost:.1f}s（3 条设备查询）")
                     if self.cfg.live_interval > 0:
-                        next_live = time.monotonic() + self.cfg.live_interval
+                        # ★ 按**开始时刻**排下一次，而不是"跑完再 +5 秒"：
+                        #   设备单条命令本身要几百毫秒，旧写法会把 5s 节拍拖成 7–8s。
+                        next_live = max(live_started + self.cfg.live_interval,
+                                        time.monotonic() + 0.2)
                     else:
                         next_live = float("inf")
                 if self.cfg.once:
                     log("--once：本轮结束，退出")
                     return 0
                 elapsed = time.monotonic() - tick_start
-                if elapsed > 0.5:
+                if elapsed > 2.0:
                     log(f"perf: tick {elapsed:.2f}s "
                         f"pending_finish={len(self._pending_finish)} "
                         f"catchups={len(self._catchups)}")
                 wait = min(next_poll, next_live) - time.monotonic()
                 if self._pending_finish or self._catchups:
                     wait = min(wait, 0.05)      # 有分片任务：尽快续搬
-                # ★ 睡眠封顶 1s：控制请求最多等约 1 秒，而不是 10–30 秒。
-                #   空闲时每秒醒一次只做几次本地判断，不碰设备。
-                time.sleep(max(0.05, min(wait, 1.0)))
+                # ★ 睡眠封顶 0.5s：控制请求最多等约半秒，而不是 10–30 秒。
+                #   空闲时每秒醒两次只做几次本地判断，不碰设备。
+                time.sleep(max(0.05, min(wait, 0.5)))
             except KeyboardInterrupt:
                 log("收到中断，退出")
                 return 0
