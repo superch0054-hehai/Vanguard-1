@@ -2217,8 +2217,16 @@ class Collector:
                 handled += self.startstop_pass()
                 if handled:
                     next_live = 0.0
-                # ★ 看板快照排在这里（分片搬运之前）：5s 节拍到点时优先出快照，
-                #   不会被上一条 finish 探测/增量批次挤到 7s 以后。
+                # ★ 状态轮询仍按 poll_interval（默认 30s），并且**排在快照前**：
+                #   它是连接健康的唯一裁决者（空回包 → DEGRADED/重连）。
+                if time.monotonic() >= next_poll:
+                    n = self.poll_once(defer_finish=not self.cfg.once)
+                    if n:
+                        log(f"本轮采集了 {n} 份数据集")
+                    self._maybe_incremental()
+                    next_poll = time.monotonic() + max(0.2, self.cfg.poll_interval)
+                # ★ 看板快照排在分片搬运之前：5s 节拍到点时优先出快照，
+                #   不会被 finish 探测/增量批次挤到 7s 以后。
                 if time.monotonic() >= next_live:
                     if self._last_live_at:
                         gap = time.monotonic() - self._last_live_at
@@ -2241,14 +2249,6 @@ class Collector:
                 # 分片推进：结束待办 / 增量补采，每轮各推一步，绝不整段占住线程。
                 self.finish_tick()
                 self.incremental_tick()
-                # ★ 状态轮询仍按 poll_interval（默认 30s）。与快照/增量/结束补采
-                #   **同线程串行**，所以对外始终只有一条设备连接。
-                if time.monotonic() >= next_poll:
-                    n = self.poll_once(defer_finish=not self.cfg.once)
-                    if n:
-                        log(f"本轮采集了 {n} 份数据集")
-                    self._maybe_incremental()
-                    next_poll = time.monotonic() + max(0.2, self.cfg.poll_interval)
                 if self.cfg.once:
                     log("--once：本轮结束，退出")
                     return 0
