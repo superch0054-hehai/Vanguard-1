@@ -60,6 +60,7 @@ import ui_ai
 import ui_analysis       # 数据分析工作台（正式页 /neware/analysis，套平台外壳）
 import ui_start          # 启动实验任务页（/neware/grid/start，无侧栏；S3 前不下发）
 VERSION = "1.0"
+UI_PREVIEW_ENABLED = False
 DEFAULT_PORT = 8090
 DEFAULT_DATA_DIR = str(paths.DATA_DIR)
 STEPS_PREVIEW_ROWS = 12
@@ -301,7 +302,9 @@ def latest_status_age(status: dict) -> tuple[str, str]:
         t = datetime.fromisoformat(str(ts))
     except ValueError:
         return str(ts), "warn"
-    secs = (datetime.now() - t).total_seconds()
+    # 兼容带时区的 ISO（+08:00）：不能拿 aware 和 naive 直接相减。
+    now = datetime.now(t.tzinfo) if t.tzinfo else datetime.now()
+    secs = (now - t).total_seconds()
     if secs < 0:
         secs = 0
     if secs < 120:
@@ -1458,6 +1461,23 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(ECHARTS_FILE.read_bytes())
 
+    def _serve_ui_asset(self, name: str):
+        """新前端的共享 CSS/JS。白名单，只允许 assets/ui 下的两个文件。"""
+        name = name.split("?", 1)[0]
+        types = {"app.css": "text/css; charset=utf-8",
+                 "app.js": "application/javascript; charset=utf-8"}
+        if name not in types:
+            self._send(b"not found", 404, "text/plain; charset=utf-8")
+            return
+        path = paths.ASSETS_DIR / "ui" / name
+        try:
+            data = path.read_bytes()
+        except OSError:
+            self._send(b"/* ui asset not found */", 404, types[name])
+            return
+        # no-store：重构期改样式不用清缓存；稳定后可以换成版本化缓存。
+        self._send(data, 200, types[name])
+
     def _download(self, data: bytes, filename: str, ctype: str):
         self.send_response(200)
         self.send_header("Content-Type", ctype)
@@ -1726,11 +1746,46 @@ class Handler(BaseHTTPRequestHandler):
             dong = _donghua_json("/api/health")
             cat = _donghua_json("/api/catalog") if dong else None
             _sum = (cat or {}).get("summary") or {}
-            self._send(ui_ai.render_portal(self.data_dir, self.share_dir,
+            from ui.pages import portal as ui_portal
+            self._send(ui_portal.render(Path(self.data_dir), self.share_dir,
+                       {"online": bool(dong), "roots": _sum.get("roots") or 0,
+                        "scanned_at": _sum.get("scanned_at")}))
+        elif path == "/today":
+            dong = _donghua_json("/api/health")
+            cat = _donghua_json("/api/catalog") if dong else None
+            _sum = (cat or {}).get("summary") or {}
+            from ui.pages import today as ui_today
+            self._send(ui_today.render(Path(self.data_dir), self.share_dir,
                        {"online": bool(dong), "roots": _sum.get("roots") or 0,
                         "scanned_at": _sum.get("scanned_at")}))
         elif path == "/neware":
-            self._send(ui_ai.render_ai_home(self.data_dir, self.share_dir))
+            from ui.pages import qa as ui_qa
+            self._send(ui_qa.render(Path(self.data_dir), self.share_dir))
+        elif path == "/neware/experiments":
+            from ui.pages import experiments as ui_exp
+            self._send(ui_exp.render(Path(self.data_dir), self.share_dir))
+        elif path == "/neware/devices/bts":
+            from ui.pages import device_bts
+            try:
+                self._send(device_bts.render(Path(self.data_dir)))
+            except (OSError, ValueError) as exc:
+                self._send(f"看板页面缺失：{exc}".encode("utf-8"), 500,
+                           "text/plain; charset=utf-8")
+        elif path == "/neware/devices/dh":
+            from ui.pages import device_dh
+            self._send(device_dh.render(Path(self.data_dir),
+                                        bool(_donghua_json("/api/health"))))
+        elif path == "/neware/datasets/neware":
+            from ui.pages import datasets_neware
+            self._send(datasets_neware.render(Path(self.data_dir), self.share_dir))
+        elif path == "/neware/datasets/donghua":
+            from ui.pages import datasets_donghua
+            cat = _donghua_json("/api/catalog")
+            ds = _donghua_json("/api/datasets") if cat else None
+            self._send(datasets_donghua.render(Path(self.data_dir), bool(cat), cat, ds))
+        elif path == "/ui-preview" and UI_PREVIEW_ENABLED:
+            from ui.pages import preview as ui_preview
+            self._send(ui_preview.render(Path(self.data_dir)))
         elif path == "/neware/analysis":
             # ★ 数据分析工作台（正式页）：套平台外壳、保留 208px 侧栏。
             #   数据全部来自桶里的 steps.csv 现算（不读 manifest 缓存的圈数），
@@ -1774,9 +1829,14 @@ class Handler(BaseHTTPRequestHandler):
             self._serve_startstop_result(q.get("id", ""))
         elif path == "/neware/grid/api/startparams":
             self._serve_startparams(q.get("channel", ""))
+        elif path == "/neware/reports/donghua":
+            from ui.pages import reports_donghua
+            jobs = _donghua_json("/api/jobs")
+            self._send(reports_donghua.render(Path(self.data_dir),
+                                              jobs is not None, jobs))
         elif path == "/neware/reports":
-            # ★ 报告页：列出共享目录里已有的产物（只读，不生成任何东西）。
-            self._send(ui_ai.render_reports(self.data_dir, self.share_dir))
+            from ui.pages import reports as ui_reports
+            self._send(ui_reports.render(Path(self.data_dir), self.share_dir))
         elif path == "/donghua/chat":
             self._send(ui_ai.render_donghua_chat(
                 Path(self.data_dir), _donghua_json("/api/datasets")))
@@ -1797,6 +1857,8 @@ class Handler(BaseHTTPRequestHandler):
             self._send(ui_ai.render_donghua(self.data_dir, self.share_dir, cat, ds))
         elif path == "/reports":
             self._redirect("/neware/reports")
+        elif path.startswith("/assets/ui/"):
+            self._serve_ui_asset(path[len("/assets/ui/"):])
         elif path == ECHARTS_ROUTE:
             self._serve_echarts()
         elif path == "/health":
@@ -2784,6 +2846,8 @@ def main() -> int:
     p = argparse.ArgumentParser(description="BatteryLab 数据控制台（只读网页界面）")
     p.add_argument("--data-dir", default=DEFAULT_DATA_DIR, help="采集服务的数据目录")
     p.add_argument("--share-dir", default=None, help="给 AI 助手读的共享目录（不填则不能刷新）")
+    p.add_argument("--ui-preview", action="store_true",
+                   help="开发用：开放 /ui-preview 组件预览页")
     p.add_argument("--host", default="127.0.0.1",
                    help="监听地址。默认只允许本机；要让同网段访问用 0.0.0.0")
     p.add_argument("--port", type=int, default=DEFAULT_PORT)
@@ -2796,6 +2860,8 @@ def main() -> int:
     p.add_argument("--http-host", default=os.environ.get("CONSOLE_HTTP_HOST", "0.0.0.0"),
                    help="额外 HTTP 端口的监听地址")
     args = p.parse_args()
+    global UI_PREVIEW_ENABLED
+    UI_PREVIEW_ENABLED = bool(args.ui_preview)
 
     root = Path(args.data_dir).expanduser()
     share = Path(args.share_dir).expanduser() if args.share_dir else None

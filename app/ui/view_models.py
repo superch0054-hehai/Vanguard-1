@@ -1,0 +1,315 @@
+"""前端视图模型：只读聚合，不写数据、不连设备。
+
+页面只消费这里的结果；坏文件/缺文件一律降级，不抛异常。
+"""
+
+from __future__ import annotations
+
+import json
+from datetime import datetime
+from pathlib import Path
+from urllib.parse import quote
+
+LIVE_CHANNELS = ("27-188-10-1", "27-188-10-2", "27-188-10-3", "27-188-10-4",
+                 "27-188-10-5", "27-188-10-6", "27-188-10-7", "27-188-10-8")
+
+
+def _console():
+    import console
+    return console
+
+
+def _ui_ai():
+    import ui_ai
+    return ui_ai
+
+
+def short_channel(key: str) -> str:
+    try:
+        return _console().short_channel(key)
+    except Exception:
+        return str(key or "").split("-")[-1] or "—"
+
+
+def snapshots(root: Path) -> list[dict]:
+    try:
+        import grid_live
+        rows = grid_live.read_snapshots(Path(root))
+        return rows if isinstance(rows, list) else []
+    except Exception:
+        return []
+
+
+def manifest(root: Path) -> list[dict]:
+    try:
+        rows = _console().load_manifest(Path(root))
+        return rows if isinstance(rows, list) else []
+    except Exception:
+        return []
+
+
+def status(root: Path) -> dict:
+    try:
+        return _console().load_status(Path(root))
+    except Exception:
+        return {}
+
+
+def start_params(root: Path) -> dict:
+    path = Path(root) / "start_params.json"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def human_ts(value) -> str:
+    s = str(value or "").strip()
+    if len(s) >= 16 and s[4] == "-" and s[10] in ("T", " "):
+        return f"{s[:10]} {s[11:16]}"
+    return s or "—"
+
+
+def dataset_href(rec: dict) -> str:
+    return ("/neware/dataset?channel=" + quote(str(rec.get("channel") or ""), safe="")
+            + "&testid=" + quote(str(rec.get("testid") or ""), safe=""))
+
+
+def dataset_name(rec: dict) -> str:
+    barcode = str(rec.get("barcode") or "").strip()
+    if barcode:
+        return barcode
+    return f"{short_channel(str(rec.get('channel') or ''))} / {rec.get('testid') or '—'}"
+
+
+def _sort_time(rec: dict) -> str:
+    return str(rec.get("collected_at") or "")
+
+
+def _retention(rec: dict):
+    soh = rec.get("soh")
+    if not isinstance(soh, dict) or not soh.get("available"):
+        return None
+    value = soh.get("capacity_retention_pct")
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _cycle_count(rec: dict) -> int:
+    soh = rec.get("soh")
+    if not isinstance(soh, dict):
+        return 0
+    try:
+        return int(soh.get("cycle_count") or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def retention_note(soh) -> str:
+    """保持率的界面提示：首圈差异 / 大于 100% 先看曲线。"""
+    if not isinstance(soh, dict) or not soh.get("available"):
+        return ""
+    try:
+        if _console().retention_caveat(soh):
+            return "首圈差异"
+    except Exception:
+        pass
+    try:
+        value = float(soh.get("capacity_retention_pct"))
+    except (TypeError, ValueError):
+        return ""
+    if value > 110 or value <= 0:
+        return "先看曲线"
+    return ""
+
+
+def reports(root: Path, share_dir) -> list[dict]:
+    if not share_dir:
+        return []
+    try:
+        ui = _ui_ai()
+        dirs = ui.REPORT_DIRS
+    except Exception:
+        dirs = ("报告任务", "报告任务-正式数据集")
+    items = []
+    for name in dirs:
+        folder = Path(share_dir) / name
+        try:
+            files = list(folder.glob("SOH分析报告*.html"))
+        except OSError:
+            files = []
+        for path in files:
+            try:
+                mtime = datetime.fromtimestamp(path.stat().st_mtime).strftime("%Y-%m-%d %H:%M")
+            except OSError:
+                mtime = "—"
+            try:
+                link = _ui_ai()._report_link(path.name)
+            except Exception:
+                link = "/neware/reports"
+            link = str(link).replace("&amp;", "&")
+            items.append({"name": path.name, "mtime": mtime, "link": link})
+    items.sort(key=lambda x: x["mtime"], reverse=True)
+    return items
+
+
+def derive_experiments(root: Path) -> list[dict]:
+    """从 manifest + start_params 派生实验。
+
+    有批次就按批次聚合；没有批次就单样本。配方不猜，未知显示“未登记”。
+    """
+    rows = manifest(root)
+    params = start_params(root)
+    snaps = {s.get("channel"): s for s in snapshots(root)}
+    groups: dict[str, dict] = {}
+    for rec in rows:
+        channel = str(rec.get("channel") or "")
+        p = params.get(channel) if isinstance(params.get(channel), dict) else {}
+        batch = str((p or {}).get("batch") or "").strip()
+        key = "batch:" + batch if batch else "rec:" + str(rec.get("key") or channel + "|" + str(rec.get("testid")))
+        group = groups.setdefault(key, {
+            "key": key, "batch": batch or "", "samples": [],
+            "channels": set(), "latest": "", "retention": None, "cycles": 0,
+        })
+        group["samples"].append(rec)
+        if channel:
+            group["channels"].add(channel)
+        group["latest"] = max(group["latest"], _sort_time(rec))
+        ret = _retention(rec)
+        if ret is not None:
+            group["retention"] = ret
+        group["cycles"] = max(group["cycles"], _cycle_count(rec))
+
+    result = []
+    for group in groups.values():
+        samples = sorted(group["samples"], key=_sort_time, reverse=True)
+        first = samples[0] if samples else {}
+        channels = sorted(group["channels"])
+        states = [snaps.get(ch, {}).get("status") for ch in channels]
+        if "running" in states:
+            state, tone = "运行中", "run"
+        elif "warn" in states:
+            state, tone = "暂停", "warn"
+        elif any(not s.get("upload_complete") for s in samples):
+            state, tone = "采集中", "warn"
+        else:
+            state, tone = "已结束", ""
+        result.append({
+            "key": group["key"],
+            "name": group["batch"] or dataset_name(first),
+            "batch": group["batch"],
+            "samples": samples,
+            "sample_count": len(samples),
+            "channels": [short_channel(ch) for ch in channels],
+            "state": state,
+            "tone": tone,
+            "latest": group["latest"],
+            "retention": group["retention"],
+            "retention_note": retention_note(first.get("soh")) if first else "",
+            "cycles": group["cycles"],
+            "href": dataset_href(first) if first else "/neware/datasets/neware",
+        })
+    result.sort(key=lambda x: x["latest"], reverse=True)
+    return result
+
+
+def today(root: Path, share_dir=None, donghua=None) -> dict:
+    """今天页需要的全部真实数据。"""
+    snaps = snapshots(root)
+    rows = manifest(root)
+    st = status(root)
+    items: list[dict] = []
+
+    offline = [s for s in snaps if s.get("status") == "offline"]
+    running = [s for s in snaps if s.get("status") == "running"]
+    if len(offline) == len(LIVE_CHANNELS) and LIVE_CHANNELS:
+        msg = (offline[0].get("message") if offline else "采集器还没有发布实时快照") or "快照不可用"
+        items.append({
+            "tone": "bad",
+            "title": "8 路通道快照已过期" if "过期" in msg else "8 路通道没有实时快照",
+            "meta": msg,
+            "href": "/neware/devices/bts",
+            "action": "去设备",
+        })
+    else:
+        for s in offline[:3]:
+            items.append({
+                "tone": "bad",
+                "title": short_channel(str(s.get("channel") or "")) + " 离线",
+                "meta": s.get("message") or "快照已过期",
+                "href": "/neware/devices/bts",
+                "action": "去设备",
+            })
+        for s in snaps:
+            if s.get("status") == "warn" and str(s.get("deviceStatus") or "").lower() in (
+                    "pause", "waitstart", "synctrl", "ligth"):
+                items.append({
+                    "tone": "warn",
+                    "title": short_channel(str(s.get("channel") or "")) + " 暂停",
+                    "meta": "测试号 " + str(s.get("testId") or "—"),
+                    "href": "/neware/devices/bts",
+                    "action": "去设备",
+                })
+
+    try:
+        report_state = _console().report_state(Path(root))
+    except Exception:
+        report_state = {}
+    if report_state.get("state") == "running":
+        items.append({
+            "tone": "info",
+            "title": "报告任务正在跑",
+            "meta": "已开始 " + str(report_state.get("elapsed_s") or "—") + " 秒",
+            "href": "/ai/run",
+            "action": "看进度",
+        })
+
+    try:
+        import mcp_actions
+        pending = mcp_actions.read_pending(Path(root))
+    except Exception:
+        pending = {}
+    if pending:
+        items.append({
+            "tone": "info",
+            "title": "有报告请求待确认",
+            "meta": "确认后才开始生成",
+            "href": "/neware",
+            "action": "去问答",
+        })
+
+    incomplete = [r for r in rows if not r.get("upload_complete")]
+    for rec in incomplete[:2]:
+        items.append({
+            "tone": "info",
+            "title": dataset_name(rec) + " 正在采集",
+            "meta": short_channel(str(rec.get("channel") or "")) + " / " + str(rec.get("testid") or "—"),
+            "href": dataset_href(rec),
+            "action": "看数据集",
+        })
+
+    seen = set()
+    unique = []
+    for item in items:
+        if item["title"] in seen:
+            continue
+        seen.add(item["title"])
+        unique.append(item)
+
+    recent = sorted(rows, key=_sort_time, reverse=True)[:7]
+    report_items = reports(root, share_dir)
+    return {
+        "snapshots": snaps,
+        "running": len(running),
+        "offline": len(offline),
+        "datasets": len(rows),
+        "reports": len(report_items),
+        "latest_report": report_items[0] if report_items else None,
+        "items": unique[:6],
+        "recent": recent,
+        "status": st,
+        "donghua": donghua or {},
+    }

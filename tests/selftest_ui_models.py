@@ -1,0 +1,121 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""视图模型测试：实验派生、今天聚合、报告列表、坏数据容错。"""
+
+from __future__ import annotations
+
+import json
+import shutil
+import sys
+from datetime import datetime
+from pathlib import Path
+
+from _bootstrap import TMP  # noqa: E402
+
+from ui import view_models as vm  # noqa: E402
+
+FAILS: list[str] = []
+COUNT = 0
+
+
+def check(cond, label: str, detail: str = "") -> None:
+    global COUNT
+    COUNT += 1
+    if cond:
+        print("  PASS", label)
+    else:
+        print("  FAIL", label, detail)
+        FAILS.append(label)
+
+
+def _write(root: Path, share: Path) -> None:
+    if root.exists():
+        shutil.rmtree(root)
+    if share.exists():
+        shutil.rmtree(share)
+    root.mkdir(parents=True)
+    share.mkdir(parents=True)
+    recs = [
+        {"key": "27-188-10-1|1", "channel": "27-188-10-1", "devtype": 27, "devid": 188,
+         "subdevid": 10, "chlid": 1, "testid": "1", "barcode": "B1-a",
+         "collected_at": "2026-11-19T10:00:00", "upload_complete": True,
+         "soh": {"available": True, "cycle_count": 38, "capacity_retention_pct": 95.8}},
+        {"key": "27-188-10-2|2", "channel": "27-188-10-2", "devtype": 27, "devid": 188,
+         "subdevid": 10, "chlid": 2, "testid": "2", "barcode": "B1-b",
+         "collected_at": "2026-11-19T10:05:00", "upload_complete": True,
+         "soh": {"available": True, "cycle_count": 38, "capacity_retention_pct": 95.1}},
+        {"key": "27-188-10-3|3", "channel": "27-188-10-3", "devtype": 27, "devid": 188,
+         "subdevid": 10, "chlid": 3, "testid": "3", "barcode": "solo",
+         "collected_at": "2026-11-19T09:00:00", "upload_complete": False},
+    ]
+    lines = [json.dumps(r, ensure_ascii=False) for r in recs]
+    lines.insert(1, "{ 坏行，应该跳过")
+    (root / "manifest.jsonl").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    (root / "start_params.json").write_text(json.dumps({
+        "27-188-10-1": {"batch": "B1"},
+        "27-188-10-2": {"batch": "B1"},
+    }), encoding="utf-8")
+    now = datetime.now().astimezone().isoformat(timespec="seconds")
+    (root / "grid_live.json").write_text(json.dumps({
+        "updated_at": now,
+        "channels": [
+            {"channel": "27-188-10-1", "status": "running", "deviceStatus": "working", "testId": "1"},
+            {"channel": "27-188-10-2", "status": "running", "deviceStatus": "working", "testId": "2"},
+            {"channel": "27-188-10-3", "status": "offline", "deviceStatus": "stop", "testId": "3"},
+        ],
+    }), encoding="utf-8")
+    report_dir = share / "报告任务"
+    report_dir.mkdir()
+    (report_dir / "SOH分析报告_10-1_vs_10-2.html").write_text("<html>x</html>", encoding="utf-8")
+
+
+def main() -> int:
+    root = TMP / "ui_models_data"
+    share = TMP / "ui_models_share"
+    _write(root, share)
+
+    exps = vm.derive_experiments(root)
+    by_name = {e["name"]: e for e in exps}
+    check("B1" in by_name, "同批次聚合成一个实验")
+    if "B1" in by_name:
+        e = by_name["B1"]
+        check(e["sample_count"] == 2, "批次实验有两个样本")
+        check(e["state"] == "运行中", "批次实验状态来自快照")
+        check(e["channels"] == ["10-1", "10-2"], "批次实验通道正确")
+        check(e["cycles"] == 38, "批次实验圈数取最大值")
+    check("solo" in by_name and by_name["solo"]["sample_count"] == 1,
+          "无批次退化为单样本")
+    check(by_name.get("solo", {}).get("state") == "采集中",
+          "未采完的单样本标采集中")
+
+    today = vm.today(root, share)
+    check(today["datasets"] == 3, "数据集数量")
+    check(today["running"] == 2, "运行通道数量")
+    check(today["offline"] >= 1, "离线通道计入")
+    titles = [i["title"] for i in today["items"]]
+    check(any("离线" in t for t in titles), "今天队列有离线项")
+    check(any("正在采集" in t for t in titles), "今天队列有正在采集项")
+    check(today["recent"][0]["testid"] == "2", "最近数据集按时间倒序")
+    check(today["latest_report"] and "正式" not in today["latest_report"]["name"],
+          "报告列表可读")
+
+    reps = vm.reports(root, share)
+    check(len(reps) == 1 and reps[0]["link"] == "/report/file?a=10-1&b=10-2",
+          "两通道报告链接正确")
+    check(vm.dataset_href({"channel": "27-188-10-1", "testid": "1&2"}).endswith("1%262"),
+          "数据集链接会编码 &")
+
+    empty = TMP / "ui_models_empty"
+    if empty.exists():
+        shutil.rmtree(empty)
+    empty.mkdir(parents=True)
+    check(vm.derive_experiments(empty) == [], "空目录不抛异常")
+    check(vm.today(empty, None)["datasets"] == 0, "空目录今天页可读")
+
+    print("-" * 50)
+    print(f"通过 {COUNT - len(FAILS)} 项，失败 {len(FAILS)} 项")
+    return 1 if FAILS else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

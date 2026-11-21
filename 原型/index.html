@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="zh-CN" data-zcode-design>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>前端概念 · 三个方向</title>
+<style>
+:root{
+  --brand:#0d71ad; --bg:#f5f8fa; --surface:#ffffff;
+  --line:#dce6ee; --line-2:#c6d4df;
+  --ink:#0b2434; --fg:#1b2b37; --mut:#5d6f7d;
+  --sans:ui-sans-serif,-apple-system,"Segoe UI","Microsoft YaHei","PingFang SC",sans-serif;
+  --mono:"Cascadia Mono","Consolas","SFMono-Regular",monospace;
+}
+@media(prefers-color-scheme:dark){
+  :root{--bg:#0f151b;--surface:#151d25;--line:#26323d;--line-2:#334252;
+    --ink:#eef4f8;--fg:#e6eef4;--mut:#9aa9b6;--brand:#6cb6e0}
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.65 var(--sans)}
+.wrap{max-width:980px;margin:0 auto;padding:52px 24px 72px}
+.top{display:flex;align-items:center;gap:10px;margin-bottom:40px}
+.mark{width:30px;height:30px;border-radius:8px;background:var(--brand);color:#fff;
+  display:grid;place-items:center;font-size:14px;font-weight:700}
+@media(prefers-color-scheme:dark){.mark{color:#0b1a24}}
+.top b{font-size:15px;color:var(--ink);font-weight:600}
+.top .brand-sub{font-size:11.5px;color:var(--mut)}
+h1{font-size:30px;line-height:1.2;letter-spacing:-.02em;color:var(--ink);font-weight:600;margin:0 0 10px}
+.sub{font-size:13.5px;color:var(--mut);max-width:62ch;margin:0 0 28px;line-height:1.7}
+.grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));
+  border-top:1px solid var(--line);border-bottom:1px solid var(--line)}
+a.card{display:flex;flex-direction:column;gap:7px;padding:22px 20px;
+  color:inherit;text-decoration:none;border-left:1px solid var(--line)}
+a.card:first-child{border-left:0}
+a.card:hover{background:var(--surface)}
+.k{font-family:var(--mono);font-size:10.5px;color:var(--mut);letter-spacing:.04em}
+.card b{font-size:17px;color:var(--ink);font-weight:600}
+.card p{margin:0;font-size:12.5px;color:var(--mut);line-height:1.65;flex:1 1 auto}
+.go{font-size:12px;color:var(--brand);margin-top:8px}
+.foot{display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;
+  margin-top:22px;font-size:11px;color:var(--mut);line-height:1.7}
+@media(max-width:760px){
+  .wrap{padding:32px 16px 48px}
+  h1{font-size:25px}
+  .grid{grid-template-columns:1fr}
+  a.card{border-left:0;border-top:1px solid var(--line)}
+  a.card:first-child{border-top:0}
+}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="top">
+    <span class="mark" aria-hidden="true">河</span>
+    <b>河海电池智能分析平台</b>
+    <span class="brand-sub">前端概念 · 假数据</span>
+  </div>
+
+  <h1>三个方向，选一个继续</h1>
+  <p class="sub">同一套实验内容和边界，三种不同的信息重心。点进去后可以用设计模式选中元素或改 :root 变量，改动会写回本地 HTML。</p>
+
+  <div class="grid">
+    <a class="card" href="方向A-实验工作台/实验工作台.html">
+      <span class="k">方向 A</span>
+      <b>实验工作台</b>
+      <p>以一次实验为中心：今天先看要处理的事，点进实验是“证据 + AI 判断”两列；BTS 循环和东华表征分开，通道可看实时，保留问答、启动和报告。</p>
+      <span class="go">打开方向 A</span>
+    </a>
+    <a class="card" href="方向B-控制室/控制室.html">
+      <span class="k">方向 B</span>
+      <b>控制室</b>
+      <p>8 路通道是首页，深色，AI 变成报警条和卡片异常提示。适合每天盯设备、先处理异常。</p>
+      <span class="go">打开方向 B</span>
+    </a>
+    <a class="card" href="方向C-今日判断/今日判断.html">
+      <span class="k">方向 C</span>
+      <b>今日判断</b>
+      <p>首页直接是“今天需要你决定的事”，每条带结论、依据和动作。适合先看结论，再看数据。</p>
+      <span class="go">打开方向 C</span>
+    </a>
+  </div>
+
+  <div class="foot">
+    <span>数据全部是假的；实验与通道数值为演示，AI 输出标了“示例”。</span>
+    <span>改完告诉我，我重新读文件再继续。</span>
+  </div>
+</div>
+</body>
+</html>

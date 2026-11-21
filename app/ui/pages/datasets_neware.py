@@ -1,0 +1,62 @@
+"""数据集 / 新威：全部采集数据的列表页。"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from .. import components as c
+from .. import layout
+from .. import view_models as vm
+
+
+def _pct(value) -> str:
+    try:
+        return f"{float(value):.1f}%"
+    except (TypeError, ValueError):
+        return "—"
+
+
+def _cycles(rec: dict) -> str:
+    soh = rec.get("soh")
+    if isinstance(soh, dict):
+        try:
+            return str(int(soh.get("cycle_count") or 0))
+        except (TypeError, ValueError):
+            pass
+    return "—"
+
+
+def render(root: Path, share_dir=None) -> bytes:
+    rows_data = sorted(vm.manifest(root), key=lambda r: str(r.get("collected_at") or ""),
+                       reverse=True)
+    if rows_data:
+        rows = []
+        for rec in rows_data:
+            soh = rec.get("soh")
+            retention = None
+            if isinstance(soh, dict) and soh.get("available"):
+                retention = soh.get("capacity_retention_pct")
+            note = vm.retention_note(soh)
+            ret = c.esc(_pct(retention)) + ((" " + c.tag(note)) if note else "")
+            status = c.pill("已采完", "run") if rec.get("upload_complete") else c.pill("采集中", "warn")
+            rows.append(
+                f'<tr><td><a href="{c.esc(vm.dataset_href(rec))}">{c.esc(vm.dataset_name(rec))}</a></td>'
+                f'<td class="mono">{c.esc(vm.short_channel(str(rec.get("channel") or "")))}</td>'
+                f'<td class="mono">{c.esc(rec.get("testid") or "—")}</td>'
+                f"<td>{status}</td>"
+                f'<td class="num">{c.esc(_cycles(rec))}</td>'
+                f'<td class="num">{ret}</td>'
+                f'<td class="mono">{c.esc(vm.human_ts(rec.get("collected_at")))}</td></tr>')
+        table = c.table(["数据集", "通道", "测试号", "状态", "圈数", "保持率", "采集时间"],
+                        "".join(rows))
+    else:
+        table = c.empty("还没有数据集", "采集器写入第一条 manifest 后，这里会出现。",
+                        c.btn("去设备", "/neware/devices/bts"), "folder")
+
+    actions = (c.btn("旧版数据页", "/neware/data", attrs='target="_blank" rel="noopener"')
+               + c.btn("去设备", "/neware/devices/bts", "primary"))
+    body = f"""
+{c.page_head("数据集 · 新威", "全部采集数据；点一行看逐圈曲线和工步", actions)}
+<div class="section-head"><h2>全部数据集</h2><span class="count">{len(rows_data)} 个</span></div>
+{table}"""
+    return layout.page(root, "数据集 · 新威", body, "/neware/datasets/neware")

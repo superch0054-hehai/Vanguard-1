@@ -624,22 +624,16 @@ def main() -> int:
 
         print()
         print(BAR)
-        print("⑧ 新外壳：校徽 / 水印 / 页脚（旧报告卡片已移除）")
+        print("⑧ 新外壳：品牌标记 / 页脚（旧报告卡片已移除）")
         print(BAR)
         # ★ 旧的「生成报告」卡片（四个下拉 + 黑底日志面板 + 进度条 + 逐字吐字）整块移除：
         #   同一件事不该有两套入口/两套进度显示，它的职责已由 /ai → /ai/run 接管。
         #   那些元素（rlog/rbar/rpct/rPush/rTyping/rSetBar/rPoll）的等价断言已经
         #   在 selftest_ui_ai 里对 /ai/run 重建（⑪ 进度页 / ㉑ 数据页）。
-        _uri = re.search(r'--seal:url\("data:image/png;base64,([^"]+)"\)', home2)
-        c.ok(_uri is not None and len(_uri.group(1)) > 8000,
-             "★ 校徽真的内嵌进去了（不是空占位）",
-             f"{len(_uri.group(1)) if _uri else 0} 字符")
-        c.ok(home2.count("data:image/png;base64,") == 1,
-             "★ 校徽整页只有一份（走 CSS 变量 --seal 复用）",
-             str(home2.count("data:image/png;base64,")))
-        # 页头的校徽属性走单引号（ui_ai 的 HTML 风格），水印那层走外壳模板的双引号。
-        c.ok("class='seal'" in home2 and 'class="wm"' in home2,
-             "页头一枚校徽 + 背景一枚水印（同一张图）")
+        c.ok('class="ui-mark"' in home2 and ">河<" in home2,
+             "新外壳品牌标记在", "ui-mark")
+        c.ok('class="ui-topbar"' in home2 and 'class="ui-foot"' in home2,
+             "新外壳顶栏与页脚在")
         c.ok("河海大学" in home2, "页头/页脚署了学校名")
 
         print()

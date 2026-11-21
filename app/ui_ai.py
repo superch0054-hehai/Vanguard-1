@@ -64,9 +64,9 @@ ACTIONS = [
      "desc": "读取最新数据 → 计算指标 → 大模型撰写判断 → 校验 → 生成完整报告。约 1~2 分钟，过程可见。",
      "href": "#pick", "primary": True},
     {"id": "data", "title": "电池数据总览",
-     "desc": "逐圈曲线、容量与库伦效率", "href": "/neware/data"},
+     "desc": "逐圈曲线、容量与库伦效率", "href": "/neware/datasets/neware"},
     {"id": "live", "title": "运行台",
-     "desc": "八通道实时看板", "href": "/neware/grid"},
+     "desc": "八通道实时看板", "href": "/neware/devices/bts"},
     {"id": "reports", "title": "历史报告",
      "desc": "打开或下载最近生成的报告", "href": "/neware/reports"},
 ]
