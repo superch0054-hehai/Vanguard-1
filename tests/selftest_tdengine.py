@@ -2078,7 +2078,7 @@ def test_start_stop_scripts() -> int:
              "★ scripts/ 里 service.sh 仍在（它是原来的唯一成员）")
         # ★ 备份环节的断言要**只看那一段**：`for f in $ROOT_SH` 在 --check/核对等别处也出现，
         #   只按全文匹配会"被别处的同名字样蒙过"（反证时抓到的假绿）。
-        bk = re.search(r'step "3\. 备份.*?\n\} \| ssh', deploy, re.S)
+        bk = re.search(r'step "\d+\. 备份.*?\n\} \| ssh', deploy, re.S)
         bk_txt = bk.group(0) if bk else ""
         c.ok(bk_txt and re.search(r'for f in \$SCRIPTS\b', bk_txt) is not None,
              "★★ 部署.sh 的**备份那一段**真的把 $SCRIPTS 备了一份（覆盖前留旧版）",

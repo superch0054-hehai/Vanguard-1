@@ -269,6 +269,14 @@ class GridPageContractTests(unittest.TestCase):
                       "showStartParams", "openInfoModal"):
             self.assertIn(token, self.src)
 
+    def test_one_second_refresh_and_busy_state(self):
+        # 2026-11-22 延迟治理：可见 1 秒刷新、后台停表、采集器忙不冒充离线。
+        for token in ("REFRESH_MS = 1000", "refreshMs", "visibilitychange",
+                      "document.hidden", "采集器忙", "snap-age", "tickAges",
+                      "已提交，等待设备确认", "valuesAt"):
+            self.assertIn(token, self.src)
+        self.assertNotIn("每 10 秒读取采集器快照", self.src)
+
 
 class StartPageTests(unittest.TestCase):
     """S2 外壳：路由页只配置、不下发；工步 XML 解析未接不造假数据。"""

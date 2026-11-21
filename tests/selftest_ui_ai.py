@@ -412,8 +412,8 @@ def test_routes() -> int:
         c.ok(code4 == 200 and _cfg.get("controlEnabled") is False
              and len(_cfg.get("channels") or []) == 8,
              "★★ 看板 API 只读（controlEnabled=false、八通道）", cfg[:120])
-        c.ok(_cfg.get("refreshMs") == 10000 and _cfg.get("source") == "collector",
-             "★ 看板按 10 秒读采集器快照（refreshMs=10000）", cfg[:120])
+        c.ok(_cfg.get("refreshMs") == 1000 and _cfg.get("source") == "collector",
+             "★ 看板按 1 秒读采集器快照（refreshMs=1000）", cfg[:120])
         c.ok("GridService" not in inspect.getsource(console.Handler),
              "★★ 平台进程不再实例化 GridService（502 只由采集器连接）")
         stamp = datetime.now().astimezone().isoformat(timespec="seconds")

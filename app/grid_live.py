@@ -60,17 +60,26 @@ def empty_snapshot(key: str, message: str = "", stale: bool = False) -> dict[str
     return dict(channel=key, testId=None, status="offline", deviceStatus="unknown",
                 volt=None, curr=None, cap=None, eng=None, soh=None, stepType=None,
                 stepTimeS=None, cycleId=None, updateAt=None, barcode=None,
-                message=message, stale=stale)
+                message=message, stale=stale, statusAt=None, valuesAt=None,
+                snapshotAt=None)
 
 
-def current_soh(data_dir: Path, channel: str, test_id: Any) -> float | None:
-    """只认同通道、同测试号的摘要；同 key 取最后一行（与 manifest 约定一致）。"""
-    if not test_id:
-        return None
+# SOH 缓存：按 manifest 的 (mtime, size) 失效。一次快照要查 8 个通道，
+# 以前每路都全量扫一遍 manifest；缓存后一次快照只读一次（manifest 变了才重读）。
+_SOH_CACHE: dict[str, tuple[tuple[int, int], dict[tuple[str, str], float | None]]] = {}
+
+
+def _manifest_soh_map(data_dir: Path) -> dict[tuple[str, str], float | None]:
     path = Path(data_dir) / "manifest.jsonl"
-    if not path.is_file():
-        return None
-    result = None
+    try:
+        stat = path.stat()
+    except OSError:
+        return {}
+    stamp = (stat.st_mtime_ns, stat.st_size)
+    cached = _SOH_CACHE.get(str(path))
+    if cached is not None and cached[0] == stamp:
+        return cached[1]
+    result: dict[tuple[str, str], float | None] = {}
     try:
         with path.open("r", encoding="utf-8") as fh:
             for line in fh:
@@ -78,37 +87,69 @@ def current_soh(data_dir: Path, channel: str, test_id: Any) -> float | None:
                     record = json.loads(line)
                 except json.JSONDecodeError:
                     continue
-                if (record.get("channel") == channel
-                        and str(record.get("testid")) == str(test_id)):
-                    soh = record.get("soh")
-                    result = (numeric(soh.get("capacity_retention_pct"))
-                              if isinstance(soh, dict) and soh.get("available") else None)
+                channel = record.get("channel")
+                testid = record.get("testid")
+                if channel is None or testid is None:
+                    continue
+                soh = record.get("soh")
+                result[(str(channel), str(testid))] = (
+                    numeric(soh.get("capacity_retention_pct"))
+                    if isinstance(soh, dict) and soh.get("available") else None)
     except OSError:
-        return None
+        return {}
+    _SOH_CACHE[str(path)] = (stamp, result)
     return result
 
 
-def build_snapshot(client: Any, data_dir: Path) -> list[dict[str, Any]]:
+def current_soh(data_dir: Path, channel: str, test_id: Any) -> float | None:
+    """只认同通道、同测试号的摘要；同 key 取最后一行（与 manifest 约定一致）。"""
+    if not test_id:
+        return None
+    return _manifest_soh_map(Path(data_dir)).get((str(channel), str(test_id)))
+
+
+def build_snapshot(client: Any, data_dir: Path,
+                   on_status: Any = None) -> list[dict[str, Any]]:
     """用**调用方已有的** client 读一次八通道；失败也返回八行（不抛异常）。
 
     这是采集器主循环里的一个步骤：任何一项读不到都不该把采集服务带崩，
     所以错误被收成每一行的 `message`，让页面如实显示“离线/实时值缺失”。
+
+    `on_status(partial_rows)`：状态一读回来就回调一次（不等实时数值/测试号）。
+    采集器用它先写一份“只有状态”的快照 —— 数值查询慢或超时（最长 30s）时，
+    暂停/停止这类状态变化不必陪着等。回调异常不影响后续读取。
     """
     from neware_client import NewareError, parse_channel, parse_dev_field
 
     channels = [parse_channel(key) for key in LIVE_CHANNELS]
-    result = {key: empty_snapshot(key) for key in LIVE_CHANNELS}
     now_iso = datetime.now().astimezone().isoformat(timespec="seconds")
     try:
         statuses = {channel_key(row): row for row in client.parse_status(
-            client.getchlstatus(channels)) if channel_key(row) in result}
+            client.getchlstatus(channels)) if channel_key(row) in LIVE_CHANNELS}
     except (NewareError, ValueError, OSError) as exc:
         message = f"设备状态读取失败：{type(exc).__name__}"
         return [empty_snapshot(key, message) for key in LIVE_CHANNELS]
 
-    for key, state in statuses.items():
-        raw = state.get("status") or ""
-        result[key].update(deviceStatus=raw, status=status_view(raw))
+    # ---- 状态段：先给出去（页面最关心“有没有在跑/暂停”）----
+    result: dict[str, dict[str, Any]] = {}
+    for key in LIVE_CHANNELS:
+        row = empty_snapshot(key)
+        state = statuses.get(key)
+        if state is None:
+            row["message"] = "设备未返回此通道状态"
+        else:
+            raw = state.get("status") or ""
+            row.update(deviceStatus=raw, status=status_view(raw), statusAt=now_iso)
+        result[key] = row
+    if on_status is not None:
+        # 至少一路真的读到了状态才先写；全空说明连接半死，保留上一份好快照。
+        known = any(str(row.get("deviceStatus") or "unknown") != "unknown"
+                    for row in result.values())
+        if known:
+            try:
+                on_status([dict(row) for row in result.values()])
+            except Exception:      # noqa: BLE001 —— 回调失败不能影响采集
+                pass
 
     live: dict[str, dict[str, Any]] = {}
     realtime_failed = False
@@ -129,15 +170,15 @@ def build_snapshot(client: Any, data_dir: Path) -> list[dict[str, Any]]:
     except (NewareError, ValueError, OSError):
         tests = {}
 
+    soh_map = _manifest_soh_map(Path(data_dir)) if any(tests.values()) else {}
     for key in LIVE_CHANNELS:
-        state = statuses.get(key)
-        if state is None:
-            result[key]["message"] = "设备未返回此通道状态"
+        item = result[key]
+        if item["deviceStatus"] == "unknown":
             continue
         row = live.get(key)
         test_id = tests.get(key, {}).get("testid")
-        item = result[key]
-        item.update(testId=test_id, soh=current_soh(data_dir, key, test_id))
+        item["testId"] = test_id
+        item["soh"] = soh_map.get((key, str(test_id))) if test_id else None
         if row is None:
             item["message"] = ("实时查询失败；通道状态仍来自设备"
                                if realtime_failed else "实时数据暂不可读")
@@ -150,7 +191,8 @@ def build_snapshot(client: Any, data_dir: Path) -> list[dict[str, Any]]:
                     # inquire.relativetime = 当前工步已进行秒数（totaltime 是整场测试）
                     stepTimeS=numeric(row.get("relativetime")),
                     cycleId=row.get("cycle_id"),
-                    barcode=row.get("barcode") or None, updateAt=now_iso)
+                    barcode=row.get("barcode") or None, updateAt=now_iso,
+                    valuesAt=now_iso)
         if item["status"] == "running" and item["volt"] is None:
             item["status"] = "warn"
             item["message"] = "电压数据不可读"
@@ -216,10 +258,12 @@ def read_snapshots(data_dir: Path, now: float | None = None) -> list[dict[str, A
             base.update(by_key.get(key) or {})
             base["channel"] = key
             base["stale"] = bool(stale)
+            base["snapshotAt"] = payload.get("updated_at")
             if stale:
                 base["status"] = "offline"
                 when = "未知" if age is None else f"{int(age)} 秒前"
-                base["message"] = f"实时快照已过期：采集器最近一次读取在 {when}"
+                base["message"] = (f"采集器忙（可能正在搬运大测试数据）："
+                                   f"快照已过期，最近一次读取在 {when}")
             result.append(base)
         return result
     except (OSError, ValueError, TypeError):

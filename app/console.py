@@ -1762,7 +1762,7 @@ class Handler(BaseHTTPRequestHandler):
             self._json(self._grid_snapshots())
         elif path == "/neware/grid/api/config":
             self._json({"channels": list(grid_live.LIVE_CHANNELS),
-                        "controlEnabled": False, "refreshMs": 10000,
+                        "controlEnabled": False, "refreshMs": 1000,
                         "source": "collector", "staleAfterS": grid_live.STALE_AFTER_S})
         elif path == "/neware/grid/api/control/config":
             self._serve_control_config()

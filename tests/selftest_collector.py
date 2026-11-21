@@ -906,6 +906,94 @@ def test_live_snapshot_failure(c: Checker) -> None:
          "★★ poll_once 空状态报通讯异常（交给主循环重连）", repr(raised))
 
 
+def test_yield_and_pending(c: Checker) -> None:
+    """2026-11-22：大下载分片让位 + 结束收尾非阻塞（暂停后平台不再整段卡住）。"""
+    # ---- A. 分片：一批一 tick，批次之间 live 能读状态 ----
+    fake = FakeTransport()
+    fake.status = "working"
+    fake.testid = "777"
+    fake.complete = False
+    fake.uploaded = 2500
+    fake.detail_rows = 2500
+    col = make_collector(fake)
+    col.last_status = {"27-188-10-2": "working"}
+    bkt = col.bucket_dir(col.channels[0], "777")
+    if bkt.exists():
+        shutil.rmtree(bkt)
+    cu = col._catchup_begin(col.channels[0])
+    c.ok(cu is not None, "分片任务已建立（2500 行待补）")
+    if cu is None:
+        return
+    before = len(fake.calls)
+    state = col._catchup_step(cu, budget_s=0.0)
+    c.eq(state, "more", "★ 单次 tick 只搬一批（2500 行 → 还有剩余）")
+    downloads = [x for x in fake.calls[before:] if x == "download"]
+    c.eq(len(downloads), 1, "★ 单次 tick 只发一条 download（旧版一口气发 3 条）")
+    col.live_pass()
+    c.ok("getchlstatus" in fake.calls[before:],
+         "★★ 批次之间快照仍能读状态（让位生效）")
+    ticks = 0
+    while col._catchup_step(cu, budget_s=0.0) != "done":
+        ticks += 1
+        if ticks > 10:
+            break
+    c.eq(cu.added, 2500, "分片搬完后新增 2500 行")
+    prog = json.loads((bkt / "progress.json").read_text(encoding="utf-8-sig"))
+    c.eq(prog["rows_collected"], 2500, "水位随之更新")
+
+    # ---- B. 结束收尾非阻塞：等上传期间不落盘，但 live 照跑 ----
+    fake2 = FakeTransport()
+    fake2.status = "finish"
+    fake2.testid = "778"
+    fake2.complete = False
+    fake2.uploaded = 1200
+    fake2.detail_rows = 30
+    col2 = make_collector(fake2)
+    col2._wait_upload_complete = lambda ch, tid: True   # 兜底 collect 不白等
+    col2.last_status = {"27-188-10-2": "working"}
+    n = col2.poll_once(defer_finish=True)
+    c.eq(n, 0, "defer_finish：不再同步补采")
+    c.ok("27-188-10-2" in col2._pending_finish, "★ 结束待办已登记")
+    before2 = len(fake2.calls)
+    col2.finish_tick()
+    col2.live_pass()
+    c.ok("getchlstatus" in fake2.calls[before2:],
+         "★★ 等上传期间快照仍能读状态（旧版这里会卡最长 900s）")
+    bkt2 = col2.bucket_dir(col2.channels[0], "778")
+    c.ok(not (bkt2 / "detail.csv").exists()
+         or C.Collector._count_rows(bkt2 / "detail.csv") == 0,
+         "★ 上传未完成时不落盘")
+    fake2.complete = True
+    for _ in range(12):
+        pf = col2._pending_finish.get("27-188-10-2")
+        if pf is not None:
+            pf.next_probe = 0.0
+        col2.finish_tick()
+        if not col2._pending_finish:
+            break
+    c.ok(not col2._pending_finish, "上传完成后待办收尾（不需要第二次手动触发）")
+    c.ok((bkt2 / "progress.json").exists(), "收尾后水位已写")
+
+
+def test_status_segment_first(c: Checker) -> None:
+    """状态段先落盘：实时值全空时，状态与 statusAt 仍要写出去（数值不冒充）。"""
+    path = OUT / G.LIVE_REL
+    if path.exists():
+        path.unlink()
+    fake = FakeTransport()
+    fake.empty_inquire = True
+    col = make_collector(fake)
+    c.ok(not col.live_pass(), "实时值全空 → 整份快照判失败（不冒充）")
+    c.ok(path.exists(), "★ 但状态段已经先落盘（不等慢数值）")
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    rows = {row["channel"]: row for row in payload["channels"]}
+    row = rows["27-188-10-2"]
+    c.ok(bool(row.get("statusAt")), "★ 状态段带 statusAt（状态的新鲜度单独记）")
+    c.eq(row.get("valuesAt"), None, "★ 数值没有假装新鲜（valuesAt 仍为空）")
+    c.ok(row.get("status") in ("running", "warn"),
+         "状态段如实反映设备状态", str(row.get("status")))
+
+
 def test_control_pass(c: Checker) -> None:
     """低风险控制：collector 用现有连接执行队列；未使能/非法/过期全部拒绝。"""
     def with_control(enabled: bool):
@@ -1154,6 +1242,18 @@ def main() -> int:
     print("⑮ 低风险控制队列（collector 用唯一连接执行）")
     print(BAR)
     test_control_pass(c)
+
+    print()
+    print(BAR)
+    print("⑯ 分片让位与结束待办（大下载不再占住快照/控制）")
+    print(BAR)
+    test_yield_and_pending(c)
+
+    print()
+    print(BAR)
+    print("⑰ 状态段先落盘（慢数值不拖状态变化）")
+    print(BAR)
+    test_status_segment_first(c)
 
     print()
     print(BAR)

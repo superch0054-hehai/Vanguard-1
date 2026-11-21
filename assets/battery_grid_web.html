@@ -173,7 +173,8 @@
       "27-188-10-1", "27-188-10-2", "27-188-10-3", "27-188-10-4",
       "27-188-10-5", "27-188-10-6", "27-188-10-7", "27-188-10-8"
     ];
-    const REFRESH_MS = 10000;
+    const REFRESH_MS = 1000;
+    let refreshMs = REFRESH_MS;
     const state = { entries: new Map(), busy: false, timer: null };
     const $ = id => document.getElementById(id);
     const txt = v => v === null || v === undefined || v === "" ? "—" : String(v);
@@ -206,6 +207,29 @@
     }
     const stateMeta = st => STATE_META[st] || STATE_META.offline;
     const stateText = st => stateMeta(st).text;
+
+    /* ---------------- 新鲜度：每秒自增的“X 秒前” ---------------- */
+    function ageSeconds(iso) {
+      if (!iso) return null;
+      const t = Date.parse(iso);
+      if (isNaN(t)) return null;
+      return Math.max(0, Math.round((Date.now() - t) / 1000));
+    }
+    function ageText(iso) {
+      const s = ageSeconds(iso);
+      if (s === null) return "暂无实时数据";
+      return s < 2 ? "更新于 刚刚" : "更新于 " + s + " 秒前";
+    }
+    function tickAges() {
+      document.querySelectorAll(".ch-age[data-at]").forEach(el => {
+        el.textContent = ageText(el.dataset.at);
+      });
+      const snap = document.querySelector(".snap-age[data-at]");
+      if (snap) {
+        const s = ageSeconds(snap.dataset.at);
+        snap.textContent = s === null ? "" : "快照 " + s + " 秒前";
+      }
+    }
 
     /* ---------------- 低风险控制：提交 → 轮询回执 ---------------- */
     async function ctlInit() {
@@ -297,6 +321,8 @@
         });
         const d = await r.json();
         if (!r.ok || !d.ok) throw new Error(d.error || "提交失败");
+        // 乐观态：点完立刻在卡片上说话，不等 2 秒后的第一次轮询。
+        ctlStatus(ch, "已提交，等待设备确认…");
         await startstopPoll(ch, d.id, action);
       } catch (e) {
         ctlStatus(ch, "提交失败：" + e.message);
@@ -431,9 +457,9 @@
       if (!ctlText.get(item.channel)) ctlLine.hidden = true;
 
       const foot = addText(wrapper, "div", "", "ch-foot");
-      addText(foot, "span", item.updateAt
-        ? "更新于 " + new Date(item.updateAt).toLocaleTimeString()
-        : "暂无实时数据");
+      const ageAt = item.valuesAt || item.updateAt;
+      const ageSpan = addText(foot, "span", ageText(ageAt), "ch-age");
+      if (ageAt) ageSpan.dataset.at = ageAt;
       if (testId) {
         const link = document.createElement("a");
         link.href = "/neware/analysis?ds=" + encodeURIComponent(item.channel + "|" + testId);
@@ -476,13 +502,24 @@
         const stale = list.length > 0 && list.every(item => item.stale);
         const root = document.querySelector(".gridpage");
         if (root) root.classList.toggle("is-stale", stale);
-        $("connection").textContent = stale ? "采集器快照已过期" : "已读取采集器快照";
-        $("last-updated").textContent = "8 路 · 本页刷新 " +
-          new Date().toLocaleTimeString() + " · 每 10 秒读取采集器快照";
+        $("connection").textContent = stale
+          ? "采集器快照已过期（采集器忙）" : "已读取采集器快照";
+        const snap = list.length ? (list[0].snapshotAt || "") : "";
+        const lu = $("last-updated");
+        lu.textContent = "8 路 · 每 " +
+          Math.max(1, Math.round(refreshMs / 1000)) + " 秒读取采集器快照";
+        if (snap) {
+          const sp = document.createElement("span");
+          sp.className = "snap-age";
+          sp.dataset.at = snap;
+          lu.appendChild(document.createTextNode(" · "));
+          lu.appendChild(sp);
+          tickAges();
+        }
         const notice = $("notice");
         notice.hidden = !stale;
         notice.textContent = stale
-          ? (list[0].message || "采集器最近一次读取已超过 30 秒，卡片数值可能不是最新值。")
+          ? (list[0].message || "采集器忙：最近一次快照已超过 30 秒，数值可能不是最新。")
           : "";
         render();
       } catch(e) {
@@ -916,11 +953,37 @@
 
     $("refresh").onclick = refresh;
     initControlMenu();
+
+    async function initRefreshMs() {
+      try {
+        const r = await fetch("/neware/grid/api/config", {cache: "no-store"});
+        if (r.ok) {
+          const cfg = await r.json();
+          if (Number(cfg.refreshMs) > 0) refreshMs = Number(cfg.refreshMs);
+        }
+      } catch (e) { /* 用默认 1 秒 */ }
+    }
+    function startTimer() {
+      if (state.timer) clearInterval(state.timer);
+      state.timer = setInterval(refresh, refreshMs);
+    }
+    // 页面在后台时浏览器会节流定时器（看起来像“卡住了”）；隐藏就停表，回来立即刷新。
+    document.addEventListener("visibilitychange", function () {
+      if (document.hidden) {
+        if (state.timer) { clearInterval(state.timer); state.timer = null; }
+      } else {
+        refresh();
+        startTimer();
+      }
+    });
+
     async function init() {
       render();
+      await initRefreshMs();
       await refresh();
       ctlInit();
-      state.timer = setInterval(refresh, REFRESH_MS);
+      startTimer();
+      setInterval(tickAges, 1000);
     }
     init();
   </script>
