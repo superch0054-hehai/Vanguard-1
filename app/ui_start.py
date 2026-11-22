@@ -16,13 +16,13 @@ from typing import Any
 
 import grid_live
 import ui_ai
+from ui import layout as ui_layout
 
 CHANNELS = grid_live.LIVE_CHANNELS
 SHORT = {key: "-".join(key.split("-")[2:]) for key in CHANNELS}
 DEFAULT_TEMPLATE_DIR = r"D:\Program Files\NEWARE\BTSClient80\StepManager\Template"
 
 CSS = """
-.ail{max-width:1248px}
 .startpage{max-width:none}
 .startpage .crumbs{font-size:12.5px;color:var(--mut);margin:14px 0 4px}
 .startpage .crumbs a{color:var(--accent);text-decoration:none}
@@ -750,7 +750,7 @@ def render_start(root: Path, channel: Any) -> bytes:
      data-short="{html.escape(short)}" data-state="{html.escape(st['text'])}"
      data-reason="{html.escape(st['reason'])}">
   <nav class="crumbs" aria-label="面包屑">
-    <a href="/neware/grid">运行台</a><span class="sp">/</span>
+    <a href="/neware/devices/bts">设备 · 新威</a><span class="sp">/</span>
     <span>{html.escape(short)}</span><span class="sp">/</span><span>启动实验</span>
   </nav>
   <header class="sp-head">
@@ -761,7 +761,7 @@ def render_start(root: Path, channel: Any) -> bytes:
     </div>
     <div class="actions">
       <span class="pill mute">只读配置</span>
-      <a class="btn btn-secondary" href="/neware/grid">取消</a>
+      <a class="btn btn-secondary" href="/neware/devices/bts">取消</a>
     </div>
   </header>
   {stop}{warn}
@@ -928,5 +928,5 @@ const chReason = {st['reason']!r};
 {JS}
 </script>
 """
-    return ui_ai.shell(root, f"启动实验 · {short}", "/neware/grid/start",
-                       body, extra_css=CSS, with_sidebar=False)
+    return ui_layout.page(root, f"启动实验 · {short}", body,
+                          "/neware/devices/bts", extra_css=CSS)

@@ -26,6 +26,7 @@ import json
 from pathlib import Path
 
 import ui_ai
+from ui import layout as ui_layout
 from figures import cycles_of, load_steps
 from probe import RETENTION_BASELINE_CYCLE, bucket_finished
 
@@ -379,7 +380,7 @@ def _head_html(main: dict, cmp_data: dict | None) -> str:
         '<h1>数据分析工作台</h1>'
         f'<p class="an-sub">当前数据集 <b>{_esc(main["label"])}</b> ｜ {_esc(ctx)}</p>'
         '</div><div class="an-head-side">' + chip +
-        '<a class="an-link" href="/neware/data">← 返回数据集</a>'
+        '<a class="an-link" href="/neware/datasets/neware">← 返回数据集</a>'
         f'<a class="an-link" href="{detail}">数据集详情</a>'
         '</div></div></header>'
     )
@@ -449,8 +450,8 @@ def render_analysis(data_dir: Path, ds: str = "", cmp: str = "") -> bytes:
         '<script src="/assets/echarts.min.js"></script>'
         f'<script>{js}</script>'
     )
-    return ui_ai.shell(root, "数据分析工作台 · " + ui_ai.BRAND, "/neware/data",
-                       body, extra_css=ui_ai.ANALYSIS_CSS)
+    return ui_layout.page(root, "数据分析工作台", body,
+                          "/neware/datasets/neware", extra_css=ui_ai.ANALYSIS_CSS)
 
 
 def _empty_page(root: Path) -> bytes:
@@ -460,11 +461,11 @@ def _empty_page(root: Path) -> bytes:
         '<h1>还没有可分析的数据集</h1>'
         '<p>当前数据目录里没有带工步层（steps.csv）的数据集。'
         '等采集完成一轮之后再来，或先到数据集页确认采集是否正常。</p>'
-        '<p><a class="an-btn" href="/neware/data">打开数据集页</a></p>'
+        '<p><a class="an-btn" href="/neware/datasets/neware">打开数据集页</a></p>'
         '</section></div>'
     )
-    return ui_ai.shell(root, "数据分析工作台 · " + ui_ai.BRAND, "/neware/data",
-                       body, extra_css=ui_ai.ANALYSIS_CSS)
+    return ui_layout.page(root, "数据分析工作台", body,
+                          "/neware/datasets/neware", extra_css=ui_ai.ANALYSIS_CSS)
 
 
 # ---------------------------------------------------------------------------

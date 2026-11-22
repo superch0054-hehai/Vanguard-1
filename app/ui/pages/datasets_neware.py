@@ -57,7 +57,7 @@ def render(root: Path, share_dir=None) -> bytes:
     actions = (c.btn("分析工作台", "/neware/analysis", attrs='target="_blank" rel="noopener"')
                + c.btn("去设备", "/neware/devices/bts", "primary"))
     body = f"""
-{c.page_head("数据集 · 新威", "全部采集数据；点一行看逐圈曲线和工步", actions)}
+{c.page_head("数据集 · 新威", "只读界面：全部采集数据只读，不会对测试机发命令；点一行看逐圈曲线和工步", actions)}
 <div class="section-head"><h2>全部数据集</h2><span class="count">{len(rows_data)} 个</span></div>
 {table}"""
     return layout.page(root, "数据集 · 新威", body, "/neware/datasets/neware")

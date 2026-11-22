@@ -383,22 +383,24 @@ def test_routes() -> int:
         c.ok("快捷操作" in home and 'data-action=' in home,
              "/ai 真的渲染了 ui_ai 的首页（不是 404 兜底页）")
         code2, home2 = get(base + "/neware/data")
-        c.ok(code2 == 200 and "27-188-10-1" in home2, "新威数据页 /neware/data 仍能列出数据集")
+        c.ok(code2 == 200 and "27-188-10-1" in home2
+             and '<header class="ui-topbar">' in home2,
+             "旧 /neware/data 兼容页仍列数据集（已套 v2 外壳）")
         code3, grid = get(base + "/neware/grid")
-        c.ok(code3 == 200 and "新威电池测试" in grid, "★ /neware/grid 返回八通道看板", str(code3))
-        c.ok("famwrap" in grid and "famlink on' href='/neware/grid'" in grid,
-             "★★ 看板保留平台侧栏，并高亮「运行台」")
-        c.ok(grid.count("<html") == 1 and grid.count("<body") == 1
-             and "<div class='gridpage'>" in grid,
-             "★ 看板内容作为片段嵌进外壳（没有第二套 html/body）")
+        c.ok(code3 == 200 and "新威电池测试" in grid,
+             "★ 旧 /neware/grid 重定向到 v2 设备页（看板内容还在）", str(code3))
+        c.ok('<header class="ui-topbar">' in grid and "<aside class=\"ui-rail\"" in grid
+             and "gridpage" in grid,
+             "★★ 看板在 v2 外壳内（顶栏 + 统一侧栏 + 看板片段）")
         code_s, start_page = get(base + "/neware/grid/start?channel=10-7")
         c.ok(code_s == 200 and "启动实验" in start_page
              and start_page.count('class="step-panel"') == 4
              and "工步号" in start_page,
              "★ 启动页从 ?channel= 进入，4 步框架", str(code_s))
-        c.ok("<div class='famwrap'>" not in start_page
-             and "<aside class='famside'>" not in start_page,
-             "★★ 启动页是任务页，无侧栏")
+        c.ok('<header class="ui-topbar">' in start_page
+             and "<aside class=\"ui-rail\"" in start_page
+             and "famwrap" not in start_page,
+             "★★ 启动页套 v2 外壳（顶栏 + 统一侧栏）")
         c.ok('id="startBtn"' in start_page and "确认启动（未使能）" in start_page,
              "★ 设备命令未使能时确认启动按钮禁用")
         code_bad, bad = get(base + "/neware/grid/start?channel=10-9")
@@ -841,6 +843,8 @@ def test_run_start() -> int:
         print(BAR); print("⑨ 起任务（跑假脚本）/ 服务端校验"); print(BAR)
         code, body = get(base + "/ai/run?a=10-1&b=10-2&c=10-3&d=10-4")
         c.ok(code == 200 and "电芯 SOH 分析进度" in body, "/ai/run 页面 200 且有标题", str(code))
+        c.ok('<header class="ui-topbar">' in body and "<aside class=\"ui-rail\"" in body,
+             "★ /ai/run 也套 v2 外壳（顶栏 + 统一侧栏）")
         c.ok("本次对比：10-1 vs 10-2 vs 10-3 vs 10-4" in body,
              "本次对比的四个通道都写出来了（顺序也对）")
         # ① 服务端不许信任前端：三种非法输入都必须拒绝，且**一个进程都不许起**。
@@ -1085,19 +1089,21 @@ def test_dataset_page() -> int:
         return c.report()
     html = console.render_dataset(DATA, rec244).decode("utf-8")
     body = html[html.index("<body"):]
-    # ---- ① 新外壳在 ----
-    c.ok("<!doctype html>" in html and html.count("data:image/png;base64,") == 1,
-         "★ 整页 HTML，校徽只内嵌一份（不发额外请求）")
+    # ---- ① v2 外壳在 ----
+    c.ok("<!doctype html>" in html, "★ 整页 HTML")
     c.ok(f"<title>数据详情 · {ui_ai.BRAND}</title>" in html,
-         "★ 标题走新外壳那套（数据详情 · 平台名）")
-    c.ok("<a class='aibrand' href='/'" in body, "★ 新页头在（平台名可点回平台首页）")
-    c.ok("<footer><span>河海大学 · 电池实验室</span>" in body, "★ 新页脚在")
-    c.ok(body.count('class="wm"') == 1, "★ 水印在（且只有一份）",
-         str(body.count('class="wm"')))
-    c.ok("<a class='aiback' href='/'>← 返回</a>" in body,
-         "★ 家族子页 → 页头出现「← 返回」（回门户）")
+         "★ 标题走外壳那套（数据详情 · 平台名）")
+    c.ok('class="ui-topbar"' in body and 'class="ui-rail"' in body,
+         "★ v2 外壳：顶栏 + 统一侧栏")
+    c.ok('class="ui-brand"' in body, "★ 顶栏平台名可点回平台首页")
+    c.ok('<footer class="ui-foot">' in body, "★ v2 页脚在")
+    c.ok('class="wm"' not in body and "data:image/png;base64," not in html,
+         "★ 旧水印/校徽不再插入（v2 顶栏品牌代替）")
     # ---- ② 旧外壳的痕迹一个不留 ----
-    c.ok("BatteryLab 数据控制台" not in html, "★ 旧页头那句「BatteryLab 数据控制台」不在了")
+    c.ok("aibrand" not in body and "aiback" not in body,
+         "★ 旧外壳页头/返回都不在了")
+    c.ok("BatteryLab 数据控制台" not in html,
+         "★ 旧页头那句「BatteryLab 数据控制台」不在了")
     c.ok("BatteryLab 控制台 v" not in html, "★ 旧页脚那句也随旧外壳一起走了")
     c.ok('class="wrap"' not in body and 'class="brand"' not in body,
          "★ 旧外壳的 .wrap/.brand 没被一起搬进正文")
@@ -1179,28 +1185,20 @@ def test_dataset_page() -> int:
     miss = miss[miss.index("<body"):]
     c.ok("本地数据目录不存在" in miss, "★ 无目录 → 明确说没有图表")
     shutil.rmtree(tmp_root, ignore_errors=True)
-    # ---- ⑤ 样式跟着新外壳来：该有的有、不该有的一律没有 ----
+    # ---- ⑤ 样式跟着 v2 外壳来：统一令牌 + 页面专属样式最后加载 ----
     c.ok("#0f1720" not in html and "#0f1720" not in html2, "★ 没有黑底（用户明确要求）")
-    c.ok(html.count("#0b2d45") == 1,
-         "★ 标题墨色只在 :root 定义一次（其余一律 var(--ink)）", str(html.count("#0b2d45")))
-    _dark = _dark_blocks(html)
-    c.ok("--bg:" in _dark and "--ink:" in _dark,
-         "★ 深色块给了整页底色与标题墨色（防半深半浅）")
-    c.ok("a.btn{color:#0b1a24}" in _dark,
-         "★ 深色下主按钮换深色字（--accent 在深色下是浅蓝，白字压上去看不清）")
-    _h1 = re.search(r"h1\{[^}]*\}", html)
-    c.ok(_h1 is not None and "color:var(--ink)" in _h1.group(0),
-         "★ 本页 h1 的墨色走 var(--ink)（不写死颜色）", _h1.group(0) if _h1 else "")
+    c.ok("--brand:" in html and "--ink:" in html,
+         "★ v2 设计令牌在（品牌色/墨色只有一处出处）")
+    c.ok('href="/assets/ui/app.css' in html, "★ 统一 app.css 生效")
+    c.ok("h1" in body and "color:var(--ink)" not in body,
+         "★ 正文 h1 不写死颜色（墨色走令牌）")
     c.ok(".banner.warn{background:color-mix" in html and "a.btn.ghost{background:transparent" in html,
          "★ 详情页真正用到的那两块样式在（警告横幅 / 次按钮）")
     c.ok("body{" not in ui_ai.DETAIL_CSS and ".wrap" not in ui_ai.DETAIL_CSS
          and ".wm" not in ui_ai.DETAIL_CSS and ".brand" not in ui_ai.DETAIL_CSS,
          "★ DETAIL_CSS 里没有整页级规则（body/.wrap/.wm/.brand）—— 不和外壳打架")
-    # ⚠ SHELL_CSS 里那个 __SEAL__ 在渲染时被换成了校徽的 base64，拿整串 index() 会
-    #   ValueError（占位符已经不在页面上了）—— 取它**占位符之后**那段当锚点。
-    _shell_tail = ui_ai.SHELL_CSS.rsplit("__SEAL__", 1)[1]
-    c.ok(html.index(ui_ai.DETAIL_CSS) > html.index(_shell_tail),
-         "★ 详情页样式拼在外壳样式**之后**（页面专属的覆盖才赢）")
+    c.ok(html.index("/assets/ui/app.css") < html.index(ui_ai.DETAIL_CSS),
+         "★ 详情页样式在统一 app.css **之后**（页面专属的覆盖才赢）")
     c.ok(no_md_asterisks(html), "★ 详情页正文里没有裸 `**`（B8：会被原样显示出来）")
     return c.report()
 
@@ -3387,14 +3385,12 @@ def test_data_and_reports() -> int:
         c.ok("#0f1720" not in body, "★ 数据页不再有黑底日志面板")
         c.ok("id='rlog'" not in body, "★ 旧报告卡片的元素已不存在")
         c.ok("生成报告" not in body, "★ 旧卡片的「生成报告」入口已移除（职责交给 /ai）")
-        # ★ 标题墨色只在 :root 定义一次（其余一律 var(--ink)）+ 深色块给整页底色/墨色
-        #   （与 /ai 首页那两条同款，防"半深半浅"回归）。
-        c.ok(home.count("#0b2d45") == 1,
-             "★ 数据页标题墨色只在 :root 定义一次（其余走 var(--ink)）",
-             str(home.count("#0b2d45")))
-        _dark = _dark_blocks(home)
-        c.ok("--bg:" in _dark and "--ink:" in _dark,
-             "★ 数据页深色块给了整页底色与标题墨色（防半深半浅）")
+        # ★ v2 外壳：统一令牌 + app.css；不再有旧 shell 的 #0b2d45 深色块。
+        c.ok("--brand:" in home and "--ink:" in home,
+             "★ 数据页用 v2 设计令牌（品牌色/墨色只有一处出处）")
+        c.ok('href="/assets/ui/app.css' in home, "★ 数据页加载统一 app.css")
+        c.ok('class="ui-topbar"' in body and 'class="ui-rail"' in body,
+             "★ 数据页套 v2 外壳（顶栏 + 统一侧栏）")
         code2, rep = get(base + "/reports")
         c.ok(code2 == 200, "报告页 200", str(code2))
         c.ok("SOH分析报告_10-1_vs_10-2_vs_10-3_vs_10-4.html" in rep, "★ 报告页列出了已有产物")

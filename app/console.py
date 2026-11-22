@@ -57,8 +57,9 @@ import agent_health       # 助手健康检查（只读；页面上的「助手�
 import mcp_actions
 import mcp_auth          # /mcp 的可选共享 token（没有 token 文件时 = 完全开放，旧行为）
 import ui_ai
-import ui_analysis       # 数据分析工作台（正式页 /neware/analysis，套平台外壳）
-import ui_start          # 启动实验任务页（/neware/grid/start，无侧栏；S3 前不下发）
+from ui import layout as ui_layout
+import ui_analysis       # 数据分析工作台（正式页 /neware/analysis，套 v2 外壳）
+import ui_start          # 启动实验任务页（/neware/grid/start，v2 外壳）
 VERSION = "1.0"
 UI_PREVIEW_ENABLED = False
 DEFAULT_PORT = 8090
@@ -615,9 +616,10 @@ def render_home(root: Path, share_dir: Path | None, msg: str = "") -> bytes:
   </span>
 </form>
 """
-    # ★ 数据页套新外壳（Task 10）：内容一字未动，只换页头/外壳。
+    # ★ 数据页套 v2 外壳：内容一字未动，只换页头/外壳。
     #   旧页头（brand()）与那张「生成报告」卡片都去掉了 —— 报告职责已交给 /ai → /ai/run。
-    return ui_ai.shell(root, "数据 · " + ui_ai.BRAND, "/neware/data", body, extra_css=ui_ai.DATA_CSS)
+    return ui_layout.page(root, "数据", body, "/neware/datasets/neware",
+                          extra_css=ui_ai.DATA_CSS)
 
 
 def render_dataset(root: Path, rec: dict) -> bytes:
@@ -1021,10 +1023,10 @@ SVG 是矢量图，放大不失真，推荐嵌进 Word 报告；CSV 是本页那
 <h2>数据文件</h2>
 {"<table><tr><th>文件</th><th>大小</th></tr>" + "".join(files) + "</table>" if files else "<p class='muted'>找不到数据集目录。</p>"}
 """
-    # ★ 套新外壳：旧页头那两行原样搬进正文（h1 = 本页名字，.sub = 原来那句说明）。
+    # ★ 套 v2 外壳：旧页头那两行原样搬进正文（h1 = 本页名字，.sub = 原来那句说明）。
     #   外壳页头只放平台名 —— 本页名字留在正文里，页面上才有"这是哪一页"。
-    return ui_ai.shell(root, "数据详情 · " + ui_ai.BRAND, "/neware/dataset", body,
-                       extra_css=ui_ai.DETAIL_CSS)
+    return ui_layout.page(root, "数据详情", body, "/neware/datasets/neware",
+                          extra_css=ui_ai.DETAIL_CSS)
 
 
 # ---------------------------------------------------------------------------
@@ -1794,15 +1796,11 @@ class Handler(BaseHTTPRequestHandler):
             self._send(ui_analysis.render_analysis(
                 self.data_dir, q.get("ds", ""), q.get("cmp", "")))
         elif path == "/neware/data":
+            # 兼容入口：内容一字未动，外壳换成 v2（不再从导航链接过来）。
             self._send(render_home(self.data_dir, self.share_dir))
         elif path in ("/neware/grid", "/neware/grid/"):
-            try:
-                grid_page = ui_ai.render_grid(Path(self.data_dir))
-            except (OSError, ValueError) as exc:
-                self._send(f"看板页面缺失：{exc}".encode("utf-8"), 500,
-                           "text/plain; charset=utf-8")
-                return
-            self._send(grid_page, 200, "text/html; charset=utf-8")
+            # 八通道看板已整段内联进 v2 设备页；旧独立页只做重定向。
+            self._redirect("/neware/devices/bts")
         elif path in ("/neware/grid/start", "/neware/grid/start/"):
             # ★ 任务页：无侧栏；只配置、不下发（确认启动在 S3 前禁用）。
             try:
@@ -1852,9 +1850,8 @@ class Handler(BaseHTTPRequestHandler):
             jobs = _donghua_json("/api/jobs")
             self._send(ui_ai.render_donghua_reports(self.data_dir, self.share_dir, jobs))
         elif path == "/donghua":
-            cat = _donghua_json("/api/catalog")
-            ds = _donghua_json("/api/datasets")
-            self._send(ui_ai.render_donghua(self.data_dir, self.share_dir, cat, ds))
+            # 东华工作台已由 v2 设备页 iframe 承载；旧入口只做重定向。
+            self._redirect("/neware/devices/dh")
         elif path == "/reports":
             self._redirect("/neware/reports")
         elif path.startswith("/assets/ui/"):

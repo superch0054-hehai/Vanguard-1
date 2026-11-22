@@ -365,8 +365,9 @@ class StartPageTests(unittest.TestCase):
         self.write_snapshot({"27-188-10-7": "stop"})
         body = self.render("10-7")
         self.assertNotIn("<div class='famwrap'>", body)
-        self.assertNotIn("<aside class='famside'>", body)
-        self.assertIn('href="/neware/grid"', body)
+        self.assertIn('class="ui-topbar"', body)          # v2 外壳统一
+        self.assertIn('<aside class="ui-rail"', body)
+        self.assertIn('href="/neware/devices/bts"', body)  # 面包屑/取消回设备页
 
     def test_queue_submit_not_direct_device_call(self):
         self.write_snapshot({"27-188-10-7": "stop"})

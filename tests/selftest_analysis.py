@@ -183,8 +183,9 @@ def test_render() -> int:
         c.ok(html.startswith("<!doctype html>"), "整页 HTML")
         c.ok(f"<title>数据分析工作台 · {ui_ai.BRAND}</title>" in html,
              "★ 标题走平台那套（数据分析工作台 · 平台名）")
-        c.ok("<aside class='famside'>" in body and "famlink" in body,
-             "★ 套平台外壳：208px 侧栏还在（不是预览版那条 306px rail）")
+        c.ok('class="ui-topbar"' in body and 'class="ui-rail"' in body,
+             "★ 套 v2 外壳：顶栏 + 统一侧栏（不再是旧 famside）")
+        c.ok("famside" not in body, "★ 旧家族侧栏已不存在")
         c.ok("an-toolbar" in body and "an-panel" not in body
              and 'grid-template-columns:280px' not in html,
              "★★ 控制项整合进页内顶部控制条：不再有第二条 280px 左栏")
@@ -195,8 +196,9 @@ def test_render() -> int:
         c.ok("10-4 · t266" in body, "当前数据集显示短名 + 测试号")
         c.ok('class="an-chip ended"' in body and "已结束" in body,
              "★ 状态 badge 在（已结束）")
-        c.ok('href="/neware/data"' in body and "/neware/dataset?channel=27-188-10-4" in body,
-             "★ 返回数据集 / 数据集详情 两个入口都在")
+        c.ok('href="/neware/datasets/neware"' in body
+             and "/neware/dataset?channel=27-188-10-4" in body,
+             "★ 返回数据集（v2）/ 数据集详情 两个入口都在")
         c.ok(body.count('class="an-kpi ') == 4,
              "★ 4 张指标卡", str(body.count('class="an-kpi ')))
         for label in ("循环数", "容量保持率", "末圈库仑效率", "DCIR 增长"):
@@ -274,8 +276,8 @@ def test_render() -> int:
         empty_html = ui_analysis.render_analysis(empty).decode("utf-8")
         c.ok("还没有可分析的数据集" in empty_html and "打开数据集页" in empty_html,
              "★ 一个数据集都没有 → 空状态，写明去哪儿看")
-        c.ok("famside" in empty_html and "<style" not in _body(empty_html),
-             "★ 空状态也套平台外壳、也不写内联样式")
+        c.ok("ui-rail" in empty_html and "<style" not in _body(empty_html),
+             "★ 空状态也套 v2 外壳、也不写内联样式")
     return c.report()
 
 
