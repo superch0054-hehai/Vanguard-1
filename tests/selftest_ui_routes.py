@@ -112,6 +112,10 @@ def main() -> int:
         check("NCM811 11-05" not in bodies.get("/today", ""),
               "今天页没有原型假实验名")
 
+        ds_body = bodies.get("/neware/datasets/neware", "")
+        check("分析 →" in ds_body and "/neware/analysis?ds=" in ds_body,
+              "数据集页每行有“分析 →”入口")
+
         code, _h, css = get_full(base + "/assets/ui/app.css")
         check(code == 200 and ".ui-topbar" in css, "共享 CSS 可取")
         code, _h, js = get_full(base + "/assets/ui/app.js")

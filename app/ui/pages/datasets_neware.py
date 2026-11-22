@@ -46,14 +46,15 @@ def render(root: Path, share_dir=None) -> bytes:
                 f"<td>{status}</td>"
                 f'<td class="num">{c.esc(_cycles(rec))}</td>'
                 f'<td class="num">{ret}</td>'
-                f'<td class="mono">{c.esc(vm.human_ts(rec.get("collected_at")))}</td></tr>')
-        table = c.table(["数据集", "通道", "测试号", "状态", "圈数", "保持率", "采集时间"],
+                f'<td class="mono">{c.esc(vm.human_ts(rec.get("collected_at")))}</td>'
+                f'<td>{c.btn("分析 →", vm.analysis_href(rec), "ghost")}</td></tr>')
+        table = c.table(["数据集", "通道", "测试号", "状态", "圈数", "保持率", "采集时间", "操作"],
                         "".join(rows))
     else:
         table = c.empty("还没有数据集", "采集器写入第一条 manifest 后，这里会出现。",
                         c.btn("去设备", "/neware/devices/bts"), "folder")
 
-    actions = (c.btn("旧版数据页", "/neware/data", attrs='target="_blank" rel="noopener"')
+    actions = (c.btn("分析工作台", "/neware/analysis", attrs='target="_blank" rel="noopener"')
                + c.btn("去设备", "/neware/devices/bts", "primary"))
     body = f"""
 {c.page_head("数据集 · 新威", "全部采集数据；点一行看逐圈曲线和工步", actions)}

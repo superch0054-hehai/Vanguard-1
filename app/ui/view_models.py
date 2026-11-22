@@ -76,6 +76,12 @@ def dataset_href(rec: dict) -> str:
             + "&testid=" + quote(str(rec.get("testid") or ""), safe=""))
 
 
+def analysis_href(rec: dict) -> str:
+    """分析页入口：ds=channel|testid（与旧看板/详情页同格式，| 编码成 %7C）。"""
+    ds = f"{rec.get('channel') or ''}|{rec.get('testid') or ''}"
+    return "/neware/analysis?ds=" + quote(ds, safe="")
+
+
 def dataset_name(rec: dict) -> str:
     barcode = str(rec.get("barcode") or "").strip()
     if barcode:

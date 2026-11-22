@@ -104,6 +104,9 @@ def main() -> int:
           "两通道报告链接正确")
     check(vm.dataset_href({"channel": "27-188-10-1", "testid": "1&2"}).endswith("1%262"),
           "数据集链接会编码 &")
+    check(vm.analysis_href({"channel": "27-188-10-1", "testid": "2"})
+          == "/neware/analysis?ds=27-188-10-1%7C2",
+          "分析链接是 ds=channel|testid（| 编码成 %7C）")
 
     empty = TMP / "ui_models_empty"
     if empty.exists():
