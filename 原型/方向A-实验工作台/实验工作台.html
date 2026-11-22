@@ -1,0 +1,1909 @@
+<!doctype html>
+<html lang="zh-CN" data-zcode-design data-direction="A">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>实验工作台 · 方向 A</title>
+<style>
+:root{
+  --brand:#0d71ad; --brand-2:#0a5c8c; --brand-tint:#eaf5fb;
+  --bg:#f5f8fa; --surface:#ffffff; --surface-2:#eef3f7;
+  --line:#dce6ee; --line-2:#c6d4df;
+  --ink:#0b2434; --fg:#1b2b37; --mut:#5d6f7d;
+  --ok:#1a7f37; --warn:#8a5a00; --bad:#b42318;
+  --ok-tint:#eaf6ed; --warn-tint:#fdf4e0; --bad-tint:#fdecea;
+  --s1:#0d71ad; --s2:#4f8a75; --s3:#a7692d;
+  --r:10px; --r-sm:6px;
+  --sans:ui-sans-serif,-apple-system,"Segoe UI","Microsoft YaHei","PingFang SC",sans-serif;
+  --mono:"Cascadia Mono","Consolas","SFMono-Regular",monospace;
+  --on-brand:#ffffff; --scrim:rgba(11,36,52,.38);
+  --shadow:0 10px 30px rgba(11,36,52,.12);
+}
+@media (prefers-color-scheme:dark){
+  :root{
+    --bg:#0f151b; --surface:#151d25; --surface-2:#1b252f;
+    --line:#26323d; --line-2:#334252;
+    --ink:#eef4f8; --fg:#e6eef4; --mut:#9aa9b6;
+    --brand:#6cb6e0; --brand-2:#8ccdf0; --brand-tint:#16242e;
+    --ok:#3fb950; --warn:#d29922; --bad:#f85149;
+    --ok-tint:#12281a; --warn-tint:#2b2110; --bad-tint:#2c1513;
+    --s1:#6cb6e0; --s2:#79b79d; --s3:#d19a58;
+    --on-brand:#0b1a24; --scrim:rgba(0,0,0,.55);
+    --shadow:0 10px 30px rgba(0,0,0,.45);
+  }
+}
+*{box-sizing:border-box}
+html{-webkit-text-size-adjust:100%}
+body{margin:0;background:var(--bg);color:var(--fg);
+  font:15px/1.65 var(--sans);font-variant-numeric:tabular-nums}
+button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer}
+a{color:var(--brand);text-decoration:none}
+svg{display:block}
+:focus-visible{outline:2px solid color-mix(in srgb,var(--brand) 55%,transparent);
+  outline-offset:2px;border-radius:var(--r-sm)}
+[hidden]{display:none!important}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+.mono{font-family:var(--mono)}
+.muted{color:var(--mut)}
+.app{max-width:1440px;margin:0 auto;min-height:100vh}
+
+/* top bar */
+.topbar{position:sticky;top:0;z-index:40;height:56px;display:flex;align-items:center;
+  gap:16px;padding:0 24px;background:color-mix(in srgb,var(--surface) 94%,transparent);
+  border-bottom:1px solid var(--line);backdrop-filter:blur(10px)}
+.brand{display:inline-flex;align-items:center;gap:10px;min-width:0;color:inherit}
+.mark{width:28px;height:28px;border-radius:7px;display:grid;place-items:center;
+  background:var(--brand);color:var(--on-brand);font-size:13px;font-weight:700;flex:0 0 auto}
+.brand b{font-size:15px;font-weight:600;color:var(--ink);white-space:nowrap;
+  overflow:hidden;text-overflow:ellipsis}
+.brand .brand-sub{font-size:11.5px;color:var(--mut);white-space:nowrap}
+.topbar .grow{flex:1 1 auto}
+.search-btn{display:inline-flex;align-items:center;gap:8px;height:32px;padding:0 10px;
+  border:1px solid var(--line);border-radius:var(--r-sm);color:var(--mut);font-size:12.5px}
+.search-btn:hover{border-color:var(--brand);color:var(--brand)}
+.search-btn svg{width:14px;height:14px;stroke:currentColor;fill:none;stroke-width:1.6}
+.search-btn kbd{font:10px/1 var(--mono);border:1px solid var(--line);border-radius:4px;
+  padding:2px 4px;color:var(--mut)}
+.service{display:inline-flex;align-items:center;gap:7px;font-size:12px;color:var(--mut);
+  white-space:nowrap}
+.dot{width:7px;height:7px;border-radius:50%;background:var(--mut);flex:0 0 auto}
+.dot.ok{background:var(--ok)} .dot.warn{background:var(--warn)} .dot.bad{background:var(--bad)}
+
+/* shell */
+.shell{display:grid;grid-template-columns:184px minmax(0,1fr);min-height:calc(100vh - 56px)}
+.rail{position:sticky;top:56px;align-self:start;height:calc(100vh - 56px);
+  padding:18px 24px;border-right:1px solid var(--line);display:flex;flex-direction:column;gap:2px}
+.rail button{display:flex;align-items:center;gap:10px;height:36px;padding:0 10px;
+  border-radius:var(--r-sm);font-size:13.5px;color:var(--fg);text-align:left}
+.rail button:hover{background:var(--surface-2)}
+.rail button[aria-current="page"]{background:var(--brand-tint);color:var(--brand);font-weight:600}
+.rail svg{width:16px;height:16px;flex:0 0 auto;stroke:currentColor;fill:none;
+  stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+.rail .grow{flex:1 1 auto}
+.main{min-width:0;padding:28px 32px 72px}
+
+/* page head */
+.page-head{display:flex;align-items:flex-end;justify-content:space-between;gap:16px;
+  flex-wrap:wrap;margin:0 0 22px}
+h1{font-size:26px;line-height:1.2;letter-spacing:-.01em;color:var(--ink);font-weight:600;margin:0}
+.sub{font-size:13px;color:var(--mut);margin:6px 0 0;line-height:1.55}
+.head-date{font-size:12px;color:var(--mut);font-family:var(--mono)}
+.link{color:var(--brand);font-size:12.5px;font-weight:500}
+.link:hover{text-decoration:underline}
+h2{font-size:15px;font-weight:600;color:var(--ink);margin:0}
+
+/* today */
+.today{display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:36px;align-items:start}
+.block{margin:0 0 34px}
+.block:last-child{margin-bottom:0}
+.section-head{display:flex;align-items:baseline;justify-content:space-between;gap:12px;
+  margin:0 0 8px}
+.count{font-size:11.5px;color:var(--mut);font-family:var(--mono)}
+.queue{border-top:1px solid var(--line)}
+.q-row{display:grid;grid-template-columns:18px minmax(0,1fr) auto;gap:12px;
+  padding:13px 0;border-bottom:1px solid var(--line);align-items:start}
+.q-row:hover{background:var(--surface-2)}
+.q-dot{width:7px;height:7px;border-radius:50%;margin-top:7px;background:var(--mut)}
+.q-dot.bad{background:var(--bad)} .q-dot.warn{background:var(--warn)} .q-dot.ok{background:var(--ok)}
+.q-title{font-size:13.5px;font-weight:600;color:var(--fg);line-height:1.45}
+.q-text{font-size:12px;color:var(--mut);margin-top:3px;line-height:1.55}
+.q-meta{font-size:10.5px;color:var(--mut);margin-top:5px}
+.q-act{align-self:center;font-size:12px;color:var(--brand);white-space:nowrap;padding:4px 0}
+.q-act:hover{text-decoration:underline}
+
+.exp-head,.exp-row{display:grid;grid-template-columns:minmax(0,1.75fr) 118px 94px 70px 132px;
+  gap:12px;align-items:center}
+.exp-head{padding:0 0 6px;font-size:10.5px;color:var(--mut);border-bottom:1px solid var(--line)}
+.exp-list{border-bottom:1px solid var(--line)}
+.exp-row{width:100%;padding:11px 0;border-bottom:1px solid var(--line);text-align:left}
+.exp-row:last-child{border-bottom:0}
+button.exp-row:hover{background:var(--surface-2)}
+.exp-name{font-size:13px;font-weight:600;color:var(--fg);min-width:0}
+.exp-sub{display:block;font-size:10.5px;font-weight:400;color:var(--mut);margin-top:2px}
+.exp-cell{font-family:var(--mono);font-size:11px;color:var(--mut);line-height:1.5}
+.exp-cycle{font-family:var(--mono);font-size:11.5px;color:var(--fg)}
+.exp-ai{font-size:11.5px;color:var(--mut);line-height:1.4}
+.pill{display:inline-flex;align-items:center;gap:5px;height:21px;padding:0 7px;
+  border-radius:999px;font-size:10.5px;font-weight:500;white-space:nowrap;
+  border:1px solid var(--line);color:var(--mut);background:var(--surface)}
+.pill .pdot{width:5px;height:5px;border-radius:50%;background:currentColor}
+.pill.run{color:var(--ok);background:var(--ok-tint);border-color:color-mix(in srgb,var(--ok) 24%,transparent)}
+.pill.warn{color:var(--warn);background:var(--warn-tint);border-color:color-mix(in srgb,var(--warn) 24%,transparent)}
+.pill.bad{color:var(--bad);background:var(--bad-tint);border-color:color-mix(in srgb,var(--bad) 24%,transparent)}
+.pill.brand{color:var(--brand);background:var(--brand-tint);border-color:color-mix(in srgb,var(--brand) 24%,transparent)}
+.tag{display:inline-block;font-size:9.5px;color:var(--mut);border:1px solid var(--line);
+  border-radius:999px;padding:0 5px;margin-left:4px;vertical-align:1px;white-space:nowrap}
+
+.side{display:flex;flex-direction:column;gap:26px}
+.side-block{border-top:1px solid var(--line);padding-top:12px}
+.side-block:first-child{border-top:0;padding-top:0}
+.side-title{font-size:10.5px;font-weight:600;color:var(--mut);letter-spacing:.04em}
+.side-value{font-family:var(--mono);font-size:24px;font-weight:600;color:var(--ink);
+  margin-top:5px;line-height:1.1}
+.side-note{font-size:11px;color:var(--mut);margin-top:5px;line-height:1.6}
+.side .link{display:inline-block;margin-top:8px}
+.mini-grid{display:grid;grid-template-columns:1fr 1fr;gap:5px 12px;margin-top:9px}
+.mini{display:flex;align-items:center;gap:6px;font-size:10.5px;color:var(--mut)}
+.mini b{font-family:var(--mono);font-weight:500;color:var(--fg)}
+.dev-strip{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;
+  padding:0 0 18px;margin-bottom:22px;border-bottom:1px solid var(--line)}
+.dev-row{display:flex;align-items:center;gap:12px;min-width:0;padding:10px 12px;
+  border:1px solid var(--line);border-radius:var(--r);background:var(--surface);text-align:left}
+.dev-row:hover{border-color:var(--brand)}
+.dev-label{display:flex;align-items:baseline;gap:8px;min-width:0}
+.dev-label b{font-size:12px;font-weight:600;color:var(--ink);white-space:nowrap}
+.dev-label span{font-size:10px;color:var(--mut);white-space:nowrap}
+.dev-stat{margin-left:auto;font-size:10.5px;color:var(--mut);white-space:nowrap}
+.dev-row .link{font-size:11px;white-space:nowrap;flex:0 0 auto}
+.dev-list{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;max-width:900px}
+.dev-card{display:flex;flex-direction:column;gap:5px;min-width:0;padding:16px;
+  border:1px solid var(--line);border-radius:var(--r);background:var(--surface);text-align:left}
+.dev-card:hover{border-color:var(--brand)}
+.dev-card-top{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.dev-kicker{font-size:10.5px;color:var(--mut)}
+.dev-card b{font-size:17px;font-weight:600;color:var(--ink)}
+.dev-card .dev-stat{margin-left:0;font-size:11.5px}
+.dev-card .link{margin-top:3px;font-size:11.5px}
+@media(max-width:760px){
+  .dev-strip,.dev-list{grid-template-columns:1fr}
+}
+.dev-tag{font:10px/1.7 var(--mono);font-weight:400;color:var(--mut);border:1px solid var(--line);
+  border-radius:4px;padding:0 6px;margin-left:7px;white-space:nowrap;vertical-align:middle}
+.side-list{display:flex;flex-direction:column;gap:7px;margin-top:9px}
+.side-item{display:flex;align-items:baseline;justify-content:space-between;gap:8px;
+  font-size:11px;color:var(--fg);line-height:1.4}
+.side-item span{color:var(--mut);font-size:10.5px;font-family:var(--mono)}
+
+/* detail */
+.crumbs{display:flex;align-items:center;gap:7px;font-size:11.5px;color:var(--mut);
+  margin:0 0 12px;flex-wrap:wrap}
+.crumbs button{font-size:11.5px;color:var(--mut)}
+.crumbs button:hover{color:var(--brand)}
+.detail-head{display:flex;align-items:flex-end;justify-content:space-between;gap:16px;
+  flex-wrap:wrap}
+.detail-head h1{font-size:24px}
+.detail-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.btn{display:inline-flex;align-items:center;justify-content:center;height:32px;padding:0 12px;
+  border-radius:var(--r-sm);border:1px solid var(--line-2);background:var(--surface);
+  color:var(--fg);font-size:12.5px;font-weight:500;white-space:nowrap}
+.btn:hover{border-color:var(--brand);color:var(--brand)}
+.btn.primary{background:var(--brand);border-color:var(--brand);color:var(--on-brand)}
+.btn.primary:hover{background:var(--brand-2);border-color:var(--brand-2);color:var(--on-brand)}
+.tabs{display:flex;gap:22px;border-bottom:1px solid var(--line);margin:18px 0 20px;
+  overflow-x:auto;min-width:0}
+.tab{padding:0 0 10px;font-size:12.5px;color:var(--mut);border-bottom:2px solid transparent;
+  margin-bottom:-1px;white-space:nowrap;flex:0 0 auto}
+.tab:hover{color:var(--fg)}
+.tab.on{color:var(--brand);border-bottom-color:var(--brand);font-weight:600}
+.detail-grid{display:grid;grid-template-columns:minmax(0,1fr) 340px;gap:36px;align-items:start}
+.chart-block{margin:0 0 30px}
+.chart-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;
+  flex-wrap:wrap;margin:0 0 10px}
+.chart-head .sub{margin-top:4px;font-size:11.5px}
+.seg{display:inline-flex;border:1px solid var(--line);border-radius:var(--r-sm);overflow:hidden}
+.seg button{height:28px;padding:0 9px;font-size:11px;color:var(--mut);border-left:1px solid var(--line)}
+.seg button:first-child{border-left:0}
+.seg button:hover{background:var(--surface-2);color:var(--fg)}
+.seg button.on{background:var(--brand-tint);color:var(--brand);font-weight:600}
+.chart{width:100%;height:auto;min-height:240px}
+.chart text{font-family:var(--mono);font-size:9.5px;fill:var(--mut)}
+.chart .grid{stroke:var(--line);stroke-width:1}
+.chart .axis{stroke:var(--line-2);stroke-width:1}
+.chart .band{fill:var(--brand-tint);opacity:.75}
+.chart .base{stroke:var(--warn);stroke-width:1;stroke-dasharray:4 4}
+.chart .l1{stroke:var(--s1);stroke-width:2;fill:none}
+.chart .l2{stroke:var(--s2);stroke-width:1.8;fill:none}
+.chart .l3{stroke:var(--s3);stroke-width:1.8;fill:none}
+.chart .d1{fill:var(--s1)} .chart .d2{fill:var(--s2)} .chart .d3{fill:var(--s3)}
+.legend{display:flex;align-items:center;gap:16px;flex-wrap:wrap;font-size:10.5px;
+  color:var(--mut);margin-top:4px}
+.legend i{display:inline-block;width:14px;height:2px;margin-right:5px;vertical-align:3px}
+.legend .r1{background:var(--s1)} .legend .r2{background:var(--s2)} .legend .r3{background:var(--s3)}
+.legend .band-key{display:inline-flex;align-items:center;gap:5px}
+.legend .band-key::before{content:"";width:14px;height:8px;background:var(--brand-tint);
+  border:1px solid var(--line);display:inline-block}
+
+.compare{border-top:1px solid var(--line);padding-top:14px}
+.cmp-head,.cmp-row{display:grid;grid-template-columns:110px 1fr 1fr 1.2fr 1.1fr;
+  gap:12px;align-items:center}
+.cmp-head{font-size:10.5px;color:var(--mut);padding-bottom:6px;
+  border-bottom:1px solid var(--line)}
+.cmp-row{padding:10px 0;border-bottom:1px solid var(--line);font-size:12px}
+.cmp-row.best{background:var(--brand-tint)}
+.cmp-row.best .cmp-name{color:var(--brand);font-weight:600}
+.cmp-name{font-family:var(--mono);font-size:12px;color:var(--fg)}
+.cmp-row .mono{font-size:12px;color:var(--fg)}
+.why{margin-top:10px;font-size:11.5px;color:var(--mut)}
+.why summary{cursor:pointer;color:var(--brand);font-weight:500;list-style:none}
+.why summary::-webkit-details-marker{display:none}
+.why summary::after{content:" +";font-family:var(--mono)}
+.why[open] summary::after{content:" -"}
+.why p{margin:7px 0 0;line-height:1.65;max-width:65ch}
+
+.activity{border-top:1px solid var(--line);padding-top:14px;margin-top:10px}
+.act-list{border-top:1px solid var(--line)}
+.act-row{display:grid;grid-template-columns:80px 10px minmax(0,1fr);gap:10px;align-items:center;
+  padding:8px 0;border-bottom:1px solid var(--line);font-size:11.5px;color:var(--fg)}
+.act-time{font-family:var(--mono);font-size:10.5px;color:var(--mut)}
+.act-dot{width:6px;height:6px;border-radius:50%;background:var(--mut)}
+.act-dot.ok{background:var(--ok)} .act-dot.warn{background:var(--warn)}
+
+/* AI rail */
+.ai-rail{min-width:0}
+.ai-head{border-bottom:1px solid var(--line-2);padding:0 0 10px;margin:0 0 2px}
+.ai-kicker{font-size:10.5px;font-weight:600;color:var(--ink);letter-spacing:.04em}
+.ai-note{font-size:10.5px;color:var(--mut);margin:5px 0 0;line-height:1.55}
+.ai-card{padding:13px 0;border-bottom:1px solid var(--line)}
+.ai-title{font-size:11px;color:var(--mut);display:flex;align-items:center;gap:6px}
+.ai-value{font-size:16px;font-weight:600;color:var(--ink);margin-top:4px;line-height:1.35}
+.ai-value.warn{color:var(--warn)}
+.ai-text{font-size:11.5px;color:var(--mut);margin-top:4px;line-height:1.6}
+.ai-meta{font-size:10px;color:var(--mut);margin-top:6px;line-height:1.5}
+.ai-card details{margin-top:6px}
+.ai-card summary{cursor:pointer;font-size:10.5px;color:var(--brand);list-style:none}
+.ai-card summary::-webkit-details-marker{display:none}
+.ai-card summary::after{content:" +";font-family:var(--mono)}
+.ai-card[open] summary::after,.ai-card details[open] summary::after{content:" -"}
+.ai-card ul{margin:6px 0 0;padding-left:15px;font-size:10.5px;color:var(--mut);line-height:1.65}
+
+/* panels for tabs */
+.panel{border-top:1px solid var(--line);padding-top:16px;max-width:920px}
+.panel h2{margin-bottom:4px}
+.panel .sub{margin-bottom:14px}
+.eis-box{display:grid;grid-template-columns:minmax(0,1fr) 280px;gap:28px;align-items:start}
+.eis-chart{border:1px solid var(--line);border-radius:var(--r);padding:10px;background:var(--surface)}
+.eis-chart svg{width:100%;height:auto}
+.eis-chart text{font-family:var(--mono);font-size:9.5px;fill:var(--mut)}
+.eis-chart .axis{stroke:var(--line-2)}
+.eis-chart .curve{stroke:var(--brand);stroke-width:2;fill:none}
+.kv{border-top:1px solid var(--line);margin-top:10px}
+.kv-row{display:flex;justify-content:space-between;gap:12px;padding:7px 0;
+  border-bottom:1px solid var(--line);font-size:11.5px}
+.kv-row span:first-child{color:var(--mut)}
+.steps{width:100%;border-collapse:collapse;font-size:12px}
+.steps th{text-align:left;font-size:10.5px;font-weight:600;color:var(--mut);
+  padding:0 10px 7px;border-bottom:1px solid var(--line-2)}
+.steps td{padding:8px 10px;border-bottom:1px solid var(--line);color:var(--fg)}
+.steps td.num{text-align:right;font-family:var(--mono)}
+.steps tr.now td{background:var(--brand-tint);color:var(--ink);font-weight:600}
+.steps tr.now td:first-child{color:var(--brand)}
+.report-grid{display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:28px;align-items:start}
+.report-list{margin:8px 0 0;padding:0;list-style:none;border-top:1px solid var(--line)}
+.report-list li{display:flex;justify-content:space-between;gap:12px;padding:8px 0;
+  border-bottom:1px solid var(--line);font-size:11.5px}
+.report-list span{color:var(--mut)}
+.report-box{border:1px solid var(--line);border-radius:var(--r);padding:14px;background:var(--surface)}
+.report-box h3{margin:0 0 8px;font-size:13px;font-weight:600;color:var(--ink)}
+.report-box p{margin:0 0 10px;font-size:11.5px;color:var(--mut);line-height:1.6}
+.report-box .btn{width:100%;margin-top:6px}
+
+/* reference */
+.stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:20px;
+  border-top:1px solid var(--line);border-bottom:1px solid var(--line);padding:14px 0;margin:0 0 20px}
+.stat-k{font-size:10.5px;color:var(--mut)}
+.stat-v{font-family:var(--mono);font-size:24px;font-weight:600;color:var(--ink);margin-top:3px}
+.stat-s{font-size:10.5px;color:var(--mut);margin-top:2px}
+.spec-list{border-top:1px solid var(--line)}
+.spec-row{display:grid;grid-template-columns:150px 1fr 110px;gap:12px;padding:9px 0;
+  border-bottom:1px solid var(--line);font-size:12px}
+.spec-row b{font-family:var(--mono);font-weight:500;color:var(--fg)}
+.spec-row span{color:var(--mut)}
+.anom{border-left:2px solid var(--bad);padding:2px 0 2px 12px;margin:16px 0 0}
+.anom b{font-size:12px;color:var(--ink)}
+.anom p{margin:3px 0 0;font-size:11.5px;color:var(--mut);line-height:1.6}
+.note{font-size:11px;color:var(--mut);line-height:1.7;margin-top:18px;max-width:65ch}
+
+/* reports */
+.rep-list{border-top:1px solid var(--line)}
+.rep-row{display:grid;grid-template-columns:minmax(0,1.5fr) 120px 1fr auto;gap:14px;
+  align-items:center;padding:11px 0;border-bottom:1px solid var(--line);font-size:12px}
+.rep-row .mono{font-size:11px;color:var(--mut)}
+.rep-row .btn{height:28px;font-size:11.5px}
+
+/* instruments */
+.chan-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}
+.chan{border:1px solid var(--line);border-radius:var(--r);padding:10px 12px;min-width:0;
+  background:var(--surface);cursor:pointer;transition:border-color .12s}
+.chan:hover{border-color:var(--brand)}
+.chan.off{background:var(--surface-2);border-style:dashed}
+.chan-head{display:flex;align-items:center;justify-content:space-between;gap:6px}
+.chan-head b{font-family:var(--mono);font-size:12px;color:var(--ink)}
+.chan-meta{font-size:10.5px;color:var(--mut);margin-top:4px;white-space:nowrap;
+  overflow:hidden;text-overflow:ellipsis}
+.chan-vals{display:flex;gap:10px;margin-top:6px;font-family:var(--mono);font-size:11px;color:var(--fg)}
+.dh{border-top:1px solid var(--line);margin-top:24px;padding-top:14px}
+.dh.plain{border-top:0;margin-top:8px;padding-top:0}
+.dh-row{display:flex;justify-content:space-between;gap:12px;padding:8px 0;
+  border-bottom:1px solid var(--line);font-size:12px}
+.dh-row span{color:var(--mut);font-size:11px}
+.dh-row b{font-weight:500;color:var(--fg)}
+.dh .section-head .btn{height:28px;font-size:11.5px}
+
+/* channel live view */
+.live-wrap{max-width:920px}
+.live-stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin:18px 0}
+.live-stat{border:1px solid var(--line);border-radius:var(--r);padding:10px 12px;background:var(--surface);min-width:0}
+.live-stat span{display:block;font-size:10.5px;color:var(--mut)}
+.live-stat b{font:600 18px var(--mono);color:var(--ink)}
+.live-stat b.small{font-size:14px}
+.live-chart{border:1px solid var(--line);border-radius:var(--r);background:var(--surface);padding:14px 16px}
+.live-chart svg{width:100%;height:auto;margin-top:6px}
+.live-scroll{overflow-x:auto;scrollbar-width:none}
+.live-scroll::-webkit-scrollbar{display:none}
+.live-chart text{font-family:var(--mono);font-size:9.5px;fill:var(--mut)}
+.live-chart .axis{stroke:var(--line-2)}
+.live-chart .grid{stroke:var(--line);stroke-dasharray:2 4}
+.live-chart .v{stroke:var(--brand);stroke-width:2;fill:none}
+.live-chart .i{stroke:var(--s2);stroke-width:2;fill:none;stroke-dasharray:4 3}
+.live-chart .now{stroke:var(--mut);stroke-dasharray:3 4}
+.live-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px}
+.live-badge{display:inline-flex;align-items:center;gap:6px;font-size:11px;color:var(--ok)}
+.live-badge.paused{color:var(--warn)}
+.live-badge.off{color:var(--mut)}
+.live-legend{display:flex;align-items:center;gap:16px;flex-wrap:wrap;margin-top:8px;
+  font-size:10.5px;color:var(--mut)}
+.live-legend i{display:inline-block;width:14px;height:2px;margin-right:5px;vertical-align:middle}
+.live-legend .v{background:var(--brand)}
+.live-legend .i{background:var(--s2)}
+.live-meta{margin-left:auto;font-family:var(--mono);font-size:10px}
+.live-empty{border:1px dashed var(--line-2);border-radius:var(--r);padding:22px;
+  background:var(--surface);max-width:920px}
+.live-empty b{font-size:14px;color:var(--ink)}
+.live-empty p{margin:4px 0 0;font-size:11.5px;color:var(--mut)}
+@media(max-width:760px){
+  .live-stats{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .live-scroll svg{min-width:560px}
+  .live-chart text{font-size:18px}
+}
+
+/* channel quick menu */
+.chan{position:relative}
+.ch-more{position:absolute;right:6px;bottom:6px;width:22px;height:22px;border-radius:5px;
+  display:grid;place-items:center;font-size:14px;line-height:1;color:var(--mut);
+  opacity:0;transition:opacity .12s}
+.chan:hover .ch-more,.ch-more:focus-visible{opacity:1}
+.ch-more:hover{background:var(--surface-2);color:var(--ink)}
+@media(hover:none){.ch-more{opacity:.65}}
+.ctx{position:fixed;z-index:95;min-width:176px;padding:5px;background:var(--surface);
+  border:1px solid var(--line-2);border-radius:8px;box-shadow:var(--shadow)}
+.ctx button{display:flex;align-items:center;justify-content:space-between;gap:16px;
+  width:100%;padding:7px 9px;border-radius:5px;font-size:12px;color:var(--fg);text-align:left}
+.ctx button:hover:not(:disabled){background:var(--surface-2)}
+.ctx button:disabled{color:var(--mut);opacity:.55;cursor:not-allowed}
+.ctx .ctx-key{font:10px var(--mono);color:var(--mut)}
+.ctx .sep{height:1px;background:var(--line);margin:4px 2px}
+
+/* start wizard */
+.start-steps{display:flex;list-style:none;margin:18px 0 20px;padding:0;
+  border-bottom:1px solid var(--line);overflow-x:auto}
+.start-steps li{display:flex;align-items:center;gap:7px;padding:0 18px 10px 0;
+  margin-bottom:-1px;border-bottom:2px solid transparent;font-size:12px;
+  color:var(--mut);white-space:nowrap}
+.start-steps li.on{color:var(--brand);border-bottom-color:var(--brand);font-weight:600}
+.start-steps .n{width:20px;height:20px;border-radius:50%;border:1px solid var(--line-2);
+  display:grid;place-items:center;font:10px var(--mono);flex:0 0 auto}
+.start-steps li.on .n{background:var(--brand);border-color:var(--brand);color:var(--on-brand)}
+.start-steps,.rail{scrollbar-width:none}
+.start-steps::-webkit-scrollbar,.rail::-webkit-scrollbar{display:none}
+.start-split{display:grid;grid-template-columns:300px minmax(0,1fr);gap:24px;align-items:start}
+.start-split>*{min-width:0}
+.filebox{min-width:0;border:1px solid var(--line);border-radius:var(--r);background:var(--surface);overflow:hidden}
+.filebox-head{display:flex;align-items:center;justify-content:space-between;gap:8px;
+  padding:10px 12px;border-bottom:1px solid var(--line)}
+.filebox-head b{font-size:12px;color:var(--ink)}
+.filebox-head span{font-size:10.5px;color:var(--mut)}
+.filebox-head .link{font-size:11px}
+.pathbar{display:flex;align-items:center;gap:6px;padding:7px 12px;background:var(--surface-2);
+  border-bottom:1px solid var(--line);font:10.5px var(--mono);color:var(--mut);
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pathbar svg{width:13px;height:13px;stroke:currentColor;fill:none;stroke-width:1.5;flex:0 0 auto}
+.pathbar span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.filelist{max-height:330px;overflow:auto;padding:4px}
+.fileitem{display:flex;align-items:center;gap:8px;width:100%;padding:7px 8px;
+  border-radius:5px;font-size:11.5px;color:var(--fg);text-align:left}
+.fileitem svg{width:14px;height:14px;stroke:var(--mut);fill:none;stroke-width:1.4;flex:0 0 auto}
+.fileitem span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.fileitem:hover{background:var(--surface-2)}
+.fileitem.on{background:var(--brand-tint);color:var(--brand);font-weight:600}
+.fileitem.on svg{stroke:var(--brand)}
+.step-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;margin-bottom:10px}
+.step-head h2{font-size:15px;margin:0 0 3px}
+.step-head p{font-size:11px;color:var(--mut);margin:0}
+.badge{font-size:10px;border:1px solid var(--line);border-radius:999px;
+  padding:2px 8px;color:var(--mut);white-space:nowrap}
+.table-wrap{overflow:auto;border:1px solid var(--line);border-radius:var(--r);background:var(--surface)}
+.table-wrap .steps{min-width:620px}
+.table-wrap .steps th{padding:9px 10px 7px;background:var(--surface)}
+.table-wrap .steps td{padding:7px 10px}
+.start-row{display:flex;align-items:center;gap:16px;flex-wrap:wrap;margin-top:12px;
+  font-size:11.5px;color:var(--mut)}
+.field{display:flex;flex-direction:column;gap:5px;font-size:11px;color:var(--mut);min-width:0}
+.inp{height:32px;border:1px solid var(--line-2);border-radius:6px;background:var(--surface);
+  color:var(--fg);padding:0 9px;font:12px var(--mono);min-width:0}
+.inp:focus{outline:2px solid color-mix(in srgb,var(--brand) 55%,transparent);
+  outline-offset:1px;border-color:var(--brand)}
+.inp.wide{width:100%}
+.start-form{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px 18px;max-width:760px}
+.start-form .full{grid-column:1/-1}
+.radio-row{display:flex;gap:18px;flex-wrap:wrap;font-size:12px;color:var(--fg);padding-top:2px}
+.radio-row label{display:flex;align-items:center;gap:6px}
+.start-review{border:1px solid var(--line);border-radius:var(--r);background:var(--surface);
+  max-width:760px;margin-top:12px}
+.start-review div{display:flex;justify-content:space-between;gap:16px;padding:9px 14px;
+  border-bottom:1px solid var(--line);font-size:12px}
+.start-review div:last-child{border-bottom:0}
+.start-review span{color:var(--mut)}
+.start-review b span{color:inherit;font-weight:inherit}
+.start-foot{display:flex;align-items:center;justify-content:space-between;gap:16px;
+  flex-wrap:wrap;margin-top:22px;padding-top:14px;border-top:1px solid var(--line)}
+.start-foot .note{margin:0;font-size:11px}
+.start-foot .acts{display:flex;gap:8px}
+.start-ok{border:1px solid color-mix(in srgb,var(--ok) 35%,transparent);
+  background:var(--ok-tint);color:var(--ok);border-radius:8px;padding:10px 12px;
+  font-size:11.5px;line-height:1.6;margin-bottom:14px}
+
+/* palette and dialogs */
+.palette{position:fixed;inset:0;z-index:90;display:grid;place-items:start center;padding:12vh 16px 16px}
+.palette-back{position:absolute;inset:0;background:var(--scrim)}
+.palette-card{position:relative;width:min(560px,100%);background:var(--surface);
+  border:1px solid var(--line-2);border-radius:12px;box-shadow:var(--shadow);overflow:hidden}
+.palette-input{display:flex;align-items:center;gap:9px;padding:12px 14px;
+  border-bottom:1px solid var(--line)}
+.palette-input svg{width:16px;height:16px;stroke:var(--mut);fill:none;stroke-width:1.6;flex:0 0 auto}
+.palette-input input{flex:1 1 auto;border:0;outline:none;background:transparent;color:var(--fg);
+  font:15px var(--sans);min-width:0}
+.palette-input input::placeholder{color:var(--mut)}
+.palette-input kbd{font:10px/1 var(--mono);border:1px solid var(--line);border-radius:4px;
+  padding:2px 5px;color:var(--mut)}
+.palette-title{font-size:10.5px;color:var(--mut);padding:10px 14px 4px}
+.palette-list{display:flex;flex-direction:column;padding:0 6px 6px}
+.palette-list button{display:flex;align-items:center;justify-content:space-between;gap:12px;
+  padding:9px 8px;border-radius:6px;font-size:13px;color:var(--fg);text-align:left}
+.palette-list button:hover,.palette-list button:focus-visible{background:var(--surface-2);outline:none}
+.palette-list button span{color:var(--mut);font-size:10.5px;white-space:nowrap}
+.palette-foot{font-size:10px;color:var(--mut);border-top:1px solid var(--line);padding:8px 14px}
+.dialog{position:fixed;inset:0;z-index:91;display:grid;place-items:center;padding:16px}
+.dialog-back{position:absolute;inset:0;background:var(--scrim)}
+.dialog-card{position:relative;width:min(440px,100%);background:var(--surface);
+  border:1px solid var(--line);border-radius:12px;box-shadow:var(--shadow);padding:20px 22px}
+.dialog-card h2{font-size:16px;margin:0 0 8px}
+.dialog-card p{font-size:12.5px;color:var(--mut);margin:0 0 10px;line-height:1.65}
+.dialog-note{font-size:10.5px;color:var(--mut);border-top:1px solid var(--line);
+  padding-top:8px;margin-top:12px}
+.dialog-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:14px}
+.toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);z-index:100;
+  background:var(--ink);color:var(--on-brand);font-size:12px;padding:8px 14px;border-radius:999px;
+  box-shadow:var(--shadow);max-width:calc(100vw - 32px)}
+
+.foot{max-width:1440px;margin:0 auto;padding:0 32px 24px;font-size:10.5px;color:var(--mut);
+  line-height:1.7}
+.foot b{font-weight:600;color:var(--fg)}
+
+/* existing 智能问答 */
+.qa-page{max-width:820px}
+.qa-ask{border-top:1px solid var(--line);border-bottom:1px solid var(--line);
+  padding:14px 0 10px;margin-bottom:20px}
+.qa-ask textarea{width:100%;min-height:76px;resize:vertical;border:0;outline:none;
+  background:transparent;color:var(--fg);font:15px/1.7 var(--sans)}
+.qa-ask textarea::placeholder{color:var(--mut)}
+.qa-bar{display:flex;align-items:center;gap:8px;padding-top:8px;border-top:1px solid var(--line)}
+.qa-hint{font-size:11px;color:var(--mut);flex:1 1 auto}
+.icon-btn{width:30px;height:30px;border:1px solid var(--line);border-radius:50%;
+  background:var(--surface);color:var(--mut);display:grid;place-items:center;flex:0 0 auto}
+.icon-btn:hover{border-color:var(--brand);color:var(--brand)}
+.icon-btn svg{width:15px;height:15px;stroke:currentColor;fill:none;stroke-width:1.6}
+.qa-chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+.chip{height:26px;padding:0 10px;border:1px solid var(--line);border-radius:999px;
+  background:var(--surface);color:var(--mut);font-size:11.5px}
+.chip:hover{border-color:var(--brand);color:var(--brand)}
+.qa-answer{border-bottom:1px solid var(--line);padding-bottom:16px;margin-bottom:12px}
+.qa-q{font-size:11px;color:var(--mut);margin-bottom:6px}
+.qa-answer h2{font-size:19px;line-height:1.4;color:var(--ink);margin:0 0 8px;font-weight:600}
+.qa-answer p{font-size:13px;line-height:1.7;color:var(--fg);max-width:62ch;margin:0 0 8px}
+.qa-answer ul{margin:0 0 8px;padding-left:17px;font-size:12.5px;color:var(--fg)}
+.qa-answer li{margin:3px 0}
+.qa-src{font-size:10.5px;color:var(--mut);border-top:1px solid var(--line);
+  padding-top:8px;margin-top:10px}
+.qa-actions{display:flex;gap:8px;margin-top:10px;flex-wrap:wrap}
+.qa-pending{display:flex;align-items:center;gap:10px;flex-wrap:wrap;
+  border:1px solid color-mix(in srgb,var(--warn) 30%,transparent);
+  background:var(--warn-tint);border-radius:8px;padding:9px 12px;
+  font-size:11.5px;color:var(--warn);margin-bottom:16px}
+.qa-pending .grow{flex:1 1 auto}
+.qa-quick{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.qa-card{display:flex;flex-direction:column;gap:3px;align-items:flex-start;
+  padding:12px 14px;border:1px solid var(--line);border-radius:10px;
+  background:var(--surface);text-align:left}
+.qa-card:hover{border-color:var(--brand)}
+.qa-card b{font-size:12.5px;color:var(--ink);font-weight:600}
+.qa-card span{font-size:10.5px;color:var(--mut)}
+@media(max-width:760px){
+  .qa-page{max-width:none}
+  .qa-quick{grid-template-columns:1fr}
+}
+
+/* responsive */
+@media (max-width:1180px){
+  .today{grid-template-columns:minmax(0,1fr)}
+  .side{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:24px;
+    border-top:1px solid var(--line);padding-top:16px}
+  .side-block{border-top:0;padding-top:0}
+  .detail-grid{grid-template-columns:minmax(0,1fr)}
+  .ai-rail{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 28px;
+    border-top:1px solid var(--line-2)}
+  .ai-head{grid-column:1/-1}
+  .ai-card{border-bottom:1px solid var(--line)}
+  .eis-box,.report-grid{grid-template-columns:minmax(0,1fr)}
+  .chan-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+@media (max-width:900px){
+  .shell{grid-template-columns:1fr;grid-template-rows:auto 1fr}
+  .rail{position:sticky;top:56px;z-index:30;height:auto;flex-direction:row;gap:2px;
+    padding:6px 16px;border-right:0;border-bottom:1px solid var(--line);
+    background:var(--surface);overflow-x:auto}
+  .rail button{height:32px;font-size:12.5px;flex:0 0 auto;padding:0 9px}
+  .rail .grow{display:none}
+  .rail button.rail-end{display:none}
+  .main{padding:22px 20px 56px}
+  .stats{grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
+}
+@media (max-width:760px){
+  .topbar{padding:0 16px;gap:10px}
+  .brand .brand-sub{display:none}
+  .search-btn span,.service span{display:none}
+  .search-btn{padding:0 8px}
+  .main{padding:18px 16px 48px}
+  .today{grid-template-columns:1fr;gap:28px}
+  .side{grid-template-columns:1fr;gap:20px}
+  .exp-head{display:none}
+  .exp-row{grid-template-columns:1fr;gap:4px;padding:12px 0}
+  .exp-cell{font-size:10.5px}
+  .exp-cycle,.exp-ai{display:inline;font-size:11px}
+  .exp-row .pill{margin-top:2px}
+  .detail-head{align-items:flex-start;flex-direction:column}
+  .detail-actions{width:100%}
+  .detail-actions .btn{flex:1 1 auto}
+  .tabs{gap:16px}
+  .cmp-head{display:none}
+  .cmp-row{grid-template-columns:1fr 1fr;gap:4px 10px;padding:12px 0}
+  .cmp-row .cmp-name{grid-column:1/-1;font-size:13px}
+  .cmp-row .mono{font-size:12px}
+  .cmp-row .cmp-ai{grid-column:1/-1}
+  .ai-rail{grid-template-columns:1fr}
+  .stats{grid-template-columns:1fr 1fr}
+  .stat-v{font-size:20px}
+  .chan-grid{grid-template-columns:1fr 1fr}
+  .rep-row{grid-template-columns:1fr;gap:4px;padding:12px 0}
+  .rep-row .btn{align-self:start;width:max-content}
+  .rail button{font-size:12px;padding:0 7px;gap:6px}
+  .rail svg{width:14px;height:14px}
+  .chart{min-height:0}
+  .chart text{font-size:22px}
+  .chart .l1,.chart .l2,.chart .l3{stroke-width:3}
+  .palette{padding-top:8vh}
+  .foot{padding:0 16px 20px}
+}
+@media(max-width:900px){
+  .start-split{grid-template-columns:1fr}
+  .filelist{max-height:220px}
+  .ch-more{opacity:.55}
+}
+@media(max-width:760px){
+  .start-form{grid-template-columns:1fr}
+  .start-steps li{padding-right:12px}
+  .start-foot .acts{width:100%}
+  .start-foot .acts .btn{flex:1 1 auto}
+}
+@media (prefers-reduced-motion:reduce){
+  *{animation:none!important;transition:none!important;scroll-behavior:auto!important}
+}
+</style>
+</head>
+<body>
+<div class="app">
+  <header class="topbar">
+    <div class="brand">
+      <span class="mark" aria-hidden="true">河</span>
+      <b>河海电池智能分析平台</b>
+      <span class="brand-sub">实验工作台</span>
+    </div>
+    <span class="grow"></span>
+    <button class="search-btn" id="open-palette" aria-label="搜索或跳转">
+      <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5L13 13"/></svg>
+      <span>搜索或跳转</span><kbd>/</kbd>
+    </button>
+    <span class="service"><i class="dot ok" aria-hidden="true"></i><span>设备在线 2/2</span></span>
+  </header>
+
+  <div class="shell">
+        <nav class="rail" aria-label="主导航">
+      <button data-go="today" aria-current="page">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="5.2"/><path d="M8 4.6v3.8l2.2 1.4"/></svg>
+        今天</button>
+      <button data-go="qa">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 3h10v7H7l-4 3z"/><path d="M6 6h4M6 8h2"/></svg>
+        问答</button>
+      <button data-go="experiments">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 2h4v4l3 6a1.4 1.4 0 0 1-1.3 2H4.3A1.4 1.4 0 0 1 3 12l3-6z"/><path d="M5.2 10h5.6"/></svg>
+        实验</button>
+      <button data-go="devices">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2.5" y="2.5" width="4.5" height="4.5" rx="1"/><rect x="9" y="2.5" width="4.5" height="4.5" rx="1"/><rect x="2.5" y="9" width="4.5" height="4.5" rx="1"/><rect x="9" y="9" width="4.5" height="4.5" rx="1"/></svg>
+        设备</button>
+      <button data-go="reports">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 2h5l3 3v9H4z"/><path d="M9 2v3h3"/><path d="M6 8h4M6 11h4"/></svg>
+        报告</button>
+      <span class="grow"></span>
+      <button class="rail-end" data-go="today" aria-label="回到今天">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8h9"/><path d="M9 5l3 3-3 3"/></svg>
+        回到今天</button>
+    </nav>
+
+    <main class="main">
+      <!-- 今天 -->
+      <section class="view" id="v-today">
+        <header class="page-head">
+          <div><h1>今天</h1><p class="sub">3 件事需要你处理</p></div>
+          <span class="head-date">11 月 14 日</span>
+        </header>
+
+        <div class="dev-strip" aria-label="设备">
+          <button class="dev-row" data-dev="bts">
+            <div class="dev-label"><b>BTS 测试柜</b><span>循环测试</span></div>
+            <span class="dev-stat">8 路 · 1 离线 · 1 暂停</span>
+            <span class="link">打开</span>
+          </button>
+          <button class="dev-row" data-dev="dh">
+            <div class="dev-label"><b>东华 DH7006B</b><span>电化学表征</span></div>
+            <span class="dev-stat">2 个数据集</span>
+            <span class="link">打开</span>
+          </button>
+        </div>
+
+        <section class="block">
+          <div class="section-head"><h2>需要你处理</h2><span class="count">3 件</span></div>
+          <div class="queue">
+            <div class="q-row">
+              <span class="q-dot bad" aria-hidden="true"></span>
+              <div><div class="q-title">10-4 离线，快照 4 分钟未更新</div></div>
+              <button class="q-act" data-go="instruments">去 BTS</button>
+            </div>
+            <div class="q-row">
+              <span class="q-dot warn" aria-hidden="true"></span>
+              <div><div class="q-title">NCM811 11-05 批可能可以提前停</div></div>
+              <button class="q-act" data-open="ncm">看依据</button>
+            </div>
+            <div class="q-row">
+              <span class="q-dot ok" aria-hidden="true"></span>
+              <div><div class="q-title">三条里，10-2 更适合放进报告</div></div>
+              <button class="q-act" data-open="ncm" data-focus="compare">看对比</button>
+            </div>
+          </div>
+        </section>
+
+        <section class="block">
+          <div class="section-head"><h2>实验</h2><button class="link" data-go="experiments">全部实验</button></div>
+          <div class="exp-head"><span>实验</span><span>样本</span><span>状态</span><span>进度</span><span>历史位置</span></div>
+          <div class="exp-list">
+            <button class="exp-row" data-open="ncm">
+              <span class="exp-name">NCM811 半电池 11-05 批<span class="exp-sub">3 个重复样本 / 配方 NCM811</span></span>
+              <span class="exp-cell">10-1 10-2 10-3</span>
+              <span><span class="pill run"><span class="pdot"></span>运行中</span></span>
+              <span class="exp-cycle">38 圈</span>
+              <span class="exp-ai">第 62 百分位<span class="tag">示例</span></span>
+            </button>
+            <div class="exp-row">
+              <span class="exp-name">LFP 半电池 11-03 批<span class="exp-sub">2 个重复样本 / 配方 LFP</span></span>
+              <span class="exp-cell">10-6 10-7</span>
+              <span><span class="pill run"><span class="pdot"></span>运行中</span></span>
+              <span class="exp-cycle">50 圈</span>
+              <span class="exp-ai">第 78 百分位<span class="tag">示例</span></span>
+            </div>
+            <div class="exp-row">
+              <span class="exp-name">SiC 负极 10-28 批<span class="exp-sub">1 个样本 / 配方 SiC</span></span>
+              <span class="exp-cell">10-8</span>
+              <span><span class="pill bad"><span class="pdot"></span>异常</span></span>
+              <span class="exp-cycle">第 21 圈</span>
+              <span class="exp-ai">第 10 百分位<span class="tag">示例</span></span>
+            </div>
+          </div>
+        </section>
+      </section>
+
+      <!-- 实验列表 -->
+      <section class="view" id="v-experiments" hidden>
+        <header class="page-head">
+          <div><h1>实验</h1><p class="sub">按配方和批次</p></div>
+          <button class="btn" data-open="ncm">打开 11-05 批</button>
+        </header>
+        <div class="exp-head"><span>实验</span><span>样本</span><span>状态</span><span>进度</span><span>历史位置</span></div>
+        <div class="exp-list">
+          <button class="exp-row" data-open="ncm">
+            <span class="exp-name">NCM811 半电池 11-05 批<span class="exp-sub">3 个重复样本 / 配方 NCM811</span></span>
+            <span class="exp-cell">10-1 10-2 10-3</span>
+            <span><span class="pill run"><span class="pdot"></span>运行中</span></span>
+            <span class="exp-cycle">38 圈</span>
+            <span class="exp-ai">第 62 百分位<span class="tag">示例</span></span>
+          </button>
+          <div class="exp-row">
+            <span class="exp-name">LFP 半电池 11-03 批<span class="exp-sub">2 个重复样本 / 配方 LFP</span></span>
+            <span class="exp-cell">10-6 10-7</span>
+            <span><span class="pill run"><span class="pdot"></span>运行中</span></span>
+            <span class="exp-cycle">50 圈</span>
+            <span class="exp-ai">第 78 百分位<span class="tag">示例</span></span>
+          </div>
+          <div class="exp-row">
+            <span class="exp-name">SiC 负极 10-28 批<span class="exp-sub">1 个样本 / 配方 SiC</span></span>
+            <span class="exp-cell">10-8</span>
+            <span><span class="pill bad"><span class="pdot"></span>异常</span></span>
+            <span class="exp-cycle">第 21 圈</span>
+            <span class="exp-ai">第 10 百分位<span class="tag">示例</span></span>
+          </div>
+          <div class="exp-row">
+            <span class="exp-name">LFP 半电池 10-14 批<span class="exp-sub">1 个样本 / 配方 LFP</span></span>
+            <span class="exp-cell">10-7</span>
+            <span><span class="pill"><span class="pdot"></span>已结束</span></span>
+            <span class="exp-cycle">50 圈</span>
+            <span class="exp-ai">第 54 百分位<span class="tag">示例</span></span>
+          </div>
+        </div>
+      </section>
+
+      <!-- 参考库 -->
+      <section class="view" id="v-reference" hidden>
+        <header class="page-head">
+          <div><h1>参考库</h1><p class="sub">146 电芯，按规格分组</p></div>
+          <span class="head-date">外部数据集</span>
+        </header>
+        <div class="stats">
+          <div><div class="stat-k">电芯</div><div class="stat-v">146</div><div class="stat-s">60.5 GiB</div></div>
+          <div><div class="stat-k">容量规格</div><div class="stat-v">4</div><div class="stat-s">0.98 到 28.5 Ah</div></div>
+          <div><div class="stat-k">已标注异常</div><div class="stat-v">2</div><div class="stat-s">100 号 / 050 号</div></div>
+        </div>
+        <div class="anom"><b>100 号：第 21 圈 1.05 到 25.8 Ah</b></div>
+        <div class="anom"><b>050 号：前 30 圈中位数 5.1 到 1.8 Ah</b></div>
+      </section>
+
+      <!-- 报告 -->
+      <section class="view" id="v-reports" hidden>
+        <header class="page-head">
+          <div><h1>报告</h1></div>
+          <span class="head-date">3 份</span>
+        </header>
+        <div class="rep-list">
+          <div class="rep-row">
+            <span><b>NCM811 半电池 11-05 批</b><br><span class="muted">建议样本 10-2 / 38 段可写 / 缺活性物质质量</span></span>
+            <span class="mono">11-13 18:20</span>
+            <span><span class="pill brand">草稿可生成</span></span>
+            <button class="btn" data-report>生成</button>
+          </div>
+          <div class="rep-row">
+            <span><b>LFP 半电池 10-14 批</b><br><span class="muted">1 个样本 / 50 圈 / 数据完整</span></span>
+            <span class="mono">11-12 09:05</span>
+            <span><span class="pill run">可生成</span></span>
+            <button class="btn" data-report>生成</button>
+          </div>
+          <div class="rep-row">
+            <span><b>SiC 负极 10-28 批</b><br><span class="muted">第 21 圈异常，建议先看证据</span></span>
+            <span class="mono">11-09 16:40</span>
+            <span><span class="pill bad">暂缓</span></span>
+            <button class="btn" data-go="experiments">看实验</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- 智能问答 -->
+      <section class="view" id="v-qa" hidden>
+        <header class="page-head">
+          <div><h1>智能问答</h1></div>
+          <span class="head-date">只读</span>
+        </header>
+        <div class="qa-page">
+          <section class="qa-ask" aria-label="提问">
+            <label class="sr" for="qaText">问题</label>
+            <textarea id="qaText" placeholder="例如：NCM811 11-05 现在怎么样？"></textarea>
+            <div class="qa-bar">
+              <span class="grow"></span>
+              <button class="icon-btn" type="button" id="qaMic" aria-label="语音输入">
+                <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="6" y="2" width="4" height="7" rx="2"/><path d="M3.5 8a4.5 4.5 0 0 0 9 0"/><path d="M8 12.5V14"/></svg>
+              </button>
+              <button class="btn primary" type="button" id="qaSend">发送</button>
+            </div>
+            <div class="qa-chips">
+              <button class="chip" type="button" data-ask="NCM811 11-05 现在怎么样？">11-05 现在怎么样</button>
+              <button class="chip" type="button" data-ask="三条里哪条放进报告？">三条里挑一条</button>
+              <button class="chip" type="button" data-ask="10-4 为什么离线？">10-4 为什么离线</button>
+              <button class="chip" type="button" data-ask="10-2 的历史位置">10-2 历史位置</button>
+            </div>
+          </section>
+
+          <article class="qa-answer">
+            <div class="qa-q">NCM811 11-05 现在怎么样？</div>
+            <h2>第 38 圈，保持率 95.8%，没有发现异常。</h2>
+            <p>10-2 当前保持率 95.8%，在参考库同规格里第 62 百分位；三条里最接近组内中位数，报告建议用 10-2。预计寿命 780-860 圈，区间还偏宽。</p>
+            <ul>
+              <li>10-1 97.2%，偏高</li>
+              <li>10-2 95.8%，建议报告</li>
+              <li>10-3 93.1%，偏低</li>
+            </ul>
+            <div class="qa-src">来源：实验 11-05 批 / 10-1 10-2 10-3。示例输出。</div>
+            <div class="qa-actions">
+              <button class="btn" data-open="ncm">打开实验</button>
+              <button class="btn" data-open="ncm" data-focus="compare">看三条</button>
+            </div>
+          </article>
+
+          <div class="qa-pending">
+            <span class="grow">基于 10-2 生成 SOH 报告？</span>
+            <button class="btn" data-report>确认生成</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- 设备列表 -->
+      <section class="view" id="v-devices" hidden>
+        <header class="page-head">
+          <div><h1>设备</h1><p class="sub">2 台在线</p></div>
+          <button class="btn" data-soon="演示：接入新设备">接入设备</button>
+        </header>
+        <div class="dev-list">
+          <button class="dev-card" data-dev="bts">
+            <div class="dev-card-top"><span class="dev-kicker">循环测试</span><span class="pill run"><span class="pdot"></span>在线</span></div>
+            <b>BTS 测试柜</b>
+            <span class="dev-stat">8 路 · 1 离线 · 1 暂停</span>
+            <span class="link">打开</span>
+          </button>
+          <button class="dev-card" data-dev="dh">
+            <div class="dev-card-top"><span class="dev-kicker">电化学表征</span><span class="pill run"><span class="pdot"></span>在线</span></div>
+            <b>东华 DH7006B</b>
+            <span class="dev-stat">2 个数据集</span>
+            <span class="link">打开</span>
+          </button>
+        </div>
+      </section>
+
+      <!-- BTS 设备模块 -->
+      <section class="view" id="v-instruments" hidden>
+        <div class="crumbs">
+          <button data-go="devices">设备</button><span>/</span><span>BTS 测试柜</span>
+        </div>
+        <header class="page-head">
+          <div><h1>BTS 测试柜</h1><p class="sub">循环测试 · 8 路 · 1 路离线 · 点通道看实时</p></div>
+          <div class="detail-actions">
+            <button class="btn primary" data-start="10-7">启动 BTS</button>
+          </div>
+        </header>
+        <div class="chan-grid">
+          <div class="chan"><div class="chan-head"><b>10-1</b><span class="pill run"><span class="pdot"></span>运行</span></div><div class="chan-meta">NCM811 11-05 / 第 38 圈</div><div class="chan-vals"><span>3.912 V</span><span>1.842 Ah</span></div></div>
+          <div class="chan"><div class="chan-head"><b>10-2</b><span class="pill run"><span class="pdot"></span>运行</span></div><div class="chan-meta">NCM811 11-05 / 第 38 圈</div><div class="chan-vals"><span>3.905 V</span><span>1.838 Ah</span></div></div>
+          <div class="chan"><div class="chan-head"><b>10-3</b><span class="pill warn"><span class="pdot"></span>暂停</span></div><div class="chan-meta">NCM811 11-05 / 已暂停</div><div class="chan-vals"><span>3.898 V</span><span>1.801 Ah</span></div></div>
+          <div class="chan off"><div class="chan-head"><b>10-4</b><span class="pill bad"><span class="pdot"></span>离线</span></div><div class="chan-meta">无快照，4 分钟未更新</div><div class="chan-vals"><span>暂无</span><span>暂无</span></div></div>
+          <div class="chan"><div class="chan-head"><b>10-5</b><span class="pill"><span class="pdot"></span>空闲</span></div><div class="chan-meta">还没有测试</div><div class="chan-vals"><span>暂无</span><span>暂无</span></div></div>
+          <div class="chan"><div class="chan-head"><b>10-6</b><span class="pill run"><span class="pdot"></span>运行</span></div><div class="chan-meta">LFP 11-03 / 第 50 圈</div><div class="chan-vals"><span>3.912 V</span><span>1.842 Ah</span></div></div>
+          <div class="chan"><div class="chan-head"><b>10-7</b><span class="pill"><span class="pdot"></span>停止</span></div><div class="chan-meta">LFP 10-14 / 已结束</div><div class="chan-vals"><span>3.901 V</span><span>1.836 Ah</span></div></div>
+          <div class="chan"><div class="chan-head"><b>10-8</b><span class="pill run"><span class="pdot"></span>运行</span></div><div class="chan-meta">SiC 10-28 / 第 21 圈</div><div class="chan-vals"><span>3.889 V</span><span>1.810 Ah</span></div></div>
+        </div>
+      </section>
+
+      <!-- 通道实时 -->
+      <section class="view" id="v-chan" hidden>
+        <div class="crumbs">
+          <button data-go="devices">设备</button><span>/</span>
+          <button data-go="instruments">BTS 测试柜</button><span>/</span>
+          <b id="chanTitle">10-1</b>
+        </div>
+        <header class="page-head">
+          <div><h1 id="chanName">10-1</h1><p class="sub" id="chanMeta">NCM811 11-05 / 第 38 圈</p></div>
+          <div class="detail-actions">
+            <span class="pill" id="chanState"><span class="pdot"></span>运行</span>
+            <button class="btn" id="chanExp" data-go="experiments">实验</button>
+            <button class="btn primary" id="chanStart" hidden>启动 BTS</button>
+            <button class="btn" id="chanStop" hidden>停止测试</button>
+          </div>
+        </header>
+
+        <div class="live-wrap" id="chanLive">
+          <div class="live-stats">
+            <div class="live-stat"><span>电压</span><b id="statV">3.912 V</b></div>
+            <div class="live-stat"><span>电流</span><b id="statI">0.1 A</b></div>
+            <div class="live-stat"><span>容量</span><b id="statAh">1.842 Ah</b></div>
+            <div class="live-stat"><span>工步</span><b id="statStep" class="small">恒流充电 0.1C</b></div>
+          </div>
+          <section class="live-chart">
+            <div class="live-head">
+              <div><h2>电压与电流</h2><p class="sub">最近 2 小时 · 示例</p></div>
+              <span class="live-badge" id="liveBadge"><i class="dot ok"></i>实时</span>
+            </div>
+            <div class="live-scroll">
+              <svg id="liveChart" viewBox="0 0 760 280" role="img" aria-label="通道电压电流曲线"></svg>
+            </div>
+            <div class="live-legend">
+              <span><i class="v"></i>电压 V</span>
+              <span><i class="i"></i>电流 A</span>
+              <span class="live-meta" id="liveUpdated">最后更新 0s</span>
+            </div>
+          </section>
+        </div>
+
+        <div class="live-empty" id="chanEmpty" hidden>
+          <b id="emptyTitle">通道离线</b>
+          <p id="emptyText">最后快照 4 分钟前。</p>
+        </div>
+      </section>
+
+      <!-- 东华设备模块 -->
+      <section class="view" id="v-dhdev" hidden>
+        <div class="crumbs">
+          <button data-go="devices">设备</button><span>/</span><span>东华 DH7006B</span>
+        </div>
+        <header class="page-head">
+          <div><h1>东华 DH7006B</h1><p class="sub">电化学表征 · 在线</p></div>
+          <div class="detail-actions">
+            <button class="btn primary" data-dh>新建测量</button>
+          </div>
+        </header>
+        <div class="section-head"><h2>数据集</h2><span class="count">2 个</span></div>
+        <div class="dh plain">
+          <div class="dh-row"><b>NCM811 11-05 批 / EIS</b><span>11-13 16:20</span><button class="link" data-soon="演示：打开东华数据集">打开</button></div>
+          <div class="dh-row"><b>LFP 11-03 批 / CV</b><span>11-12 09:05</span><button class="link" data-soon="演示：打开东华数据集">打开</button></div>
+        </div>
+      </section>
+
+      <!-- 启动实验：沿用现有 4 步配置 -->
+      <section class="view" id="v-start" hidden>
+        <div class="crumbs">
+          <button data-go="devices">设备</button><span>/</span>
+          <button data-go="instruments">BTS 测试柜</button><span>/</span>
+          <b data-start-ch>10-7</b><span>/</span><span>启动实验</span>
+        </div>
+        <header class="page-head">
+          <div>
+            <h1>启动实验</h1>
+            <p class="sub">BTS 测试柜 · <b data-start-ch>10-7</b> · <span data-start-state>已停止</span> · 工步文件只读</p>
+          </div>
+          <div class="detail-actions">
+            <span class="pill run"><span class="pdot"></span>BTS 主机在线</span>
+            <button class="btn" data-go="instruments">取消</button>
+          </div>
+        </header>
+
+        <div class="start-ok" id="startOk" hidden>
+          已提交启动（演示）：<b data-start-ch>10-7</b>。没有向设备下发指令。
+        </div>
+
+        <ol class="start-steps">
+          <li class="on"><span class="n">1</span>工步文件</li>
+          <li><span class="n">2</span>条码与样品</li>
+          <li><span class="n">3</span>数据备份</li>
+          <li><span class="n">4</span>确认启动</li>
+        </ol>
+
+        <!-- 1. 工步文件 -->
+        <div data-sp="0">
+          <div class="start-split">
+            <aside class="filebox" aria-label="工步文件列表">
+              <div class="filebox-head">
+                <div><b>工步文件</b> <span>6 个</span></div>
+                <button class="link" data-soon="演示：重新读取 BTS 主机目录">刷新</button>
+              </div>
+              <div class="pathbar" title="D:\Program Files\NEWARE\BTSClient80\StepManager\Template">
+                <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 4h4l1.5 2H14v7H2z"/></svg>
+                <span>D:\Program Files\NEWARE\BTSClient80\StepManager\Template</span>
+              </div>
+              <div class="filelist">
+                <button class="fileitem" type="button">
+                  <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 2h5l3 3v9H4z"/><path d="M9 2v3h3"/></svg>
+                  <span>MYP-NCM811-0.2D-1C-cycle.xml</span></button>
+                <button class="fileitem" type="button">
+                  <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 2h5l3 3v9H4z"/><path d="M9 2v3h3"/></svg>
+                  <span>NCM811-1C-LIMIN.xml</span></button>
+                <button class="fileitem on" type="button" aria-current="true">
+                  <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 2h5l3 3v9H4z"/><path d="M9 2v3h3"/></svg>
+                  <span>HK-正极-3.8~1.8V-cycle.xml</span></button>
+                <button class="fileitem" type="button">
+                  <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 2h5l3 3v9H4z"/><path d="M9 2v3h3"/></svg>
+                  <span>HK-HC-0.01~2V-GITT.xml</span></button>
+                <button class="fileitem" type="button">
+                  <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 2h5l3 3v9H4z"/><path d="M9 2v3h3"/></svg>
+                  <span>MYP-SIC-0.01~2V-CYCLE.xml</span></button>
+                <button class="fileitem" type="button">
+                  <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 2h5l3 3v9H4z"/><path d="M9 2v3h3"/></svg>
+                  <span>SOC.xml</span></button>
+              </div>
+            </aside>
+
+            <div>
+              <div class="step-head">
+                <div>
+                  <h2>HK-正极-3.8~1.8V-cycle.xml</h2>
+                  <p>8 个工步</p>
+                </div>
+                <span class="badge">只读</span>
+              </div>
+              <div class="table-wrap">
+                <table class="steps">
+                  <thead><tr>
+                    <th>工步</th><th>名称</th><th>时间</th>
+                    <th class="num">电流 A</th><th class="num">截止电流 A</th>
+                  </tr></thead>
+                  <tbody>
+                    <tr><td>1</td><td>搁置</td><td class="mono">00:00:03</td><td class="num">-</td><td class="num">-</td></tr>
+                    <tr><td>2</td><td>恒流恒压充电</td><td class="mono">00:42:10</td><td class="num">0.1</td><td class="num">0.05</td></tr>
+                    <tr><td>3</td><td>搁置</td><td class="mono">00:00:05</td><td class="num">-</td><td class="num">-</td></tr>
+                    <tr><td>4</td><td>循环</td><td class="mono">起始 2 / 999</td><td class="num">-</td><td class="num">-</td></tr>
+                    <tr><td>5</td><td>搁置</td><td class="mono">00:00:05</td><td class="num">-</td><td class="num">-</td></tr>
+                    <tr><td>6</td><td>恒流放电</td><td class="mono">00:42:10</td><td class="num">0.1</td><td class="num">-</td></tr>
+                    <tr><td>7</td><td>搁置</td><td class="mono">00:00:05</td><td class="num">-</td><td class="num">-</td></tr>
+                    <tr><td>8</td><td>结束</td><td class="mono">-</td><td class="num">-</td><td class="num">-</td></tr>
+                  </tbody>
+                </table>
+              </div>
+              <div class="start-row">
+                <label class="field">起始工步
+                  <input class="inp" type="number" min="1" max="8" value="1" style="width:90px">
+                </label>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 2. 条码与样品 -->
+        <div data-sp="1" hidden>
+          <div class="start-form">
+            <label class="field">电芯条码
+              <input class="inp wide" id="startBarcode" placeholder="扫码或输入，例如 NCM-1105-07">
+            </label>
+            <label class="field">样品编号
+              <input class="inp wide" placeholder="例如 NCM811-11-05-S07">
+            </label>
+            <label class="field">配方
+              <input class="inp wide" value="NCM811" readonly>
+            </label>
+            <label class="field">批次
+              <input class="inp wide" value="11-05" readonly>
+            </label>
+            <label class="field full">备注
+              <input class="inp wide" placeholder="可选：涂布批次、极片编号等">
+            </label>
+          </div>
+        </div>
+
+        <!-- 3. 数据备份 -->
+        <div data-sp="2" hidden>
+          <div class="start-form">
+            <label class="field full">备份目录
+              <input class="inp wide" value="D:\NewareData\Backup" readonly>
+            </label>
+            <div class="field full">文件类型
+              <div class="radio-row">
+                <label><input type="radio" name="ftype" checked> NDA</label>
+                <label><input type="radio" name="ftype"> Excel</label>
+                <span class="muted" style="font-size:11px">接口只支持这两种</span>
+              </div>
+            </div>
+            <label class="field">目录命名
+              <input class="inp wide" value="{通道}-{条码}-{日期}">
+            </label>
+            <label class="field">备份间隔
+              <input class="inp wide" value="每 6 小时">
+            </label>
+            <label class="field full">实验标签
+              <input class="inp wide" value="NCM811 11-05 批 / 循环">
+            </label>
+            <label class="field full">标签备注
+              <input class="inp wide" placeholder="可选：这一批想回答的问题">
+            </label>
+          </div>
+          <p class="note">接口只传目录和文件类型（NDA / Excel）。</p>
+        </div>
+
+        <!-- 4. 确认启动 -->
+        <div data-sp="3" hidden>
+          <div class="start-review">
+            <div><span>通道</span><b data-start-ch>10-7</b></div>
+            <div><span>当前状态</span><b><span data-start-state>已停止</span>，允许启动</b></div>
+            <div><span>工步文件</span><b>HK-正极-3.8~1.8V-cycle.xml</b></div>
+            <div><span>起始工步</span><b>1</b></div>
+            <div><span>电芯条码</span><b>NCM-1105-07（示例）</b></div>
+            <div><span>数据备份</span><b>D:\NewareData\Backup · NDA</b></div>
+            <div><span>实验标签</span><b>NCM811 11-05 批 / 循环</b></div>
+          </div>
+          <p class="note">仅允许已停止或空闲通道；确认前核对测试号。</p>
+        </div>
+
+        <div class="start-foot">
+          <span class="note">确认后才下发。</span>
+          <div class="acts">
+            <button class="btn" id="startPrev">上一步</button>
+            <button class="btn primary" id="startNext">下一步</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- 东华新建测量 -->
+      <section class="view" id="v-dh" hidden>
+        <div class="crumbs">
+          <button data-go="devices">设备</button><span>/</span>
+          <button data-go="dhdev">东华 DH7006B</button><span>/</span><span>新建测量</span>
+        </div>
+        <header class="page-head">
+          <div><h1>新建测量</h1><p class="sub">东华 DH7006B · 电化学表征</p></div>
+        </header>
+
+        <div class="start-ok" id="dhOk" hidden>已提交测量（演示）。没有向设备下发指令。</div>
+
+        <div class="start-form">
+          <div class="field full">技术
+            <div class="radio-row">
+              <label><input type="radio" name="dhtech" value="eis" checked> EIS</label>
+              <label><input type="radio" name="dhtech" value="cv"> CV</label>
+            </div>
+          </div>
+          <label class="field">样品条码
+            <input class="inp wide" id="dhBarcode" placeholder="例如 NCM-1105-07">
+          </label>
+          <label class="field">实验
+            <input class="inp wide" value="NCM811 11-05 批" readonly>
+          </label>
+          <label class="field dh-eis">起始频率
+            <input class="inp wide" value="100 kHz">
+          </label>
+          <label class="field dh-eis">终止频率
+            <input class="inp wide" value="0.01 Hz">
+          </label>
+          <label class="field dh-eis">振幅
+            <input class="inp wide" value="10 mV">
+          </label>
+          <label class="field dh-eis">点数
+            <input class="inp wide" value="60">
+          </label>
+          <label class="field dh-cv" hidden>起始电压
+            <input class="inp wide" value="2.8 V">
+          </label>
+          <label class="field dh-cv" hidden>终止电压
+            <input class="inp wide" value="4.3 V">
+          </label>
+          <label class="field dh-cv" hidden>扫描速率
+            <input class="inp wide" value="0.1 mV/s">
+          </label>
+          <label class="field dh-cv" hidden>循环
+            <input class="inp wide" value="3">
+          </label>
+          <label class="field full">备注
+            <input class="inp wide" placeholder="可选">
+          </label>
+        </div>
+
+        <div class="start-foot">
+          <span class="note">确认后才下发。</span>
+          <div class="acts">
+            <button class="btn" data-go="dhdev">取消</button>
+            <button class="btn primary" id="dhGo">确认测量</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- 一次实验 -->
+      <section class="view" id="v-detail" hidden>
+        <div class="crumbs">
+          <button data-go="today">今天</button><span>/</span>
+          <button data-go="experiments">实验</button><span>/</span>
+          <span>NCM811 半电池 11-05 批</span>
+        </div>
+        <header class="detail-head">
+          <div>
+            <h1>NCM811 半电池 11-05 批</h1>
+            <p class="sub">10-1 10-2 10-3 · 第 38 圈</p>
+          </div>
+          <div class="detail-actions">
+            <span class="pill run"><span class="pdot"></span>运行中</span>
+            <button class="btn" data-go="instruments">去 BTS</button>
+            <button class="btn primary" data-report>生成报告</button>
+          </div>
+        </header>
+
+        <nav class="tabs" role="tablist" aria-label="实验视图">
+          <button class="tab on" data-tab="cycle" role="tab" aria-selected="true">循环</button>
+          <button class="tab" data-tab="eis" role="tab" aria-selected="false">电化学表征</button>
+          <button class="tab" data-tab="steps" role="tab" aria-selected="false">工步</button>
+          <button class="tab" data-tab="report" role="tab" aria-selected="false">报告</button>
+        </nav>
+
+        <div id="p-cycle">
+          <div class="detail-grid">
+            <div>
+              <section class="chart-block">
+                <div class="chart-head">
+                  <div><h2>容量保持率 <span class="dev-tag">BTS</span></h2><p class="sub">基准第 4 圈</p></div>
+                  <div class="seg" role="group" aria-label="显示范围">
+                    <button class="on" data-range="all">全部</button>
+                    <button data-range="recent">最近 10 圈</button>
+                    <button data-range="base">基准附近</button>
+                  </div>
+                </div>
+                <svg class="chart" id="chart" viewBox="0 0 760 300" role="img" aria-label="三个样本的容量保持率随圈数变化"></svg>
+                <div class="legend">
+                  <span><i class="r1"></i>10-1</span>
+                  <span><i class="r2"></i>10-2</span>
+                  <span><i class="r3"></i>10-3</span>
+                  <span class="band-key">参考库同规格区间（示例）</span>
+                </div>
+              </section>
+
+              <section class="compare">
+                <div class="chart-head">
+                  <div><h2>三个重复样本</h2><p class="sub">报告只放一条</p></div>
+                  <button class="link" data-go="reference">看历史分布</button>
+                </div>
+                <div class="cmp-head"><span>样本</span><span>当前容量</span><span>保持率</span><span>历史位置</span><span>建议</span></div>
+                <div class="cmp-row"><span class="cmp-name">10-1</span><span class="mono">1.895 Ah</span><span class="mono">97.2%</span><span class="cmp-ai">第 71 百分位<span class="tag">示例</span></span><span class="muted">偏高</span></div>
+                <div class="cmp-row best"><span class="cmp-name">10-2</span><span class="mono">1.842 Ah</span><span class="mono">95.8%</span><span class="cmp-ai">第 62 百分位<span class="tag">示例</span></span><span><span class="pill brand">建议入报告</span></span></div>
+                <div class="cmp-row"><span class="cmp-name">10-3</span><span class="mono">1.801 Ah</span><span class="mono">93.1%</span><span class="cmp-ai">第 48 百分位<span class="tag">示例</span></span><span class="muted">偏低</span></div>
+                <details class="why"><summary>为什么建议 10-2</summary>
+                  <p>最接近三条的中位数；三条都无异常段。示例评分。</p></details>
+              </section>
+            </div>
+
+            <aside class="ai-rail" aria-label="AI 判断">
+              <div class="ai-head">
+                <div><span class="ai-kicker">AI 判断</span><span class="tag">示例</span></div>
+              </div>
+
+              <article class="ai-card">
+                <div class="ai-title">预计最终容量和寿命</div>
+                <div class="ai-value">780-860 圈</div>
+                <div class="ai-text">区间偏宽，第 50 圈再收紧。</div>
+              </article>
+
+              <article class="ai-card">
+                <div class="ai-title">曲线不对劲</div>
+                <div class="ai-value">本实验未发现异常</div>
+                <div class="ai-text">100 号第 21 圈从 1.05 跳到 25.8 Ah。</div>
+              </article>
+
+              <article class="ai-card">
+                <div class="ai-title">三条里挑一条</div>
+                <div class="ai-value">10-2</div>
+                <div class="ai-text">最接近组内中位数。</div>
+              </article>
+
+              <article class="ai-card">
+                <div class="ai-title">在历史里排第几</div>
+                <div class="ai-value">第 62 百分位</div>
+                <div class="ai-text">高于同规格中位数 2.1 个百分点。</div>
+              </article>
+
+              <article class="ai-card">
+                <div class="ai-title">现在在跑哪一步</div>
+                <div class="ai-value">恒流充电 0.1C</div>
+                <div class="ai-text">已 00:42:10，与工步表第 2 步一致。</div>
+              </article>
+
+              <article class="ai-card">
+                <div class="ai-title">历史对照区间</div>
+                <div class="ai-value">1.81-1.86 Ah</div>
+                <div class="ai-text">本实验 1.842 Ah 在区间内。</div>
+              </article>
+
+              <article class="ai-card">
+                <div class="ai-title">能不能提前停</div>
+                <div class="ai-value warn">暂不建议</div>
+                <div class="ai-text">再跑约 20 圈，区间会收窄。</div>
+              </article>
+            </aside>
+          </div>
+        </div>
+
+        <div id="p-eis" hidden>
+          <div class="panel">
+            <h2>电化学表征 <span class="dev-tag">东华 DH7006B</span></h2>
+            <div class="eis-box">
+              <div class="eis-chart">
+                <svg viewBox="0 0 420 220" role="img" aria-label="EIS 阻抗谱示意">
+                  <path class="axis" d="M40 180 H400 M40 20 V180" fill="none"/>
+                  <path class="curve" d="M70 168 C110 168 112 105 160 86 C205 68 240 92 280 120 C320 148 355 156 395 158"/>
+                  <text x="368" y="198">Z'</text><text x="18" y="30">-Z''</text>
+                  <text x="40" y="198">0</text><text x="200" y="198">50</text><text x="390" y="198">100</text>
+                </svg>
+                <div class="legend"><span class="tag">示意图谱</span></div>
+              </div>
+              <div>
+                <div class="kv">
+                  <div class="kv-row"><span>数据集</span><span>NCM811 11-05 批 / EIS</span></div>
+                  <div class="kv-row"><span>仪器</span><span>东华 DH7006B</span></div>
+                  <div class="kv-row"><span>与循环的关系</span><span>同一次实验</span></div>
+                  <div class="kv-row"><span>AI 状态</span><span>未接入</span></div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div id="p-steps" hidden>
+          <div class="panel">
+            <h2>工步 <span class="dev-tag">BTS</span></h2>
+            <table class="steps">
+              <thead><tr><th>工步</th><th>名称</th><th>时间</th><th class="num">电流 A</th><th class="num">截止电流 A</th></tr></thead>
+              <tbody>
+                <tr><td>1</td><td>搁置</td><td class="mono">00:00:03</td><td class="num">-</td><td class="num">-</td></tr>
+                <tr class="now"><td>2</td><td>恒流恒压充电</td><td class="mono">00:42:10</td><td class="num">0.1</td><td class="num">0.05</td></tr>
+                <tr><td>3</td><td>搁置</td><td class="mono">00:00:05</td><td class="num">-</td><td class="num">-</td></tr>
+                <tr><td>4</td><td>循环</td><td class="mono">起始 2 / 999</td><td class="num">-</td><td class="num">-</td></tr>
+                <tr><td>5</td><td>搁置</td><td class="mono">00:00:05</td><td class="num">-</td><td class="num">-</td></tr>
+                <tr><td>6</td><td>恒流放电</td><td class="mono">00:42:10</td><td class="num">0.1</td><td class="num">-</td></tr>
+                <tr><td>7</td><td>搁置</td><td class="mono">00:00:05</td><td class="num">-</td><td class="num">-</td></tr>
+                <tr><td>8</td><td>结束</td><td class="mono">-</td><td class="num">-</td><td class="num">-</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div id="p-report" hidden>
+          <div class="panel">
+            <h2>报告</h2>
+            <div class="report-grid">
+              <div>
+                <ul class="report-list">
+                  <li>建议样本<span>10-2</span></li>
+                  <li>可写段落<span>38 段</span></li>
+                  <li>缺失字段<span>活性物质质量</span></li>
+                  <li>数据来源<span>BTS + 东华</span></li>
+                  <li>对照区间<span>参考库同规格（示例）</span></li>
+                  <li>报告口径<span>沿用现有模板，不改</span></li>
+                </ul>
+              </div>
+              <div class="report-box">
+                <h3>生成报告草稿</h3>
+                <button class="btn primary" data-report>生成草稿</button>
+                <button class="btn" data-soon="补样品信息">去补数据</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <footer class="foot">
+    <b>方向 A / 实验工作台</b>。实验与通道数值为演示；AI 判断为界面示例，模型尚未接入；参考库数字来自 146 电芯外部数据集，只做离线验证。
+  </footer>
+</div>
+
+<div class="palette" id="palette" hidden>
+  <div class="palette-back" data-close></div>
+  <div class="palette-card" role="dialog" aria-modal="true" aria-labelledby="palette-title">
+    <div class="palette-input">
+      <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5L13 13"/></svg>
+      <input id="palette-q" placeholder="搜索实验、通道、报告" aria-label="搜索实验、通道、报告" autocomplete="off">
+      <kbd>Esc</kbd>
+    </div>
+    <div class="palette-title" id="palette-title">试试</div>
+    <div class="palette-list" id="palette-list">
+      <button data-go="instruments">10-4 为什么离线<span>通道 10-4</span></button>
+      <button data-open="ncm">NCM811 11-05 的历史位置<span>实验</span></button>
+      <button data-open="ncm" data-focus="compare">哪条最适合放进报告<span>实验</span></button>
+      <button data-go="reference">参考库 146 电芯<span>参考库</span></button>
+      <button data-go="reports">最近报告<span>报告</span></button>
+    </div>
+  </div>
+</div>
+
+<div class="dialog" id="report-dialog" hidden>
+  <div class="dialog-back" data-close></div>
+  <div class="dialog-card" role="dialog" aria-modal="true" aria-labelledby="report-title">
+    <h2 id="report-title">生成报告草稿</h2>
+    <p>会用当前实验的建议样本。还缺活性物质质量时，比容量段落会留空，并在报告里标明。</p>
+    <p class="dialog-note">演示：本页不会真的创建报告任务。</p>
+    <div class="dialog-actions">
+      <button class="btn" data-close>先不生成</button>
+      <button class="btn primary" id="report-go">生成草稿（演示）</button>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast" hidden role="status"></div>
+
+<script>
+(function(){
+  "use strict";
+  var $ = function(s){ return document.querySelector(s); };
+  var $$ = function(s){ return Array.prototype.slice.call(document.querySelectorAll(s)); };
+  var rail = $$(".rail [data-go]");
+  var views = $$(".view");
+  var toastEl = $("#toast");
+  var toastTimer = null;
+
+  function toast(text){
+    toastEl.textContent = text;
+    toastEl.hidden = false;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function(){ toastEl.hidden = true; }, 2600);
+  }
+
+  function show(name){
+    views.forEach(function(v){ v.hidden = v.id !== "v-" + name; });
+    var active = name === "detail" ? "experiments"
+      : ((name === "instruments" || name === "dhdev" || name === "start" || name === "dh" || name === "chan") ? "devices" : name);
+    rail.forEach(function(b){
+      if (b.hasAttribute("aria-label")) return;
+      var on = b.getAttribute("data-go") === active;
+      if (on) b.setAttribute("aria-current", "page");
+      else b.removeAttribute("aria-current");
+    });
+    if (name === "detail") {
+      // 详情属于实验：把“实验”标成当前
+      rail.forEach(function(b){
+        if (b.getAttribute("data-go") === "experiments") b.setAttribute("aria-current", "page");
+      });
+    }
+    closePalette();
+    closeDialog();
+    window.scrollTo({top:0, behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth"});
+  }
+
+  function openPalette(){
+    $("#palette").hidden = false;
+    var q = $("#palette-q");
+    q.value = "";
+    filterPalette("");
+    setTimeout(function(){ q.focus(); }, 20);
+  }
+  function closePalette(){ $("#palette").hidden = true; }
+  function filterPalette(text){
+    var needle = text.trim().toLowerCase();
+    $$("#palette-list button").forEach(function(b){
+      b.hidden = needle && b.textContent.toLowerCase().indexOf(needle) < 0;
+    });
+  }
+  function openDialog(){ $("#report-dialog").hidden = false; }
+  function closeDialog(){ $("#report-dialog").hidden = true; }
+
+  document.addEventListener("click", function(e){
+    var go = e.target.closest("[data-go]");
+    if (go) { show(go.getAttribute("data-go")); return; }
+    var start = e.target.closest("[data-start]");
+    if (start) { openStart(start.getAttribute("data-start")); return; }
+    var dev = e.target.closest("[data-dev]");
+    if (dev) { show(dev.getAttribute("data-dev") === "dh" ? "dhdev" : "instruments"); return; }
+    var dh = e.target.closest("[data-dh]");
+    if (dh) { show("dh"); return; }
+    var chan = e.target.closest(".chan");
+    if (chan) { openChan(chan); return; }
+    var open = e.target.closest("[data-open]");
+    if (open) {
+      var focus = open.getAttribute("data-focus");
+      show("detail");
+      if (focus === "compare") {
+        setTimeout(function(){
+          var c = document.querySelector(".compare");
+          if (c) c.scrollIntoView({block:"center", behavior:"smooth"});
+        }, 40);
+      }
+      return;
+    }
+    var soon = e.target.closest("[data-soon]");
+    if (soon) { toast(soon.getAttribute("data-soon") || "演示：这个入口未接页面"); return; }
+    var report = e.target.closest("[data-report]");
+    if (report) { openDialog(); return; }
+    if (e.target.closest("#report-go")) {
+      closeDialog();
+      toast("演示：报告任务未创建");
+      return;
+    }
+    if (e.target.closest("[data-close]")) { closePalette(); closeDialog(); return; }
+    var tab = e.target.closest("[data-tab]");
+    if (tab) {
+      var name = tab.getAttribute("data-tab");
+      $$(".tab").forEach(function(t){
+        var on = t === tab;
+        t.classList.toggle("on", on);
+        t.setAttribute("aria-selected", on ? "true" : "false");
+      });
+      ["cycle","eis","steps","report"].forEach(function(k){
+        var p = document.getElementById("p-" + k);
+        if (p) p.hidden = k !== name;
+      });
+      if (name === "cycle") drawChart(currentRange);
+      return;
+    }
+    var range = e.target.closest("[data-range]");
+    if (range) {
+      currentRange = range.getAttribute("data-range");
+      $$("[data-range]").forEach(function(b){
+        b.classList.toggle("on", b === range);
+      });
+      drawChart(currentRange);
+      return;
+    }
+  });
+
+  $("#open-palette").addEventListener("click", openPalette);
+  $("#palette-q").addEventListener("input", function(){ filterPalette(this.value); });
+  $("#palette-q").addEventListener("keydown", function(e){
+    if (e.key === "Escape") { e.preventDefault(); closePalette(); }
+  });
+  document.addEventListener("keydown", function(e){
+    if (e.key === "/" && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) {
+      e.preventDefault(); openPalette();
+    }
+    if (e.key === "Escape") { closePalette(); closeDialog(); }
+  });
+
+  /* existing intelligent Q&A */
+  var qaSend = $("#qaSend");
+  if (qaSend) qaSend.addEventListener("click", function () {
+    toast("演示：真实问答走 Agent 服务；这一版只展示回答形态");
+  });
+  var qaMic = $("#qaMic");
+  if (qaMic) qaMic.addEventListener("click", function () {
+    toast("演示：语音入口需要 8090 HTTPS");
+  });
+  $$("[data-ask]").forEach(function (b) {
+    b.addEventListener("click", function () {
+      var t = $("#qaText");
+      if (t) { t.value = b.getAttribute("data-ask"); t.focus(); }
+    });
+  });
+
+  /* channel quick menu, same menu as BTS */
+  var ctxMenu = document.createElement("div");
+  ctxMenu.className = "ctx";
+  ctxMenu.hidden = true;
+  ctxMenu.setAttribute("role", "menu");
+  document.body.appendChild(ctxMenu);
+
+  function closeCtx(){ ctxMenu.hidden = true; }
+  function ctxItem(label, enabled, fn, key){
+    var b = document.createElement("button");
+    b.type = "button";
+    b.setAttribute("role", "menuitem");
+    b.textContent = label;
+    if (!enabled) b.disabled = true;
+    if (key) {
+      var k = document.createElement("span");
+      k.className = "ctx-key";
+      k.textContent = key;
+      b.appendChild(k);
+    }
+    b.addEventListener("click", function(){ closeCtx(); fn(); });
+    return b;
+  }
+  function openCtx(ch, x, y){
+    var label = ch.querySelector(".chan-head b").textContent.trim();
+    var pill = ch.querySelector(".pill").textContent.trim();
+    var running = pill === "运行" || pill === "暂停";
+    var canStart = pill === "停止" || pill === "空闲";
+    var hasTest = pill !== "空闲" && pill !== "离线";
+    ctxMenu.innerHTML = "";
+    ctxMenu.appendChild(ctxItem("启动实验", canStart, function(){ openStart(label, pill === "空闲" ? "空闲" : "已停止"); }));
+    ctxMenu.appendChild(ctxItem("停止测试", running, function(){ toast("演示：停止前必须核对测试号；生产页会先确认再下发"); }, "需核对"));
+    ctxMenu.appendChild(ctxItem("暂停", pill === "运行", function(){ toast("演示：暂停请求没有下发"); }));
+    ctxMenu.appendChild(ctxItem("继续", pill === "暂停", function(){ toast("演示：继续请求没有下发"); }));
+    var sep = document.createElement("div");
+    sep.className = "sep";
+    ctxMenu.appendChild(sep);
+    ctxMenu.appendChild(ctxItem("数据备份", running, function(){ toast("演示：备份设置沿用启动页第 3 步"); }));
+    ctxMenu.appendChild(ctxItem("查看实验", hasTest, function(){ show("experiments"); }));
+    ctxMenu.appendChild(ctxItem("打开东华", running, function(){ toast("演示：东华工作台 8095"); }));
+    ctxMenu.hidden = false;
+    ctxMenu.style.left = "0px";
+    ctxMenu.style.top = "0px";
+    var r = ctxMenu.getBoundingClientRect();
+    ctxMenu.style.left = Math.max(8, Math.min(x, window.innerWidth - r.width - 8)) + "px";
+    ctxMenu.style.top = Math.max(8, Math.min(y, window.innerHeight - r.height - 8)) + "px";
+  }
+
+  $$(".chan").forEach(function(ch){
+    var label = ch.querySelector(".chan-head b").textContent.trim();
+    var more = document.createElement("button");
+    more.type = "button";
+    more.className = "ch-more";
+    more.textContent = "⋯";
+    more.setAttribute("aria-haspopup", "menu");
+    more.setAttribute("aria-label", label + " 快捷菜单");
+    more.addEventListener("click", function(e){
+      e.stopPropagation();
+      var r = more.getBoundingClientRect();
+      openCtx(ch, r.left - 150, r.bottom + 4);
+    });
+    ch.appendChild(more);
+    ch.tabIndex = 0;
+    ch.setAttribute("role", "button");
+    ch.setAttribute("aria-label", label + " 实时数据");
+    ch.addEventListener("keydown", function(e){
+      if (e.target.closest(".ch-more")) return;
+      if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openChan(ch); }
+    });
+    ch.addEventListener("contextmenu", function(e){
+      e.preventDefault();
+      openCtx(ch, e.clientX, e.clientY);
+    });
+  });
+  document.addEventListener("click", function(e){
+    if (!e.target.closest(".ctx")) closeCtx();
+  });
+  document.addEventListener("keydown", function(e){
+    if (e.key === "Escape") closeCtx();
+  });
+  window.addEventListener("scroll", closeCtx, {passive:true});
+  window.addEventListener("resize", closeCtx);
+
+  /* start wizard: step files, barcode, backup, confirm */
+  var startStep = 0;
+  function renderStart(){
+    $$("#v-start [data-sp]").forEach(function(p){
+      p.hidden = Number(p.getAttribute("data-sp")) !== startStep;
+    });
+    $$("#v-start .start-steps li").forEach(function(li, i){
+      li.classList.toggle("on", i === startStep);
+    });
+    $("#startPrev").disabled = startStep === 0;
+    $("#startNext").textContent = startStep === 3 ? "确认启动" : "下一步";
+  }
+  function openStart(ch, state){
+    startStep = 0;
+    state = state || "已停止";
+    $$("#v-start [data-start-ch]").forEach(function(el){ el.textContent = ch; });
+    $$("#v-start [data-start-state]").forEach(function(el){ el.textContent = state; });
+    $("#startOk").hidden = true;
+    renderStart();
+    show("start");
+  }
+  $("#startPrev").addEventListener("click", function(){
+    if (startStep > 0) { startStep--; renderStart(); }
+  });
+  $("#startNext").addEventListener("click", function(){
+    if (startStep === 1 && !$("#startBarcode").value.trim()) {
+      toast("先扫码或输入电芯条码");
+      $("#startBarcode").focus();
+      return;
+    }
+    if (startStep < 3) {
+      startStep++;
+      renderStart();
+      window.scrollTo({top:0, behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth"});
+      return;
+    }
+    $("#startOk").hidden = false;
+    toast("演示：启动请求没有下发");
+  });
+  renderStart();
+
+  /* donghua measurement: technique changes the parameter set */
+  $$('input[name="dhtech"]').forEach(function(r){
+    r.addEventListener("change", function(){
+      var eis = this.value === "eis";
+      $$("#v-dh .dh-eis").forEach(function(el){ el.hidden = !eis; });
+      $$("#v-dh .dh-cv").forEach(function(el){ el.hidden = eis; });
+      $("#dhOk").hidden = true;
+    });
+  });
+  var dhGo = $("#dhGo");
+  if (dhGo) dhGo.addEventListener("click", function(){
+    if (!$("#dhBarcode").value.trim()) {
+      toast("先扫码或输入样品条码");
+      $("#dhBarcode").focus();
+      return;
+    }
+    $("#dhOk").hidden = false;
+    toast("演示：测量请求没有下发");
+  });
+
+  /* channel live view */
+  var currentChan = null;
+  var liveState = "";
+  var liveTicks = 0;
+  var liveLastV = 3.9;
+  var liveCurrent = 0.1;
+  var liveBase = [];
+  for (var li = 0; li < 120; li++) {
+    liveBase.push(3.64 + 0.272 * li / 119 + Math.sin(li * 0.6) * 0.003);
+  }
+
+  function drawLive(){
+    var svg = $("#liveChart");
+    if (!svg) return;
+    svg.replaceChildren();
+    var W = 760, H = 280, L = 44, R = 16, T = 16;
+    var vH = 150, iTop = T + 172, iH = 60;
+    function x(i){ return L + i / 119 * (W - L - R); }
+    function yv(v){ return T + (4.0 - v) / 0.4 * vH; }
+    function yi(a){ return iTop + (0.2 - a) / 0.2 * iH; }
+
+    [3.6, 3.7, 3.8, 3.9, 4.0].forEach(function(v){
+      svg.appendChild(el("line",{x1:L,y1:yv(v),x2:W-R,y2:yv(v),class:"grid"}));
+      svg.appendChild(el("text",{x:L-8,y:yv(v)+3,"text-anchor":"end"},v.toFixed(1)));
+    });
+    [0, 0.1, 0.2].forEach(function(a){
+      svg.appendChild(el("line",{x1:L,y1:yi(a),x2:W-R,y2:yi(a),class:"grid"}));
+      svg.appendChild(el("text",{x:L-8,y:yi(a)+3,"text-anchor":"end"},a.toFixed(2)));
+    });
+    [[0,"-120"],[30,"-90"],[60,"-60"],[90,"-30"],[119,"0"]].forEach(function(t){
+      svg.appendChild(el("text",{x:x(t[0]),y:H-6,"text-anchor":"middle"},t[1]));
+    });
+
+    var pts = liveBase.slice();
+    pts[119] = liveLastV;
+    var vpath = pts.map(function(v,i){
+      return (i ? "L" : "M") + x(i).toFixed(1) + " " + yv(v).toFixed(1);
+    }).join(" ");
+    svg.appendChild(el("path",{d:vpath,class:"v"}));
+
+    var ipath = [];
+    for (var k = 0; k < 120; k++) ipath.push((k ? "L" : "M") + x(k).toFixed(1) + " " + yi(liveCurrent).toFixed(1));
+    svg.appendChild(el("path",{d:ipath.join(" "),class:"i"}));
+
+    svg.appendChild(el("line",{x1:x(119),y1:T,x2:x(119),y2:iTop+iH,class:"now"}));
+    svg.appendChild(el("line",{x1:L,y1:T+vH,x2:W-R,y2:T+vH,class:"axis"}));
+    svg.appendChild(el("line",{x1:L,y1:iTop+iH,x2:W-R,y2:iTop+iH,class:"axis"}));
+  }
+
+  function openChan(card){
+    var label = card.querySelector(".chan-head b").textContent.trim();
+    var state = card.querySelector(".pill").textContent.trim();
+    var meta = card.querySelector(".chan-meta").textContent.trim();
+    var vals = Array.prototype.map.call(card.querySelectorAll(".chan-vals span"), function(s){ return s.textContent.trim(); });
+    currentChan = {label: label, state: state};
+
+    $("#chanName").textContent = label;
+    $("#chanTitle").textContent = label;
+    $("#chanMeta").textContent = meta;
+    var pill = $("#chanState");
+    pill.className = "pill" + (state === "运行" ? " run" : state === "暂停" ? " warn" : state === "离线" ? " bad" : "");
+    pill.innerHTML = '<span class="pdot"></span>' + state;
+
+    var live = state === "运行" || state === "暂停" || state === "停止";
+    $("#chanLive").hidden = !live;
+    $("#chanEmpty").hidden = live;
+    $("#chanExp").hidden = !live;
+    $("#chanStart").hidden = !(state === "空闲" || state === "停止");
+    $("#chanStop").hidden = !(state === "运行" || state === "暂停");
+
+    if (live) {
+      $("#statV").textContent = vals[0] || "-";
+      $("#statAh").textContent = vals[1] || "-";
+      $("#statI").textContent = state === "运行" ? "0.1 A" : "0 A";
+      $("#statStep").textContent = state === "运行" ? "恒流充电 0.1C" : state === "暂停" ? "暂停" : "已结束";
+
+      var badge = $("#liveBadge");
+      if (state === "运行") {
+        badge.className = "live-badge";
+        badge.innerHTML = '<i class="dot ok"></i>实时';
+      } else if (state === "暂停") {
+        badge.className = "live-badge paused";
+        badge.innerHTML = '<i class="dot warn"></i>已暂停';
+      } else {
+        badge.className = "live-badge off";
+        badge.innerHTML = '<i class="dot"></i>最后快照';
+      }
+
+      liveState = state;
+      liveTicks = 0;
+      liveLastV = parseFloat(vals[0]) || 3.9;
+      liveCurrent = state === "运行" ? 0.1 : 0;
+      drawLive();
+      $("#liveUpdated").textContent = "最后更新 0s";
+    } else {
+      $("#emptyTitle").textContent = state === "离线" ? "通道离线" : "还没有测试";
+      $("#emptyText").textContent = state === "离线" ? meta : "启动 BTS 后这里显示电压和电流。";
+      liveState = "";
+    }
+    show("chan");
+  }
+
+  $("#chanStart").addEventListener("click", function(){
+    if (currentChan) openStart(currentChan.label, currentChan.state === "空闲" ? "空闲" : "已停止");
+  });
+  $("#chanStop").addEventListener("click", function(){
+    toast("演示：停止前必须核对测试号；生产页会先确认再下发");
+  });
+  setInterval(function(){
+    if (!liveState || $("#v-chan").hidden) return;
+    if (liveState !== "运行") return;
+    liveTicks++;
+    liveLastV = Math.min(4, Math.max(3.6, liveLastV + (Math.random() - 0.5) * 0.003));
+    $("#statV").textContent = liveLastV.toFixed(3) + " V";
+    $("#liveUpdated").textContent = "最后更新 " + (liveTicks * 2) + "s";
+    drawLive();
+  }, 2000);
+
+  /* chart */
+  var NS = "http://www.w3.org/2000/svg";
+  var chart = $("#chart");
+  var W = 760, H = 300, L = 44, R = 16, T = 18, B = 32;
+  var cycles = [];
+  for (var i = 1; i <= 38; i++) cycles.push(i);
+  function wobble(i, amp, phase){ return Math.sin(i*1.7+phase)*amp + Math.cos(i*0.43+phase)*amp*0.6; }
+  var series = {
+    a: cycles.map(function(c){ return +(100.1 - 2.8*Math.max(c-4,0)/34 + wobble(c,0.07,1)).toFixed(2); }),
+    b: cycles.map(function(c){ return +(99.7 - 3.9*Math.max(c-4,0)/34 + wobble(c,0.06,2)).toFixed(2); }),
+    c: cycles.map(function(c){ return +(99.2 - 6.1*Math.max(c-4,0)/34 + wobble(c,0.08,3)).toFixed(2); })
+  };
+  var currentRange = "all";
+  function el(tag, attrs, text){
+    var n = document.createElementNS(NS, tag);
+    Object.keys(attrs || {}).forEach(function(k){ n.setAttribute(k, attrs[k]); });
+    if (text != null) n.textContent = text;
+    return n;
+  }
+  function drawChart(mode){
+    if (!chart) return;
+    chart.replaceChildren();
+    var lo = 1, hi = 38;
+    if (mode === "recent") { lo = 29; hi = 38; }
+    if (mode === "base") { lo = 1; hi = 8; }
+    var ymin = 90, ymax = 100.5;
+    function x(c){ return L + (c-lo)/(hi-lo)*(W-L-R); }
+    function y(v){ return T + (ymax-v)/(ymax-ymin)*(H-T-B); }
+
+    // grid and y labels
+    [90,92,94,96,98,100].forEach(function(v){
+      chart.appendChild(el("line",{x1:L,y1:y(v),x2:W-R,y2:y(v),class:"grid"}));
+      chart.appendChild(el("text",{x:L-8,y:y(v)+3,"text-anchor":"end"},String(v)));
+    });
+    // x ticks
+    var ticks = mode === "base" ? [1,2,4,6,8] : mode === "recent" ? [29,32,35,38] : [1,10,20,30,38];
+    ticks.forEach(function(c){
+      chart.appendChild(el("text",{x:x(c),y:H-10,"text-anchor":"middle"},String(c)));
+    });
+    // historical band
+    var bandPts = [];
+    for (var c = Math.max(4,lo); c <= hi; c++) {
+      bandPts.push([x(c), y(99.6 - 0.075*(c-4))]);
+    }
+    for (var c2 = hi; c2 >= Math.max(4,lo); c2--) {
+      bandPts.push([x(c2), y(96.8 - 0.085*(c2-4))]);
+    }
+    if (bandPts.length > 1) {
+      chart.appendChild(el("polygon",{
+        points: bandPts.map(function(p){ return p[0].toFixed(1)+","+p[1].toFixed(1); }).join(" "),
+        class:"band"
+      }));
+    }
+    // baseline 4
+    if (lo <= 4 && hi >= 4) {
+      chart.appendChild(el("line",{x1:x(4),y1:T,x2:x(4),y2:H-B,class:"base"}));
+      chart.appendChild(el("text",{x:x(4)+4,y:T+10},"基准 4"));
+    }
+    // lines
+    [["a","l1","d1"],["b","l2","d2"],["c","l3","d3"]].forEach(function(s){
+      var pts = series[s[0]].filter(function(_,idx){ var c=idx+1; return c>=lo && c<=hi; });
+      var path = pts.map(function(v,idx){
+        var c = idx + lo;
+        return (idx === 0 ? "M" : "L") + x(c).toFixed(1) + " " + y(v).toFixed(1);
+      }).join(" ");
+      chart.appendChild(el("path",{d:path,class:s[1]}));
+      var last = pts.length - 1;
+      if (last >= 0) {
+        chart.appendChild(el("circle",{cx:x(hi),cy:y(pts[last]),r:2.6,class:s[2]}));
+      }
+    });
+    // x axis
+    chart.appendChild(el("line",{x1:L,y1:H-B,x2:W-R,y2:H-B,class:"axis"}));
+  }
+  drawChart("all");
+  var initial = (location.hash || "").replace("#", "");
+  if (["today","qa","experiments","reference","reports","devices","instruments","dhdev","detail","start","dh"].indexOf(initial) >= 0) show(initial);
+})();
+</script>
+</body>
+</html>
