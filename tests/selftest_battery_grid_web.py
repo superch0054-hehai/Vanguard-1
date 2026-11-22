@@ -279,6 +279,35 @@ class GridPageContractTests(unittest.TestCase):
             self.assertIn(token, self.src)
         self.assertNotIn("每 10 秒读取采集器快照", self.src)
 
+    def test_menu_survives_refresh_by_reanchoring(self):
+        # 2026-11-23 修复：菜单曾因 1 秒轮询重建卡片而被迫关闭。
+        # 刷新不再关菜单，而是重建后把菜单重新锚到新卡片上。
+        self.assertNotIn("closeControlMenu", self.src)
+        render = self.src.split("function render()")[1] \
+                        .split("async function refresh()")[0]
+        self.assertIn("reanchorControlMenu()", render)
+        self.assertGreater(render.index("reanchorControlMenu()"),
+                           render.index("replaceChildren()"))
+        reanchor = self.src.split("reanchorControlMenu = function ()")[1] \
+                          .split('menu.addEventListener("click"')[0]
+        for token in ("currentKey", "ctlCard(currentKey)", "menuSig",
+                      "builtSig", 'aria-expanded", "true'):
+            self.assertIn(token, reanchor)
+        # 只有状态/测试号/使能变化才重建菜单；纯数值刷新不碰 innerHTML。
+        self.assertIn("if (menuSig(card) === builtSig) return;", reanchor)
+
+    def test_inline_script_syntax(self):
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("本机没有 node")
+        src = re.search(r"<script>(.*?)</script>", self.src, re.S).group(1)
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "grid.js"
+            path.write_text(src, encoding="utf-8")
+            result = subprocess.run([node, "--check", str(path)],
+                                    capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr[-600:])
+
 
 class StartPageTests(unittest.TestCase):
     """S2 外壳：路由页只配置、不下发；工步 XML 解析未接不造假数据。"""

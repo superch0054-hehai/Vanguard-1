@@ -189,7 +189,7 @@
     let ctlEnabled = false;
     let startstopEnabled = false;
     let bindCardMenu = () => {};
-    let closeControlMenu = () => {};
+    let reanchorControlMenu = () => {};
 
     /* 设备状态 → 卡状态。运行中/已暂停/已停止/空闲/离线，颜色之外都有文字。 */
     const STATE_META = {
@@ -488,7 +488,6 @@
     }
 
     function render() {
-      closeControlMenu();   // 卡片重建会换掉菜单锚点；先收起，避免操作到已脱离文档的节点
       const area = $("cards");
       area.replaceChildren();
       channels.forEach(key => {
@@ -498,6 +497,9 @@
         area.appendChild(node);
         bindCardMenu(node);
       });
+      // 卡片重建会把菜单锚点换掉；把已打开的菜单重新锚到新节点上，
+      // 而不是关掉——否则 1 秒轮询会让菜单最多只活一次刷新。
+      reanchorControlMenu();
       const states = channels.map(key => ctlState(state.entries.get(key)));
       $("total").textContent = channels.length;
       $("running").textContent = states.filter(s => s === "running").length;
@@ -609,9 +611,17 @@
 
       let current = null;
       let currentTrigger = null;
+      let currentKey = null;
+      let builtSig = "";
       let lastFocus = null;
       let pending = null;
       let infoMode = false;
+
+      function menuSig(card) {
+        // 菜单内容只由这几项决定；纯数值变化不重建，避免每秒清掉 hover/焦点。
+        return [card.dataset.state || "", card.dataset.test || "",
+                ctlEnabled ? 1 : 0, startstopEnabled ? 1 : 0].join("|");
+      }
 
       function item(o) {
         let cls = "gridmenu-item" + (o.danger ? " is-danger" : "") +
@@ -728,12 +738,16 @@
         }
         if (restore && currentTrigger) currentTrigger.focus();
         current = null;
+        currentKey = null;
+        builtSig = "";
       }
 
       function open(card, x, y, anchorRect) {
         close(false);
         current = card;
+        currentKey = card.dataset.ch;
         build(card);
+        builtSig = menuSig(card);
         menu.hidden = false;
         const pad = 8;
         const mw = menu.offsetWidth;
@@ -915,7 +929,29 @@
         });
       }
       bindCardMenu = bindCard;
-      closeControlMenu = function () { close(false); };
+      reanchorControlMenu = function () {
+        if (menu.hidden || !currentKey) return;
+        const card = ctlCard(currentKey);
+        if (!card) { close(false); return; }
+        current = card;
+        currentTrigger = card.querySelector(".ch-more") || card;
+        const btn = card.querySelector(".ch-more");
+        if (btn) btn.setAttribute("aria-expanded", "true");
+        if (menuSig(card) === builtSig) return;
+        // 状态/测试号/使能变化时才重建菜单，并尽量把焦点留在原来那个条目上。
+        const index = Array.prototype.indexOf.call(
+          menu.querySelectorAll(".gridmenu-item"), document.activeElement);
+        build(card);
+        builtSig = menuSig(card);
+        if (index >= 0) {
+          const items = menu.querySelectorAll(".gridmenu-item");
+          const next = items[index] &&
+            !items[index].classList.contains("is-disabled")
+            ? items[index]
+            : menu.querySelector(".gridmenu-item:not(.is-disabled)");
+          if (next) next.focus();
+        }
+      };
 
       menu.addEventListener("click", function (e) {
         const it = e.target.closest(".gridmenu-item");
