@@ -267,7 +267,7 @@ class GridPageContractTests(unittest.TestCase):
                       "askPause", "预约暂停", "接续"):
             self.assertIn(token, self.src)
         for token in ("启动参数…", "/neware/grid/api/startparams",
-                      "showStartParams", "openInfoModal", "reservepause"):
+                      "showStartParams", "openInfoModal"):
             self.assertIn(token, self.src)
 
     def test_one_second_refresh_and_busy_state(self):
@@ -275,7 +275,7 @@ class GridPageContractTests(unittest.TestCase):
         for token in ("REFRESH_MS = 1000", "refreshMs", "visibilitychange",
                       "document.hidden", "采集器忙", "snap-age", "tickAges",
                       "已提交，等待设备确认", "valuesAt",
-                      "ch-alert", "alerts", "reservepause"):
+                      "ch-alert", "alerts"):
             self.assertIn(token, self.src)
         self.assertNotIn("每 10 秒读取采集器快照", self.src)
 

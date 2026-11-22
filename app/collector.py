@@ -2152,11 +2152,28 @@ class Collector:
         return [{"tag": r.get("tag"), "ack": r.get("ack"), "ok": r.get("ok")}
                 for r in acks]
 
+    @staticmethod
+    def _pause_reservations(ch: Any, resp: Any) -> int:
+        """数 getpause 回包里该通道的预约条数（协议：<getpause count=N><data …/>）。"""
+        total = 0
+        for el in resp.root.iter("getpause"):
+            key = "-".join(str(el.get(k)) for k in
+                           ("devtype", "devid", "subdevid", "chlid"))
+            if key != ch.key:
+                continue
+            try:
+                count = int(el.get("count") or 0)
+            except (TypeError, ValueError):
+                count = 0
+            total += max(count, len(list(el.iter("data"))))
+        return total
+
     def _startstop_pause(self, ch: Any, req: dict[str, Any]) -> list[dict[str, Any]]:
         """预约暂停：到当前工步/圈边界才生效，**不是立即断流**。
 
         BTS 没有 pause 命令，只有 setpause(cycleid/stepid)，-1 = 当前工步/圈。
-        发完必须回读 reservepause=1 —— 设备回执 ok 但没挂上时这里会拦住。
+        发完用 **getpause** 回读（`<getpause count=N><data …/>`）—— 协议里
+        `getchlstatus.reservepause` 在这台设备上 8 路都返回 1，不能拿来当证据。
         """
         rows = [r for r in self.client.parse_status(self.client.getchlstatus([ch]))
                 if self._row_key(r) == req["channel"]]
@@ -2177,14 +2194,13 @@ class Collector:
                 if r.get("tag") == "setpause" and self._row_key(r) == req["channel"]]
         if not acks:
             raise startstop_queue.StartStopError("设备没有返回 setpause 回执")
-        check = [r for r in self.client.parse_status(self.client.getchlstatus([ch]))
-                 if self._row_key(r) == req["channel"]]
-        if len(check) != 1 or str(check[0].get("reservepause") or "") != "1":
+        count = self._pause_reservations(ch, self.client.getpause([ch]))
+        if count <= 0:
             raise startstop_queue.StartStopError(
-                "设备回执 ok，但回读未确认预约（reservepause≠1），请到 BTS 上核对")
+                "设备回执 ok，但 getpause 回读没有预约记录，请到 BTS 上核对")
         return ([{"tag": r.get("tag"), "ack": r.get("ack"), "ok": r.get("ok")}
                  for r in acks]
-                + [{"tag": "readback", "ack": "reservepause=1", "ok": True}])
+                + [{"tag": "readback", "ack": f"getpause count={count}", "ok": True}])
 
     def _startstop_finish(self, req: dict[str, Any],
                           result: dict[str, Any]) -> None:

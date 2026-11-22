@@ -40,7 +40,7 @@ class FakeClient:
     testid = "282"
     ack_ok = True
     reservepause = ""
-    readback_ok = True
+    pause_count = 1
     calls: list = []
 
     def getchlstatus(self, channels):
@@ -83,9 +83,24 @@ class FakeClient:
 
     def setpause(self, channels, cycleid=-1, stepid=-1, timeout=""):
         FakeClient.calls.append(("setpause", list(channels), cycleid, stepid))
-        if FakeClient.ack_ok and FakeClient.readback_ok:
+        if FakeClient.ack_ok:
             FakeClient.reservepause = "1"
         return self._resp("setpause", FakeClient.ack_ok)
+
+    def getpause(self, channels):
+        FakeClient.calls.append(("getpause", list(channels)))
+        items = ""
+        for c in channels:
+            data = ('<data cycleid="5" stepid="1" timeout="" />'
+                    if FakeClient.pause_count else "")
+            items += (f'<getpause ip="127.0.0.1" devtype="{c.devtype}" '
+                      f'devid="{c.devid}" subdevid="{c.subdevid}" '
+                      f'chlid="{c.chlid}" count="{FakeClient.pause_count}">'
+                      f'{data}</getpause>')
+        raw = ('<?xml version="1.0" encoding="UTF-8" ?>\n'
+               '<bts version="1.0"><cmd>getpause_resp</cmd>'
+               f'<list count="1">{items}</list></bts>').encode("utf-8")
+        return Response("getpause_resp", raw.decode("utf-8"), parse_bts(raw))
 
 
 class Base(unittest.TestCase):
@@ -190,7 +205,7 @@ class CollectorTests(Base):
         FakeClient.testid = "282"
         FakeClient.ack_ok = True
         FakeClient.reservepause = ""
-        FakeClient.readback_ok = True
+        FakeClient.pause_count = 1
         FakeClient.calls = []
 
     def test_start_success_with_backup(self):
@@ -330,12 +345,12 @@ class CollectorTests(Base):
 
     def test_pause_refused_when_readback_missing(self):
         FakeClient.status = "working"
-        FakeClient.readback_ok = False       # 设备回执 ok，但没真的挂上
+        FakeClient.pause_count = 0         # setpause 回执 ok，但 getpause 没有记录
         req = self.submit(GOOD_PAUSE)
         self.collector(FakeClient()).startstop_pass()
         result = self.result(req["id"])
         self.assertEqual(result["state"], "refused")
-        self.assertIn("reservepause", result["error"])
+        self.assertIn("getpause", result["error"])
 
     def test_executor_refuses_when_disabled(self):
         req = self.submit(GOOD_START)

@@ -430,7 +430,6 @@
       const testId = item.testId === null || item.testId === undefined
                      ? "" : String(item.testId);
       const testBits = [];
-      if (item.reservepause === "1" && st === "running") testBits.push("已预约暂停");
       if (testId) {
         testBits.push(testId);
         if (item.stepType) testBits.push(stepName(item.stepType));
