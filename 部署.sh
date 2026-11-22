@@ -72,6 +72,9 @@ TESTS="$(ls tests/_bootstrap.py tests/selftest*.py 2>/dev/null)"
 TEST_FIXTURES="$(ls tests/fixtures/*.xml 2>/dev/null)"
 SCRIPTS="$(ls scripts/*.sh 2>/dev/null)"
 ASSETS="$(ls assets/echarts.min.js assets/battery_grid_web.html 2>/dev/null)"
+# v2 整站前端：页面模块（app/ui/**/*.py）和静态资源（assets/ui/*）。
+APP_UI="$(find app/ui -name '*.py' 2>/dev/null | sort)"
+ASSETS_UI="$(find assets/ui -type f 2>/dev/null | sort)"
 ROOT_FILES="VERSION"
 SHARE_TOOLS_PY="app/probe.py app/figures.py app/figures_mpl.py app/report_pack.py app/report_build.py app/paths.py"
 # 报告脚本唯一出处 = scaffold；任务包/共享目录里的副本是构建产物，不算第二份。
@@ -103,7 +106,7 @@ fi
 # ── 1. 清点 ─────────────────────────────────────────────────────────────────
 step "1. 清点要部署的文件"
 missing=""
-for f in $APP_PY $TESTS $TEST_FIXTURES $SCRIPTS $ASSETS $ROOT_FILES; do [ -f "$f" ] || missing="$missing $f"; done
+for f in $APP_PY $APP_UI $TESTS $TEST_FIXTURES $SCRIPTS $ASSETS $ASSETS_UI $ROOT_FILES; do [ -f "$f" ] || missing="$missing $f"; done
 [ -d scaffold ] || die "缺少 scaffold/"
 [ -d model_ops ] || die "缺少 model_ops/"
 [ -d donghua ] || die "缺少 donghua/"
@@ -154,6 +157,8 @@ build_pairs() {
   for f in $TEST_FIXTURES; do [ -f "$f" ] && printf '%s\t%s\t%s\n' "$f" "$TESTS_DIR/fixtures/${f##*/}" "tests/fixtures/${f##*/}"; done
   for f in $SCRIPTS; do [ -f "$f" ] && printf '%s\t%s\t%s\n' "$f" "$SCRIPTS_DIR/${f##*/}" "scripts/${f##*/}"; done
   for f in $ASSETS; do [ -f "$f" ] && printf '%s\t%s\t%s\n' "$f" "$ASSETS_DIR/${f##*/}" "assets/${f##*/}"; done
+  for f in $APP_UI; do [ -f "$f" ] && printf '%s\t%s\t%s\n' "$f" "$APP/ui/${f#app/ui/}" "app/ui/${f#app/ui/}"; done
+  for f in $ASSETS_UI; do [ -f "$f" ] && printf '%s\t%s\t%s\n' "$f" "$ASSETS_DIR/ui/${f##*/}" "assets/ui/${f##*/}"; done
   for f in $ROOT_FILES; do [ -f "$f" ] && printf '%s\t%s\t%s\n' "$f" "$LAB/$f" "$f"; done
   for f in $SHARE_TOOLS_PY; do [ -f "$f" ] && printf '%s\t%s\t%s\n' "$f" "$TOOLS/${f##*/}" "报告工具/${f##*/}"; done
   for f in scaffold/*; do [ -f "$f" ] && printf '%s\t%s\t%s\n' "$f" "$SCAFFOLD_DIR/${f##*/}" "scaffold/${f##*/}"; done
@@ -228,8 +233,8 @@ step "3. 脏树闸"
 if [ "$DIRTY_OK" = "1" ]; then
   echo "  ⏭ --dirty-ok：跳过检查"
 elif git rev-parse --git-dir >/dev/null 2>&1; then
-  DIRTY="$(git status --porcelain -- VERSION app/*.py tests scripts scaffold model_ops donghua \
-           assets/echarts.min.js assets/battery_grid_web.html 2>/dev/null)"
+  DIRTY="$(git status --porcelain -- VERSION app/*.py app/ui tests scripts scaffold model_ops donghua \
+           assets/echarts.min.js assets/battery_grid_web.html assets/ui 2>/dev/null)"
   if [ -n "$DIRTY" ]; then
     printf '%s\n' "$DIRTY" | head -12 | sed 's/^/    /'
     die "部署范围内有未提交改动 —— 先 commit，或加 --dirty-ok（旧版曾因脏树部署把盒子弄坏）"
@@ -242,7 +247,7 @@ fi
 # ── 4. 备份盒子上将被覆盖的文件 ────────────────────────────────────────────
 step "4. 备份盒子上将被覆盖的文件 → $BK"
 {
-  echo "mkdir -p '$BK/app' '$BK/tests' '$BK/tests/fixtures' '$BK/scripts' '$BK/assets' '$BK/报告工具' '$BK/脚手架' '$BK/model_ops' '$BK/donghua' '$BK/legacy_flat'"
+  echo "mkdir -p '$BK/app' '$BK/app/ui' '$BK/assets' '$BK/assets/ui' '$BK/tests' '$BK/tests/fixtures' '$BK/scripts' '$BK/报告工具' '$BK/脚手架' '$BK/model_ops' '$BK/donghua' '$BK/legacy_flat'"
   for f in $APP_PY; do echo "[ -f '$APP/$(basename "$f")' ] && cp -a '$APP/$(basename "$f")' '$BK/app/'"; done
   for f in $TESTS; do echo "[ -f '$TESTS_DIR/$(basename "$f")' ] && cp -a '$TESTS_DIR/$(basename "$f")' '$BK/tests/'"; done
   for f in $TEST_FIXTURES; do echo "[ -f '$TESTS_DIR/fixtures/$(basename "$f")' ] && cp -a '$TESTS_DIR/fixtures/$(basename "$f")' '$BK/tests/fixtures/'"; done
@@ -250,6 +255,8 @@ step "4. 备份盒子上将被覆盖的文件 → $BK"
   for f in $ASSETS; do echo "[ -f '$ASSETS_DIR/$(basename "$f")' ] && cp -a '$ASSETS_DIR/$(basename "$f")' '$BK/assets/'"; done
   for f in $SHARE_TOOLS_PY; do echo "[ -f '$TOOLS/$(basename "$f")' ] && cp -a '$TOOLS/$(basename "$f")' '$BK/报告工具/'"; done
   echo "[ -d '$SCAFFOLD_DIR' ] && cp -a '$SCAFFOLD_DIR/.' '$BK/脚手架/'"
+  echo "[ -d '$APP/ui' ] && cp -a '$APP/ui/.' '$BK/app/ui/'"
+  echo "[ -d '$ASSETS_DIR/ui' ] && cp -a '$ASSETS_DIR/ui/.' '$BK/assets/ui/'"
   echo "[ -d '$OPS_DIR' ] && cp -a '$OPS_DIR/.' '$BK/model_ops/'"
   echo "[ -d '$DONGHUA_DIR' ] && cp -a '$DONGHUA_DIR/.' '$BK/donghua/' 2>/dev/null || true"
   for f in $ROOT_FILES; do echo "[ -f '$LAB/$f' ] && cp -a '$LAB/$f' '$BK/'"; done
@@ -268,7 +275,7 @@ fi"
 
 # ── 5. 传文件（只传变更） ───────────────────────────────────────────────────
 step "5. 传文件（只传变更）"
-ssh "$BOX" "mkdir -p '$APP' '$TESTS_DIR' '$TESTS_DIR/fixtures' '$SCRIPTS_DIR' '$ASSETS_DIR' '$CONFIG_DIR' '$RUNTIME_DIR/data' '$RUNTIME_DIR/logs' '$RUNTIME_DIR/state' '$RUNTIME_DIR/run' '$RUNTIME_DIR/backups' '$VENDOR_DIR' '$SCAFFOLD_DIR' '$OPS_DIR' '$DONGHUA_DIR' '$TOOLS' '$SHARE_SCAFFOLD'"
+ssh "$BOX" "mkdir -p '$APP' '$APP/ui' '$APP/ui/pages' '$TESTS_DIR' '$TESTS_DIR/fixtures' '$SCRIPTS_DIR' '$ASSETS_DIR' '$ASSETS_DIR/ui' '$CONFIG_DIR' '$RUNTIME_DIR/data' '$RUNTIME_DIR/logs' '$RUNTIME_DIR/state' '$RUNTIME_DIR/run' '$RUNTIME_DIR/backups' '$VENDOR_DIR' '$SCAFFOLD_DIR' '$OPS_DIR' '$DONGHUA_DIR' '$TOOLS' '$SHARE_SCAFFOLD'"
 
 up_app="$(chg_files "$APP" $APP_PY)"
 up_tests="$(chg_files "$TESTS_DIR" $TESTS)"
@@ -290,11 +297,13 @@ done
 [ -n "$up_root" ] && { scp -q $up_root "$BOX:$LAB/" || die "传 VERSION 失败"; }
 [ -n "$up_tools" ] && { scp -q $up_tools "$BOX:$TOOLS/" || die "传共享 报告工具/ 失败"; }
 # 目录型（子目录多、体积小）：仍整目录同步，保证新增子目录不丢
+scp -q -r app/ui/. "$BOX:$APP/ui/" || die "传 app/ui/ 失败"
+scp -q -r assets/ui/. "$BOX:$ASSETS_DIR/ui/" || die "传 assets/ui/ 失败"
 scp -q -r scaffold/. "$BOX:$SCAFFOLD_DIR/" || die "传 scaffold/ 失败"
 scp -q -r model_ops/. "$BOX:$OPS_DIR/" || die "传 model_ops/ 失败"
 scp -q -r donghua/app donghua/datasets donghua/samples donghua/requirements.txt donghua/config.report-pc.example.json "$BOX:$DONGHUA_DIR/" || die "传 donghua/ 失败"
 scp -q "scaffold/$ENTRY" "$BOX:$SHARE/$ENTRY" || die "传共享入口失败"
-echo "  → 变更文件 $up_n 个；scaffold/ model_ops/ donghua/ 整目录同步"
+echo "  → 变更文件 $up_n 个；app/ui/ assets/ui/ scaffold/ model_ops/ donghua/ 整目录同步"
 echo "  → 共享目录/报告工具/、共享目录/报告任务_脚手架/、共享根/$ENTRY"
 
 # 脚手架同步到共享目录（先同步，再清掉共享里本地已删的文件）

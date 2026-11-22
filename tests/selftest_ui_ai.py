@@ -3402,14 +3402,16 @@ def test_data_and_reports() -> int:
              "★ 报告页也列出了正式数据集那份（两个目录都列）")
         c.ok("/report/file?" in rep, "报告页给「打开 / 下载」入口")
         # ★ 报告页自己的标题（精确串，不用 "报告页 or 历史报告" 那种弱断言）。
-        c.ok("<h1>历史报告</h1>" in rep.split("<body", 1)[-1],
-             "报告页有自己的标题（<h1>历史报告</h1>）")
+        c.ok("<h1>报告</h1>" in rep.split("<body", 1)[-1],
+             "报告页有自己的标题（<h1>报告</h1>，v2 报告库）")
         # ★ 正式数据集那份的「打开」链接必须是**两参数**（a/b）—— 旧版只在 4 段时拼参数，
         #   这条会退回裸链 /report/file（无 a/b → 404）。
         #   这里**取页面真正渲染出来的那个 href**（而不是自己拼一个），再按它去取 ——
         #   只有这样"链接错了"才会真的红（自己拼 URL 会把错误掩过去）。
         _frow = next((r for r in rep.split("<tr>") if "正式数据集.html" in r), "")
-        _fm = re.search(r"<a href='(/report/file[^']*)' target='_blank'>▶ 打开</a>", _frow)
+        _fm = re.search(
+            r"<a\b[^>]*href=['\"](/report/file[^'\"]*)['\"][^>]*>\s*(?:▶\s*)?打开\s*</a>",
+            _frow)
         _flink = (_fm.group(1).replace("&amp;", "&")) if _fm else ""
         c.ok(_flink == "/report/file?a=10-1&b=10-2",
              "★ 正式数据集那份的链接是两参数（a/b），且 & 已转义成 &amp;", repr(_flink))
