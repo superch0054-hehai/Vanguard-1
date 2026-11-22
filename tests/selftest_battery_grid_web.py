@@ -253,27 +253,29 @@ class GridPageContractTests(unittest.TestCase):
         self.assertNotIn("能量 ENG", self.src)
 
     def test_start_links_to_config_page_stop_deferred(self):
-        # 启动走 S2 配置页；停止/接续走独立设备命令队列；暂停无协议接口
+        # 启动走 S2 配置页；停止/接续/预约暂停走独立设备命令队列
         self.assertIn("/neware/grid/start?channel=", self.src)
         self.assertIn("/neware/grid/api/startstop", self.src)
-        self.assertIn("无接口", self.src)
+        self.assertIn("预约暂停", self.src)
+        self.assertNotIn("无接口", self.src)
         self.assertNotIn("ctlAsk(ch, 'start'", self.src)
         self.assertNotIn("ctlAsk(ch, 'stop'", self.src)
 
     def test_stop_uses_high_risk_queue(self):
         for token in ("askStop", "startstopAsk", "startstopEnabled",
                       "expectedTestId", "startstopPoll", "askContinue",
-                      "无接口", "接续"):
+                      "askPause", "预约暂停", "接续"):
             self.assertIn(token, self.src)
         for token in ("启动参数…", "/neware/grid/api/startparams",
-                      "showStartParams", "openInfoModal"):
+                      "showStartParams", "openInfoModal", "reservepause"):
             self.assertIn(token, self.src)
 
     def test_one_second_refresh_and_busy_state(self):
         # 2026-11-22 延迟治理：可见 1 秒刷新、后台停表、采集器忙不冒充离线。
         for token in ("REFRESH_MS = 1000", "refreshMs", "visibilitychange",
                       "document.hidden", "采集器忙", "snap-age", "tickAges",
-                      "已提交，等待设备确认", "valuesAt"):
+                      "已提交，等待设备确认", "valuesAt",
+                      "ch-alert", "alerts", "reservepause"):
             self.assertIn(token, self.src)
         self.assertNotIn("每 10 秒读取采集器快照", self.src)
 

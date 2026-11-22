@@ -12,7 +12,7 @@
 安全门（提交端 + 执行端各验一次，fail-closed）：
 * 通道只认 10-1..10-8；
 * start：工步路径必须是 Windows 绝对 `.xml`；条码必填；可带备份目录 + NDA/EXCEL；
-* stop/continue：必须带 expectedTestId，执行时与设备当前测试号逐字核对；
+* stop/continue/pause：必须带 expectedTestId，执行时与设备当前测试号逐字核对；
 * 请求 300 秒未执行即过期，不补执行。
 """
 from __future__ import annotations
@@ -33,6 +33,7 @@ ACTIONS = {
     "start": "启动",
     "stop": "停止",
     "continue": "接续",
+    "pause": "预约暂停",
 }
 REQUEST_DIR = "startstop_queue"
 RESULT_DIR = "startstop_results"
@@ -126,7 +127,8 @@ def validate_request(payload: Any, client: str = "unknown") -> dict[str, Any]:
             + "、".join(CHANNELS))
     if action not in ACTIONS:
         raise StartStopError(
-            f"动作 {action or '（空）'} 不允许；只允许 start（启动）/ stop（停止）/ continue（接续）")
+            f"动作 {action or '（空）'} 不允许；只允许 start（启动）/ stop（停止）"
+            "/ continue（接续）/ pause（预约暂停）")
     if payload.get("confirm") is not True:
         raise StartStopError("缺少页面二次确认。")
     if confirm_channel != channel:
@@ -167,7 +169,7 @@ def validate_request(payload: Any, client: str = "unknown") -> dict[str, Any]:
     else:
         expected = str(payload.get("expectedTestId") or "").strip()
         if not expected or len(expected) > 64 or any(ord(c) < 32 for c in expected):
-            raise StartStopError("停止/接续必须带当前测试号（expectedTestId），执行时会逐字核对。")
+            raise StartStopError("停止/接续/预约暂停必须带当前测试号（expectedTestId），执行时会逐字核对。")
         request["expectedTestId"] = expected
     return request
 

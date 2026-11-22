@@ -67,6 +67,10 @@
       white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
     .gridpage .ch-ctl { font-size:11px; color:#b45309; line-height:1.5; margin:0 0 6px }
     .gridpage .ch-note { font-size:11px; color:#b91c1c; line-height:1.5; margin:0 0 6px }
+    .gridpage .ch-alerts { display:flex; flex-direction:column; gap:4px; margin:0 0 6px }
+    .gridpage .ch-alert { font-size:11px; line-height:1.5; padding:4px 8px; border-radius:6px }
+    .gridpage .ch-alert.is-critical { background:#fdecea; color:#b42318; border:1px solid #f3c2bd }
+    .gridpage .ch-alert.is-warn { background:#fff7e6; color:#8a5a00; border:1px solid #f0d9a8 }
     .gridpage .ch-foot { display:flex; align-items:center; justify-content:space-between; gap:6px;
       border-top:1px solid #e2e8f0; padding-top:8px; font-size:10.5px; color:#64748b }
     .gridpage .ch-foot a { font-weight:600; white-space:nowrap; color:#2563eb; text-decoration:none }
@@ -347,7 +351,9 @@
         if (d.state === "done") {
           if (d.ok) {
             const doneText = action === "stop" ? "设备确认停止"
-              : action === "continue" ? "设备确认接续" : "设备确认启动";
+              : action === "continue" ? "设备确认接续"
+              : action === "pause" ? "设备确认预约暂停（到边界生效）"
+              : "设备确认启动";
             ctlStatus(ch, doneText);
             if (action === "stop") {
               const card = ctlCard(ch);
@@ -424,6 +430,7 @@
       const testId = item.testId === null || item.testId === undefined
                      ? "" : String(item.testId);
       const testBits = [];
+      if (item.reservepause === "1" && st === "running") testBits.push("已预约暂停");
       if (testId) {
         testBits.push(testId);
         if (item.stepType) testBits.push(stepName(item.stepType));
@@ -451,6 +458,16 @@
       metric("圈数", txt(item.cycleId));
 
       if (item.message) addText(wrapper, "p", item.message, "ch-note");
+
+      const alerts = Array.isArray(item.alerts) ? item.alerts : [];
+      if (alerts.length) {
+        const box = addText(wrapper, "div", "", "ch-alerts");
+        alerts.slice(0, 2).forEach(function (a) {
+          const critical = a && a.level === "critical";
+          addText(box, "div", (a && a.text) || String(a),
+                  "ch-alert " + (critical ? "is-critical" : "is-warn"));
+        });
+      }
 
       const ctlLine = addText(wrapper, "div", ctlText.get(item.channel) || "", "ch-ctl");
       ctlLine.setAttribute("role", "status");
@@ -505,9 +522,13 @@
         $("connection").textContent = stale
           ? "采集器快照已过期（采集器忙）" : "已读取采集器快照";
         const snap = list.length ? (list[0].snapshotAt || "") : "";
+        const alertCount = list.reduce(function (n, item) {
+          return n + ((item.alerts || []).length);
+        }, 0);
         const lu = $("last-updated");
         lu.textContent = "8 路 · 每 " +
-          Math.max(1, Math.round(refreshMs / 1000)) + " 秒读取采集器快照";
+          Math.max(1, Math.round(refreshMs / 1000)) + " 秒读取采集器快照" +
+          (alertCount ? " · 告警 " + alertCount : "");
         if (snap) {
           const sp = document.createElement("span");
           sp.className = "snap-age";
@@ -644,6 +665,13 @@
           : st === "offline" ? "状态未知，不能接续" : "没有暂停的测试";
         const continueBadge = !startstopEnabled ? "未使能"
           : !test ? "无测试号" : st === "offline" ? "离线" : "未暂停";
+        const pausable = st === "running" && Boolean(test) && startstopEnabled;
+        const pauseReason = !startstopEnabled
+          ? "启动/停止/预约暂停未使能：缺少 .startstop_enabled"
+          : !test ? "没有测试号，无法核对预约对象"
+          : st === "offline" ? "状态未知，不能预约暂停" : "通道没有在跑测试";
+        const pauseBadge = !startstopEnabled ? "未使能"
+          : !test ? "无测试号" : st === "running" ? "到边界生效" : "未运行";
 
         let html = '<div class="gridmenu-head" role="presentation"><b>' +
           esc(card.dataset.short) + "</b>" +
@@ -656,9 +684,8 @@
           arrow: true, href: "/neware/grid/start?channel=" + enc(ch) });
         html += item({ kind: "stop", icon: "stop", text: "停止",
           disabled: stopDisabled, reason: stopReason, badge: stopBadge, danger: true });
-        html += item({ kind: "preview", icon: "pause", text: "暂停",
-          disabled: true, reason: "BTS 协议没有暂停命令；只能预约暂停，方案待定",
-          badge: "无接口" });
+        html += item({ kind: "pause", icon: "pause", text: "预约暂停",
+          disabled: !pausable, reason: pauseReason, badge: pauseBadge });
         html += item({ kind: "continue", icon: "cont", text: "接续",
           disabled: continueDisabled, reason: continueReason,
           badge: continueBadge });
@@ -808,6 +835,20 @@
         });
       }
 
+      function askPause(card) {
+        const test = card.dataset.test || "";
+        openModal({
+          title: "预约暂停 " + card.dataset.short + " 的测试？",
+          body: "测试号 " + test + "；预约后到当前工步/圈边界才暂停，"
+            + "不是立即断流。暂停后需要人工点“接续”。",
+          risk: "预约会在边界生效；如需取消，请到 BTS 上取消预约暂停。",
+          ok: "确认预约暂停",
+          onOk: function () {
+            startstopAsk(card.dataset.ch, "pause", { expectedTestId: test });
+          }
+        });
+      }
+
       function showStartParams(card) {
         const ch = card.dataset.ch;
         fetch("/neware/grid/api/startparams?channel=" + encodeURIComponent(ch),
@@ -893,6 +934,8 @@
           showStartParams(card);
         } else if (kind === "continue") {
           askContinue(card);
+        } else if (kind === "pause") {
+          askPause(card);
         } else if (kind === "low") {
           askLow(card, it.dataset.act, it.dataset.label);
         }

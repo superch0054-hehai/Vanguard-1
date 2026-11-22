@@ -29,12 +29,18 @@ GOOD_CONTINUE = {
     "channel": "27-188-10-7", "action": "continue", "confirm": True,
     "confirmChannel": "27-188-10-7", "expectedTestId": "282",
 }
+GOOD_PAUSE = {
+    "channel": "27-188-10-7", "action": "pause", "confirm": True,
+    "confirmChannel": "27-188-10-7", "expectedTestId": "282",
+}
 
 
 class FakeClient:
     status = "finish"
     testid = "282"
     ack_ok = True
+    reservepause = ""
+    readback_ok = True
     calls: list = []
 
     def getchlstatus(self, channels):
@@ -43,7 +49,8 @@ class FakeClient:
     @staticmethod
     def parse_status(channels):
         return [dict(devtype=27, devid=188, subdevid=10, chlid=c.chlid,
-                     status=FakeClient.status) for c in channels]
+                     status=FakeClient.status,
+                     reservepause=FakeClient.reservepause) for c in channels]
 
     def inquiredf(self, channels):
         return list(channels)
@@ -73,6 +80,12 @@ class FakeClient:
     def continue_run(self, channels):
         FakeClient.calls.append(("continue", list(channels)))
         return self._resp("continue", FakeClient.ack_ok)
+
+    def setpause(self, channels, cycleid=-1, stepid=-1, timeout=""):
+        FakeClient.calls.append(("setpause", list(channels), cycleid, stepid))
+        if FakeClient.ack_ok and FakeClient.readback_ok:
+            FakeClient.reservepause = "1"
+        return self._resp("setpause", FakeClient.ack_ok)
 
 
 class Base(unittest.TestCase):
@@ -120,15 +133,18 @@ class QueueTests(Base):
         cont = self.submit(GOOD_CONTINUE)
         self.assertEqual((cont["action"], cont["expectedTestId"]),
                          ("continue", "282"))
-        self.assertEqual(len(Q.pending_requests(self.root)), 3)
+        pause = self.submit(GOOD_PAUSE)
+        self.assertEqual((pause["action"], pause["expectedTestId"]),
+                         ("pause", "282"))
+        self.assertEqual(len(Q.pending_requests(self.root)), 4)
         events = [json.loads(x)["event"] for x in
                   self.audit.read_text(encoding="utf-8").splitlines()]
-        self.assertEqual(events, ["submitted", "submitted", "submitted"])
+        self.assertEqual(events, ["submitted", "submitted", "submitted", "submitted"])
 
     def test_rejects_bad_channel_action_and_confirmation(self):
         bad = [
             dict(GOOD_START, channel="27-188-10-9", confirmChannel="27-188-10-9"),
-            dict(GOOD_START, action="pause"),
+            dict(GOOD_START, action="reboot"),
             dict(GOOD_START, confirm=False),
             dict(GOOD_START, confirmChannel="27-188-10-8"),
         ]
@@ -173,6 +189,8 @@ class CollectorTests(Base):
         FakeClient.status = "finish"
         FakeClient.testid = "282"
         FakeClient.ack_ok = True
+        FakeClient.reservepause = ""
+        FakeClient.readback_ok = True
         FakeClient.calls = []
 
     def test_start_success_with_backup(self):
@@ -278,6 +296,46 @@ class CollectorTests(Base):
         self.assertEqual(result["state"], "refused")
         self.assertIn("测试号", result["error"])
         self.assertEqual(FakeClient.calls, [])
+
+    def test_pause_success_reads_back_reservepause(self):
+        FakeClient.status = "working"
+        req = self.submit(GOOD_PAUSE)
+        self.collector(FakeClient()).startstop_pass()
+        result = self.result(req["id"])
+        self.assertEqual((result["state"], result["ok"]), ("done", True))
+        self.assertEqual(FakeClient.calls[0][0], "setpause")
+        self.assertEqual(FakeClient.calls[0][2:], (-1, -1))
+        # 回读也必须体现在回执里（result 的 ack 里有一条 readback）
+        tags = [row.get("tag") for row in result.get("ack") or []]
+        self.assertIn("readback", tags)
+
+    def test_pause_refused_when_not_working(self):
+        FakeClient.status = "finish"
+        req = self.submit(GOOD_PAUSE)
+        self.collector(FakeClient()).startstop_pass()
+        result = self.result(req["id"])
+        self.assertEqual(result["state"], "refused")
+        self.assertIn("working", result["error"])
+        self.assertEqual(FakeClient.calls, [])
+
+    def test_pause_refused_when_test_id_changed(self):
+        FakeClient.status = "working"
+        FakeClient.testid = "999"
+        req = self.submit(GOOD_PAUSE)
+        self.collector(FakeClient()).startstop_pass()
+        result = self.result(req["id"])
+        self.assertEqual(result["state"], "refused")
+        self.assertIn("测试号", result["error"])
+        self.assertEqual(FakeClient.calls, [])
+
+    def test_pause_refused_when_readback_missing(self):
+        FakeClient.status = "working"
+        FakeClient.readback_ok = False       # 设备回执 ok，但没真的挂上
+        req = self.submit(GOOD_PAUSE)
+        self.collector(FakeClient()).startstop_pass()
+        result = self.result(req["id"])
+        self.assertEqual(result["state"], "refused")
+        self.assertIn("reservepause", result["error"])
 
     def test_executor_refuses_when_disabled(self):
         req = self.submit(GOOD_START)

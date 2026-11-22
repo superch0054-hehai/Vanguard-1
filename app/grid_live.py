@@ -61,7 +61,8 @@ def empty_snapshot(key: str, message: str = "", stale: bool = False) -> dict[str
                 volt=None, curr=None, cap=None, eng=None, soh=None, stepType=None,
                 stepTimeS=None, cycleId=None, updateAt=None, barcode=None,
                 message=message, stale=stale, statusAt=None, valuesAt=None,
-                snapshotAt=None)
+                snapshotAt=None, reservepause=None, alerts=[], retention=None,
+                stepId=None)
 
 
 # SOH 缓存：按 manifest 的 (mtime, size) 失效。一次快照要查 8 个通道，
@@ -139,7 +140,8 @@ def build_snapshot(client: Any, data_dir: Path,
             row["message"] = "设备未返回此通道状态"
         else:
             raw = state.get("status") or ""
-            row.update(deviceStatus=raw, status=status_view(raw), statusAt=now_iso)
+            row.update(deviceStatus=raw, status=status_view(raw), statusAt=now_iso,
+                       reservepause=state.get("reservepause"))
         result[key] = row
     if on_status is not None:
         # 至少一路真的读到了状态才先写；全空说明连接半死，保留上一份好快照。
@@ -190,7 +192,7 @@ def build_snapshot(client: Any, data_dir: Path,
                     stepType=row.get("step_type"),
                     # inquire.relativetime = 当前工步已进行秒数（totaltime 是整场测试）
                     stepTimeS=numeric(row.get("relativetime")),
-                    cycleId=row.get("cycle_id"),
+                    cycleId=row.get("cycle_id"), stepId=row.get("step_id"),
                     barcode=row.get("barcode") or None, updateAt=now_iso,
                     valuesAt=now_iso)
         if item["status"] == "running" and item["volt"] is None:

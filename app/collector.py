@@ -70,6 +70,7 @@ from neware_client import (
 )
 from probe import soh_preview
 import grid_live
+import guard
 import control_queue
 import startstop_queue
 
@@ -373,6 +374,9 @@ class Collector:
         self._catchups: dict[str, _CatchUp] = {}
         self._pending_finish: dict[str, _PendingFinish] = {}
         self._incremental_errors: int = 0
+        # 守卫提示（只提示、不发设备命令）：每通道的连续命中计数 + 上次告警文本
+        self._guard_state: dict[str, dict[str, int]] = {}
+        self._guard_last: dict[str, tuple[str, ...]] = {}
         # ★ 连接状态机（2026-10-29）：纯观测，不参与业务分支（见文件头常量注释）。
         #   初始 CONNECTING —— 进程刚起来、还没有可用连接。
         self.conn_state: str = CONN_CONNECTING
@@ -1753,6 +1757,7 @@ class Collector:
         problem = self._snapshot_problem(rows)
         if problem:
             return self._live_failed(f"{problem}，保留上一份快照")
+        self._attach_alerts(rows)
         try:
             grid_live.write_snapshot(self.root, rows)
         except OSError as exc:
@@ -1766,6 +1771,39 @@ class Collector:
                         if row.get("message")), "")
         self._note_live_error(problem)
         return True
+
+    def _attach_alerts(self, rows: list[dict[str, Any]]) -> None:
+        """给快照挂"建议人工暂停"的提示。只读本地桶，不发设备命令。"""
+        for row in rows:
+            row["alerts"] = []
+            row["retention"] = None
+            if row.get("deviceStatus") != "working":
+                continue
+            testid = row.get("testId")
+            if not testid:
+                continue
+            try:
+                ctx = guard.context_for(self.root, row["channel"], str(testid),
+                                        finished_hint=False)
+                state = self._guard_state.setdefault(row["channel"], {})
+                row["retention"] = ctx.retention
+                row["alerts"] = guard.evaluate(row, ctx, state)
+            except Exception as exc:      # noqa: BLE001 —— 守卫不能影响采集
+                log(f"守卫规则评估失败（{row.get('channel')}）：{exc}", "WARN")
+        self._log_alerts(rows)
+
+    def _log_alerts(self, rows: list[dict[str, Any]]) -> None:
+        """告警出现/解除各写一行，不每 5 秒刷屏。"""
+        for row in rows:
+            key = row.get("channel")
+            texts = tuple(str(a.get("text")) for a in (row.get("alerts") or []))
+            if self._guard_last.get(key) == texts:
+                continue
+            self._guard_last[key] = texts
+            if texts:
+                log(f"守卫提示 {key}：{'；'.join(texts)}", "WARN")
+            else:
+                log(f"守卫提示 {key}：已解除")
 
     def _write_status_snapshot(self, partial: list[dict[str, Any]]) -> None:
         """状态段先落盘：保留上一份快照的数值，只更新状态字段。
@@ -1789,6 +1827,7 @@ class Collector:
                 base["status"] = row.get("status")
                 base["deviceStatus"] = new_dev
                 base["statusAt"] = row.get("statusAt")
+                base["reservepause"] = row.get("reservepause")
                 if row.get("message"):
                     base["message"] = row["message"]
             merged.append(base)
@@ -2004,8 +2043,10 @@ class Collector:
                     acks = self._startstop_start(ch, req)
                 elif req["action"] == "stop":
                     acks = self._startstop_stop(ch, req)
-                else:
+                elif req["action"] == "continue":
                     acks = self._startstop_continue(ch, req)
+                else:
+                    acks = self._startstop_pause(ch, req)
                 ok = bool(acks) and all(row.get("ok") for row in acks)
                 result = self._startstop_result(
                     req, "done", ok=ok, ack=acks,
@@ -2110,6 +2151,40 @@ class Collector:
             raise startstop_queue.StartStopError("设备没有返回 continue 回执")
         return [{"tag": r.get("tag"), "ack": r.get("ack"), "ok": r.get("ok")}
                 for r in acks]
+
+    def _startstop_pause(self, ch: Any, req: dict[str, Any]) -> list[dict[str, Any]]:
+        """预约暂停：到当前工步/圈边界才生效，**不是立即断流**。
+
+        BTS 没有 pause 命令，只有 setpause(cycleid/stepid)，-1 = 当前工步/圈。
+        发完必须回读 reservepause=1 —— 设备回执 ok 但没挂上时这里会拦住。
+        """
+        rows = [r for r in self.client.parse_status(self.client.getchlstatus([ch]))
+                if self._row_key(r) == req["channel"]]
+        if len(rows) != 1:
+            raise startstop_queue.StartStopError("无法确认目标通道的状态，拒绝预约暂停")
+        status = str(rows[0].get("status") or "").lower()
+        if status != "working":
+            raise startstop_queue.StartStopError(
+                f"通道状态为 {status or 'unknown'}，只有 working 允许预约暂停")
+        tests = [r for r in self.client.parse_inquiredf(self.client.inquiredf([ch]))
+                 if self._row_key(r) == req["channel"]]
+        expected = str(req.get("expectedTestId") or "")
+        if len(tests) != 1 or not expected or \
+                str(tests[0].get("testid") or "") != expected:
+            raise startstop_queue.StartStopError("测试号已变化或无法确认，请刷新页面后重试")
+        response = self.client.setpause([ch], cycleid=-1, stepid=-1)
+        acks = [r for r in NewareClient.parse_ack(response)
+                if r.get("tag") == "setpause" and self._row_key(r) == req["channel"]]
+        if not acks:
+            raise startstop_queue.StartStopError("设备没有返回 setpause 回执")
+        check = [r for r in self.client.parse_status(self.client.getchlstatus([ch]))
+                 if self._row_key(r) == req["channel"]]
+        if len(check) != 1 or str(check[0].get("reservepause") or "") != "1":
+            raise startstop_queue.StartStopError(
+                "设备回执 ok，但回读未确认预约（reservepause≠1），请到 BTS 上核对")
+        return ([{"tag": r.get("tag"), "ack": r.get("ack"), "ok": r.get("ok")}
+                 for r in acks]
+                + [{"tag": "readback", "ack": "reservepause=1", "ok": True}])
 
     def _startstop_finish(self, req: dict[str, Any],
                           result: dict[str, Any]) -> None:
