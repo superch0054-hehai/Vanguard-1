@@ -30,6 +30,8 @@ __pycache__/
 .DS_Store
 # 头脑风暴演示（brainstorm 可视化伴侣的临时会话目录）
 .superpowers/
+# AI 助手的本地工作目录（计划/会话缓存，不进仓库）
+.zcode/
 
 # 语音识别的一次性产物（模型/轮子/测试音频，不进仓库）
 _asr_bundle/
