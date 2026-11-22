@@ -165,6 +165,22 @@ class CollectorHookTests(unittest.TestCase):
         self.assertEqual(rows2[0]["retention"], 40.0)
         self.assertTrue(any("保持率" in a["text"] for a in rows2[0]["alerts"]))
 
+    def test_first_empty_evaluation_is_silent(self):
+        import contextlib
+        import io
+        import collector as C
+
+        col = C.Collector.__new__(C.Collector)
+        col.root = Path(tempfile.mkdtemp())      # 没有任何桶 → 无告警
+        col._guard_state = {}
+        col._guard_last = {}
+        rows = [dict(row(elapsed=100), channel="27-188-10-1", testId="282")]
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            col._attach_alerts(rows)
+        # 第一次评估就是"无告警" → 不该打"已解除"
+        self.assertNotIn("已解除", buf.getvalue())
+
 
 if __name__ == "__main__":
     probe  # 保证导入不报错（口径来源）

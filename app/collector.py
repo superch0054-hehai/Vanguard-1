@@ -1797,12 +1797,13 @@ class Collector:
         for row in rows:
             key = row.get("channel")
             texts = tuple(str(a.get("text")) for a in (row.get("alerts") or []))
-            if self._guard_last.get(key) == texts:
+            prev = self._guard_last.get(key)
+            if prev == texts:
                 continue
             self._guard_last[key] = texts
             if texts:
                 log(f"守卫提示 {key}：{'；'.join(texts)}", "WARN")
-            else:
+            elif prev:
                 log(f"守卫提示 {key}：已解除")
 
     def _write_status_snapshot(self, partial: list[dict[str, Any]]) -> None:
