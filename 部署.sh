@@ -292,6 +292,11 @@ step "5. 传文件（只传变更）"
 ssh "$BOX" "mkdir -p '$APP' '$APP/ui' '$APP/ui/pages' '$APP/adapters' '$TESTS_DIR' '$TESTS_DIR/fixtures' '$TESTS_DIR/fixtures/neware214' '$SCRIPTS_DIR' '$ASSETS_DIR' '$ASSETS_DIR/ui' '$CONFIG_DIR' '$RUNTIME_DIR/data' '$RUNTIME_DIR/logs' '$RUNTIME_DIR/state' '$RUNTIME_DIR/run' '$RUNTIME_DIR/backups' '$VENDOR_DIR' '$SCAFFOLD_DIR' '$OPS_DIR' '$DONGHUA_DIR' '$TOOLS' '$SHARE_SCAFFOLD'"
 
 up_app="$(chg_files "$APP" $APP_PY)"
+# 下面三组是子目录/单文件，**必须单独上传**：只加进 PAIRS 只能让核对发现它，
+# 上传是逐目录 scp 的，漏一条就会出现"核对说盒子上没有、但永远传不上去"。
+up_adapters="$(chg_files "$APP/adapters" $APP_ADAPTERS)"
+up_fixtures214="$(chg_files "$TESTS_DIR/fixtures/neware214" $TEST_FIXTURES_214)"
+up_config="$(chg_files "$CONFIG_DIR" $CONFIG_FILES)"
 up_tests="$(chg_files "$TESTS_DIR" $TESTS)"
 up_fixtures="$(chg_files "$TESTS_DIR/fixtures" $TEST_FIXTURES)"
 up_scripts="$(chg_files "$SCRIPTS_DIR" $SCRIPTS)"
@@ -299,11 +304,15 @@ up_assets="$(chg_files "$ASSETS_DIR" $ASSETS)"
 up_root="$(chg_files "$LAB" $ROOT_FILES)"
 up_tools="$(chg_files "$TOOLS" $SHARE_TOOLS_PY)"
 up_n=0
-for grp in "$up_app" "$up_tests" "$up_fixtures" "$up_scripts" "$up_assets" "$up_root" "$up_tools"; do
+for grp in "$up_app" "$up_adapters" "$up_tests" "$up_fixtures" "$up_fixtures214" \
+           "$up_config" "$up_scripts" "$up_assets" "$up_root" "$up_tools"; do
   [ -n "$grp" ] && up_n=$((up_n + $(printf '%s\n' "$grp" | wc -l)))
 done
 
 [ -n "$up_app" ] && { scp -q $up_app "$BOX:$APP/" || die "传 app/ 失败"; }
+[ -n "$up_adapters" ] && { scp -q $up_adapters "$BOX:$APP/adapters/" || die "传 app/adapters/ 失败"; }
+[ -n "$up_fixtures214" ] && { scp -q $up_fixtures214 "$BOX:$TESTS_DIR/fixtures/neware214/" || die "传 214 夹具 失败"; }
+[ -n "$up_config" ] && { scp -q $up_config "$BOX:$CONFIG_DIR/" || die "传 config/ 失败"; }
 [ -n "$up_tests" ] && { scp -q $up_tests "$BOX:$TESTS_DIR/" || die "传 tests/ 失败"; }
 [ -n "$up_fixtures" ] && { scp -q $up_fixtures "$BOX:$TESTS_DIR/fixtures/" || die "传 tests/fixtures/ 失败"; }
 [ -n "$up_scripts" ] && { scp -q $up_scripts "$BOX:$SCRIPTS_DIR/" || die "传 scripts/ 失败"; }

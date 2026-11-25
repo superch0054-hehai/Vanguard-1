@@ -27,7 +27,7 @@
       "host": "10.201.38.28",
       "port": 502,
       "legacy": false,
-      "enabled": false,
+      "enabled": true,
       "devid": 214,
       "devtype": 27,
       "subdevices": 10,
