@@ -29,6 +29,10 @@ LIVE_CHANNELS = ("27-188-10-1", "27-188-10-2", "27-188-10-3", "27-188-10-4",
                  "27-188-10-5", "27-188-10-6", "27-188-10-7", "27-188-10-8")
 LIVE_REL = "grid_live.json"
 SCHEMA_VERSION = 1
+# v2：一份文件容纳多台设备（每行带 instrument_id / slot / snapshotAt，spec §5.1）。
+# 老文件（schema_version 缺失或 ==1）永远按 v1 语义读，行为与今天一字不变。
+LEGACY_INSTRUMENT_ID = "neware_bts_188"
+SCHEMA_VERSION_V2 = 2
 # 采集器每 10 秒写一次；连续丢 3 次就明确标过期（免得页面拿旧值当实时值）。
 STALE_AFTER_S = 30
 
@@ -239,8 +243,83 @@ def write_snapshot(data_dir: Path, rows: list[dict[str, Any]],
     return path
 
 
-def read_snapshots(data_dir: Path, now: float | None = None) -> list[dict[str, Any]]:
+def _unavailable(instrument_id: str | None) -> list[dict[str, Any]]:
+    """没有这份快照时的返回：老页面八条过期行；查别的设备则是空列表。"""
+    if instrument_id is not None and instrument_id != LEGACY_INSTRUMENT_ID:
+        return []
+    return [empty_snapshot(key, "采集器还没有发布实时快照", stale=True)
+            for key in LIVE_CHANNELS]
+
+
+def _is_v2(payload: Any) -> bool:
+    if not isinstance(payload, dict):
+        return False
+    version = payload.get("schema_version")
+    return isinstance(version, int) and version >= SCHEMA_VERSION_V2
+
+
+def instrument_rows(payload: dict, instrument_id: str) -> list[dict[str, Any]]:
+    """从 v2 快照里取出某设备的行（按文件顺序，不补空行）。
+
+    行里缺 `instrument_id` 时按老设备算（`LEGACY_INSTRUMENT_ID`），
+    与 spec §5.2 的兼容规则 2 一致。
+    """
+    wanted = instrument_id or LEGACY_INSTRUMENT_ID
+    rows = payload.get("channels") or []
+    return [row for row in rows
+            if isinstance(row, dict)
+            and (row.get("instrument_id") or LEGACY_INSTRUMENT_ID) == wanted]
+
+
+def _row_staleness(row: dict[str, Any], current: float, limit: float,
+                   updated_at: Any) -> dict[str, Any]:
+    """按行判过期：用行自己的 `snapshotAt`，缺了才回落顶层 `updated_at`。"""
+    stamp_text = row.get("snapshotAt") or updated_at
+    stamp = _parse_time(stamp_text)
+    age = None if stamp is None else max(0.0, current - stamp)
+    stale = age is None or age > limit
+    row["snapshotAt"] = stamp_text
+    row["stale"] = bool(stale)
+    if stale:
+        row["status"] = "offline"
+        when = "未知" if age is None else f"{int(age)} 秒前"
+        row["message"] = (f"采集器忙（可能正在搬运大测试数据）："
+                          f"快照已过期，最近一次读取在 {when}")
+    return row
+
+
+def _read_v2(payload: dict, now: float | None,
+             instrument_id: str | None) -> list[dict[str, Any]]:
+    """schema_version>=2：按设备取行；老设备仍补足八行且顺序不变。"""
+    wanted = instrument_id or LEGACY_INSTRUMENT_ID
+    current = time.time() if now is None else now
+    limit = float(payload.get("stale_after_s") or STALE_AFTER_S)
+    updated_at = payload.get("updated_at")
+    selected = instrument_rows(payload, wanted)
+
+    if wanted == LEGACY_INSTRUMENT_ID:
+        by_key = {row.get("channel"): row for row in selected}
+        result = []
+        for key in LIVE_CHANNELS:
+            base = empty_snapshot(key)
+            base.update(by_key.get(key) or {})
+            base["channel"] = key
+            base["instrument_id"] = LEGACY_INSTRUMENT_ID
+            result.append(_row_staleness(base, current, limit, updated_at))
+        return result
+
+    return [_row_staleness(dict(row), current, limit, updated_at)
+            for row in selected]
+
+
+def read_snapshots(data_dir: Path, now: float | None = None,
+                   instrument_id: str | None = None) -> list[dict[str, Any]]:
     """读快照并判过期。**任何异常都收成八条离线行**，页面不许因此 500。
+
+    `instrument_id` 是第三参（`None` = 老页面，行为与 v1 完全一致）：
+
+    * v1 文件（`schema_version` 缺失或 `<2`）→ 老逻辑原样执行；
+    * v2 文件 → 按每行自己的 `snapshotAt` 判过期，一台设备卡住不影响另一台。
 
     过期时保留最后一次读数（`stale=true` + 每行 message），但状态一律 `offline`
     —— 页面不能把几分钟前的值画成“现在”。
@@ -248,6 +327,21 @@ def read_snapshots(data_dir: Path, now: float | None = None) -> list[dict[str, A
     path = Path(data_dir) / LIVE_REL
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError):
+        # 没有快照 = 不是“新鲜但离线”，而是根本没有采集器数据；页面要按过期显示。
+        return _unavailable(instrument_id)
+
+    if _is_v2(payload):
+        try:
+            return _read_v2(payload, now, instrument_id)
+        except (OSError, ValueError, TypeError):
+            return _unavailable(instrument_id)
+
+    if instrument_id is not None and instrument_id != LEGACY_INSTRUMENT_ID:
+        return []
+
+    # ★ v1 路径：与加 v2 之前一字不差（老文件永远读得出来）。
+    try:
         rows = payload.get("channels") or []
         by_key = {row.get("channel"): row for row in rows if isinstance(row, dict)}
         stamp = _parse_time(payload.get("updated_at"))
@@ -269,6 +363,4 @@ def read_snapshots(data_dir: Path, now: float | None = None) -> list[dict[str, A
             result.append(base)
         return result
     except (OSError, ValueError, TypeError):
-        # 没有快照 = 不是“新鲜但离线”，而是根本没有采集器数据；页面要按过期显示。
-        return [empty_snapshot(key, "采集器还没有发布实时快照", stale=True)
-                for key in LIVE_CHANNELS]
+        return _unavailable(None)

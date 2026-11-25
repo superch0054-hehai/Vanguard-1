@@ -94,6 +94,8 @@ def main() -> int:
             ("/neware/reports", "全部报告"),
             ("/neware/reports/donghua", "报告 · 东华"),
             ("/neware/devices/bts", "新威电池测试"),
+            ("/neware/devices/bts214", "单元 1"),
+            ("/neware/devices/bts214", "\"instrument\": \"neware_bts_214\""),
             ("/neware/devices/dh", "东华 · 运行台"),
             ("/neware/datasets/neware", "全部数据集"),
             ("/neware/datasets/donghua", "数据集 · 东华"),
@@ -122,6 +124,55 @@ def main() -> int:
         check(code == 200 and "searchOpen" in js, "共享 JS 可取")
         code, _h, _b = get_full(base + "/assets/ui/nope.css")
         check(code == 404, "静态资源白名单拒绝未知文件")
+
+        # ---- grid_live v2 按设备过滤（S1-10） ---------------------------------
+        # 老格式（无 schema_version）文件：不带参数仍是 8 行，与 v1.8 一致。
+        code, _h, body = get_full(base + "/neware/grid/api/battery-list")
+        check(code == 200 and len(json.loads(body)) == 8,
+              "v1 文件：不带参数仍是 8 行", str(code))
+
+        now2 = datetime.now().astimezone().isoformat(timespec="seconds")
+
+        def _v2row(ch: str, inst: str, slot=None):
+            return {"channel": ch, "status": "running", "deviceStatus": "working",
+                    "testId": "1", "instrument_id": inst, "slot": slot,
+                    "snapshotAt": now2, "statusAt": now2, "valuesAt": now2}
+
+        rows_v2 = [_v2row(f"27-188-10-{i}", "neware_bts_188") for i in range(1, 9)]
+        rows_v2 += [_v2row(f"27-214-{s}-{c}", "neware_bts_214", f"{s}-{c}")
+                    for s in range(1, 11) for c in range(1, 9)]
+        (root / "grid_live.json").write_text(json.dumps({
+            "schema_version": 2, "source": "collector", "updated_at": now2,
+            "stale_after_s": 30,
+            "instruments": [
+                {"instrument_id": "neware_bts_188", "label": "8 通道",
+                 "host": "10.201.47.169", "rows": 8, "published_at": now2,
+                 "connected": True},
+                {"instrument_id": "neware_bts_214", "label": "80 通道",
+                 "host": "10.201.38.28", "rows": 80, "published_at": now2,
+                 "connected": True},
+            ],
+            "channels": rows_v2}, ensure_ascii=False), encoding="utf-8")
+
+        code, _h, body = get_full(base + "/neware/grid/api/battery-list")
+        got = json.loads(body)
+        check(code == 200 and len(got) == 8
+              and {r.get("instrument_id") for r in got} == {"neware_bts_188"},
+              "v2 文件：不带参数仍是老 8 路", str(len(got)))
+
+        code, _h, body = get_full(
+            base + "/neware/grid/api/battery-list?instrument=neware_bts_214")
+        got = json.loads(body)
+        check(code == 200 and len(got) == 80,
+              "v2 文件：?instrument=214 返回 80 行", str(len(got)))
+        check(bool(got) and got[0].get("slot") == "1-1"
+              and got[-1].get("channel") == "27-214-10-8",
+              "v2 文件：80 行首尾正确")
+
+        code, _h, body = get_full(
+            base + "/neware/grid/api/battery-list?instrument=nope")
+        check(code == 200 and json.loads(body) == [],
+              "未知 instrument 返回空数组而不是 500", str(code))
     finally:
         proc.terminate()
         try:

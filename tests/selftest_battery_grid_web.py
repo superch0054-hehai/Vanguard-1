@@ -557,5 +557,589 @@ class StepXmlFixtureTests(unittest.TestCase):
         self.assertEqual(steps[13]["type"], 6)
 
 
+# ---------------------------------------------------------------------------
+# S1-11：同一份 battery_grid_web.html 跑两种配置
+#   legacy  = 不注入 window.__GRID_CONFIG__（老 8 路，flat：8 卡直挂 #cards）
+#   grouped = 注入 214 的 10 组 × 8 卡（组头 + 增量更新 + 无控制入口）
+# 用 node 的桩 DOM 真跑页面脚本；不连设备、不启服务。
+# ---------------------------------------------------------------------------
+_GRID_JS_HARNESS = r"""
+'use strict';
+const fs = require('fs');
+const vm = require('vm');
+
+const SCRIPT = fs.readFileSync(process.argv[2], 'utf8');
+const MODE = process.argv[3];
+const ROWS_PATH = process.argv[4];
+const ROWS2_PATH = process.argv[5] || '';
+const CFG_PATH = process.argv[6] || '';
+const NOW = Date.parse('2026-11-25T12:00:00+08:00');
+
+function textOf(el) {
+  if (!el) return '';
+  if (el.nodeType === 3) return el._text || '';
+  return (el._text || '') + el.children.map(textOf).join('');
+}
+
+function matchSimple(el, part) {
+  if (!el || el.nodeType !== 1) return false;
+  const tag = part.match(/^[a-zA-Z][\w-]*/);
+  if (tag && String(el.tagName).toLowerCase() !== tag[0].toLowerCase()) return false;
+  for (const c of [...part.matchAll(/\.([\w-]+)/g)].map(x => x[1])) {
+    if (!el.classList.contains(c)) return false;
+  }
+  for (const id of [...part.matchAll(/#([\w-]+)/g)].map(x => x[1])) {
+    if (el.id !== id) return false;
+  }
+  const attrRe = /\[([\w-]+)(?:=(?:"([^"]*)"|'([^']*)'|([^\]"']*)))?\]/g;
+  let m;
+  while ((m = attrRe.exec(part))) {
+    const name = m[1];
+    const want = m[2] !== undefined ? m[2] : (m[3] !== undefined ? m[3] : m[4]);
+    let got;
+    if (name.indexOf('data-') === 0) {
+      got = el.dataset[name.slice(5).replace(/-([a-z])/g, (_, ch) => ch.toUpperCase())];
+    } else {
+      got = el.getAttribute(name);
+    }
+    if (want === undefined) {
+      if (got === undefined || got === null) return false;
+    } else if (String(got) !== want) return false;
+  }
+  const notRe = /:not\(([^)]*)\)/g;
+  while ((m = notRe.exec(part))) {
+    if (matchSimple(el, m[1])) return false;
+  }
+  return true;
+}
+
+function matchSelector(el, sel) {
+  const parts = sel.trim().split(/\s+/);
+  if (!matchSimple(el, parts[parts.length - 1])) return false;
+  let i = parts.length - 2;
+  let p = el.parentNode;
+  while (i >= 0) {
+    if (!p || p.nodeType !== 1) return false;
+    if (matchSimple(p, parts[i])) i -= 1;
+    p = p.parentNode;
+  }
+  return true;
+}
+
+function makeEl(tag, id) {
+  const el = {
+    nodeType: 1,
+    tagName: String(tag || 'div').toUpperCase(),
+    id: id || '',
+    children: [],
+    parentNode: null,
+    _text: '',
+    _classes: new Set(),
+    dataset: {},
+    style: {},
+    hidden: false,
+    tabIndex: 0,
+    type: '',
+    value: '',
+    href: '',
+    _attrs: {},
+    _handlers: {},
+    appendChild(c) {
+      if (c.parentNode && typeof c.parentNode.removeChild === 'function') {
+        c.parentNode.removeChild(c);
+      }
+      c.parentNode = el;
+      el.children.push(c);
+      return c;
+    },
+    removeChild(c) {
+      const i = el.children.indexOf(c);
+      if (i >= 0) { el.children.splice(i, 1); c.parentNode = null; }
+      return c;
+    },
+    replaceChild(n, old) {
+      const i = el.children.indexOf(old);
+      if (i >= 0) { el.children[i] = n; n.parentNode = el; old.parentNode = null; }
+      return old;
+    },
+    replaceChildren() {
+      el.children.forEach(c => { c.parentNode = null; });
+      el.children = [];
+      el._text = '';
+    },
+    replaceWith(n) {
+      if (el.parentNode && typeof el.parentNode.replaceChild === 'function') {
+        el.parentNode.replaceChild(n, el);
+      }
+    },
+    setAttribute(k, v) {
+      el._attrs[k] = String(v);
+      if (k === 'id') el.id = String(v);
+      if (k === 'class') el.className = String(v);
+    },
+    getAttribute(k) { return k in el._attrs ? el._attrs[k] : null; },
+    removeAttribute(k) { delete el._attrs[k]; },
+    addEventListener(t, fn) { (el._handlers[t] = el._handlers[t] || []).push(fn); },
+    dispatch(t, ev) { (el._handlers[t] || []).forEach(fn => fn(ev || {target: el})); },
+    querySelector(sel) { return el.querySelectorAll(sel)[0] || null; },
+    querySelectorAll(sel) {
+      const out = [];
+      (function walk(node) {
+        node.children.forEach(c => {
+          if (matchSelector(c, sel)) out.push(c);
+          if (c.children && c.children.length) walk(c);
+        });
+      })(el);
+      return out;
+    },
+    closest(sel) {
+      let p = el;
+      while (p && p.nodeType === 1) {
+        if (matchSelector(p, sel)) return p;
+        p = p.parentNode;
+      }
+      return null;
+    },
+    contains(n) {
+      let p = n;
+      while (p) { if (p === el) return true; p = p.parentNode; }
+      return false;
+    },
+    getBoundingClientRect() {
+      return {left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0};
+    },
+    focus() { doc.activeElement = el; },
+    get textContent() { return textOf(el); },
+    set textContent(v) {
+      el.children.forEach(c => { c.parentNode = null; });
+      el.children = [];
+      el._text = String(v === null || v === undefined ? '' : v);
+    },
+    get className() { return [...el._classes].join(' '); },
+    set className(v) {
+      el._classes = new Set(String(v || '').split(/\s+/).filter(Boolean));
+    },
+  };
+  el.classList = {
+    add: (...cs) => cs.forEach(c => el._classes.add(c)),
+    remove: (...cs) => cs.forEach(c => el._classes.delete(c)),
+    contains: (c) => el._classes.has(c),
+    toggle: (c, force) => {
+      const on = force === undefined ? !el._classes.has(c) : !!force;
+      if (on) el._classes.add(c); else el._classes.delete(c);
+      return on;
+    },
+  };
+  Object.defineProperty(el, 'innerHTML', {
+    get() { return el._html || ''; },
+    set(v) {
+      el._html = String(v);
+      // 桩不解析完整 HTML：把带 id/class 的开始标签建成子元素，再把纯文本留下。
+      const re = /<(\w+)([^>]*)>([^<]*)/g;
+      let m;
+      while ((m = re.exec(el._html))) {
+        const attrs = m[2];
+        const idm = attrs.match(/\bid="([^"]+)"/);
+        const clm = attrs.match(/\bclass="([^"]+)"/);
+        if (!idm && !clm) continue;
+        const child = makeEl(m[1], idm ? idm[1] : '');
+        if (clm) child.className = clm[1];
+        child._text = (m[3] || '').trim();
+        el.appendChild(child);
+      }
+      const plain = el._html.replace(/<[^>]*>/g, '').trim();
+      if (plain) el.appendChild({nodeType: 3, _text: plain, children: [], parentNode: null});
+    },
+  });
+  return el;
+}
+
+const body = makeEl('body');
+body.className = 'gridpage';
+
+const intervalCalls = [];
+const urls = [];
+let rows = JSON.parse(fs.readFileSync(ROWS_PATH, 'utf8'));
+const cfg = MODE === 'legacy' ? undefined : JSON.parse(fs.readFileSync(CFG_PATH, 'utf8'));
+
+const els = {};
+function reg(tag, id, cls, parent) {
+  const e = makeEl(tag, id);
+  if (cls) e.className = cls;
+  els[id] = e;
+  if (parent) parent.appendChild(e);
+  return e;
+}
+const shell = makeEl('main');
+body.appendChild(shell);
+const header = makeEl('header');
+shell.appendChild(header);
+const sub = reg('p', 'sub', 'sub', header);
+sub.textContent = '八个通道，八个格子。采集器每 10 秒读取设备；右键任意通道卡打开控制菜单。';
+const right = makeEl('div');
+header.appendChild(right);
+reg('span', 'connection', 'pill', right);
+reg('button', 'refresh', 'refresh', right);
+reg('div', 'notice', 'banner-bad', shell);
+const stats = makeEl('section');
+shell.appendChild(stats);
+reg('strong', 'total', '', stats);
+reg('strong', 'running', '', stats);
+reg('strong', 'warning', '', stats);
+reg('strong', 'error', '', stats);
+const head2 = makeEl('div');
+shell.appendChild(head2);
+reg('span', 'last-updated', 'hint', head2);
+reg('section', 'cards', 'channels', shell);
+reg('div', 'foot', 'foot', shell);
+
+const doc = {
+  nodeType: 9,
+  body: body,
+  documentElement: body,
+  activeElement: null,
+  hidden: false,
+  _handlers: {},
+  getElementById(id) { return els[id] || null; },
+  createElement(tag) { return makeEl(tag); },
+  createTextNode(t) {
+    return {nodeType: 3, _text: String(t), children: [], parentNode: null};
+  },
+  querySelector(sel) { return doc.querySelectorAll(sel)[0] || null; },
+  querySelectorAll(sel) {
+    const out = [];
+    if (matchSelector(body, sel)) out.push(body);
+    (function walk(node) {
+      node.children.forEach(c => {
+        if (matchSelector(c, sel)) out.push(c);
+        if (c.children && c.children.length) walk(c);
+      });
+    })(body);
+    return out;
+  },
+  addEventListener(t, fn) { (doc._handlers[t] = doc._handlers[t] || []).push(fn); },
+};
+
+const store = {};
+const win = {
+  __GRID_CONFIG__: cfg,
+  innerWidth: 1600,
+  innerHeight: 900,
+  localStorage: {
+    getItem: (k) => (k in store ? store[k] : null),
+    setItem: (k, v) => { store[k] = String(v); },
+    removeItem: (k) => { delete store[k]; },
+  },
+  addEventListener: () => {},
+};
+
+class FixedDate extends Date {
+  constructor(...args) { if (args.length === 0) super(NOW); else super(...args); }
+  static now() { return NOW; }
+}
+
+const fetchStub = function (url) {
+  const u = String(url);
+  urls.push(u);
+  let payload;
+  if (u.indexOf('/neware/grid/api/battery-list') === 0) {
+    payload = rows;
+  } else if (u.indexOf('/neware/grid/api/config') === 0) {
+    payload = {refreshMs: 1000, channels: [], controlEnabled: false};
+  } else if (u.indexOf('/control/config') >= 0) {
+    payload = {enabled: false};
+  } else if (u.indexOf('/startstop/config') >= 0) {
+    payload = {enabled: false};
+  } else {
+    payload = {};
+  }
+  return Promise.resolve({ok: true, status: 200, json: () => Promise.resolve(payload)});
+};
+
+const sandbox = {
+  window: win,
+  document: doc,
+  fetch: fetchStub,
+  console: console,
+  Date: FixedDate,
+  location: {href: ''},
+  setInterval: (fn, ms) => { intervalCalls.push(ms); return intervalCalls.length; },
+  clearInterval: () => {},
+  setTimeout: () => 0,
+  clearTimeout: () => {},
+  __urls: () => urls,
+  __intervals: () => intervalCalls,
+  __store: () => store,
+  __setRows: (next) => { rows = next; },
+};
+const ctx = vm.createContext(sandbox);
+
+function inCtx(expr) { return vm.runInContext(expr, ctx); }
+
+async function waitReady(expected) {
+  for (let i = 0; i < 2000; i++) {
+    let busy = true, size = -1, cards = -1;
+    try {
+      busy = inCtx('state.busy');
+      size = inCtx('state.entries.size');
+      cards = inCtx('document.querySelectorAll(".channel").length');
+    } catch (e) { /* 脚本还没跑起来 */ }
+    if (!busy && size === expected && cards === expected) return true;
+    await new Promise(r => setImmediate(r));
+  }
+  return false;
+}
+
+const COLLECT_GROUPED = `JSON.stringify((function () {
+  const nodes = Array.from(document.querySelectorAll('.channel'));
+  window.__firstNodes = nodes;
+  const groups = Array.from(document.querySelectorAll('.group'));
+  return {
+    total: nodes.length,
+    chs: nodes.map(function (n) { return n.dataset.ch; }),
+    groupCount: groups.length,
+    cardsChildren: document.getElementById('cards').children.length,
+    titles: groups.map(function (g) { return g.querySelector('.group-title').textContent; }),
+    perGroup: groups.map(function (g) { return g.querySelectorAll('.channel').length; }),
+    sums: groups.map(function (g) { return g.querySelector('.group-sum').textContent; }),
+    collapsed: groups.map(function (g) { return g.dataset.collapsed; }),
+    store: __store(),
+    more: document.querySelectorAll('.ch-more').length,
+    menus: document.querySelectorAll('.gridmenu').length,
+    modals: document.querySelectorAll('.gridmodal').length,
+    hint: document.getElementById('last-updated').textContent,
+    sub: document.getElementById('sub').textContent,
+    foot: document.getElementById('foot').textContent,
+    totalStat: document.getElementById('total').textContent,
+    intervals: __intervals(),
+    urls: __urls(),
+    text0: nodes[0].textContent
+  };
+})())`;
+
+const COLLECT_SECOND = `JSON.stringify((function () {
+  const now = Array.from(document.querySelectorAll('.channel'));
+  const changed = [];
+  window.__firstNodes.forEach(function (oldNode, i) {
+    const newNode = now[i];
+    if (oldNode !== newNode) {
+      changed.push({index: i, ch: newNode.dataset.ch, text: newNode.textContent,
+                    sameCh: oldNode.dataset.ch === newNode.dataset.ch});
+    }
+  });
+  return {
+    total: now.length,
+    changed: changed,
+    totalStat: document.getElementById('total').textContent,
+    sums: Array.from(document.querySelectorAll('.group')).map(function (g) {
+      return g.querySelector('.group-sum').textContent;
+    }),
+    hint: document.getElementById('last-updated').textContent
+  };
+})())`;
+
+const COLLECT_LEGACY = `JSON.stringify((function () {
+  const nodes = Array.from(document.querySelectorAll('.channel'));
+  return {
+    total: nodes.length,
+    chs: nodes.map(function (n) { return n.dataset.ch; }),
+    text0: nodes[0].textContent,
+    more: document.querySelectorAll('.ch-more').length,
+    menus: document.querySelectorAll('.gridmenu').length,
+    modals: document.querySelectorAll('.gridmodal').length,
+    groups: document.querySelectorAll('.group').length,
+    directChildren: Array.from(document.getElementById('cards').children)
+      .map(function (n) { return n.className; }),
+    hint: document.getElementById('last-updated').textContent,
+    totalStat: document.getElementById('total').textContent,
+    intervals: __intervals(),
+    urls: __urls()
+  };
+})())`;
+
+(async function main() {
+  vm.runInContext(SCRIPT, ctx, {filename: 'grid.js'});
+  const expected = MODE === 'legacy' ? 8 : 80;
+  const ready = await waitReady(expected);
+  if (!ready) {
+    console.log('RESULT ' + JSON.stringify({error: 'not ready', mode: MODE,
+      busy: inCtx('state.busy'), size: inCtx('state.entries.size'),
+      cards: inCtx('document.querySelectorAll(".channel").length'),
+      urls: urls}));
+    process.exit(1);
+  }
+  if (MODE === 'legacy') {
+    console.log('RESULT ' + inCtx(COLLECT_LEGACY));
+    return;
+  }
+  const first = JSON.parse(inCtx(COLLECT_GROUPED));
+  const rows2 = JSON.parse(fs.readFileSync(ROWS2_PATH, 'utf8'));
+  sandbox.__nextRows = rows2;
+  inCtx('__setRows(__nextRows)');
+  await inCtx('refresh()');
+  const second = JSON.parse(inCtx(COLLECT_SECOND));
+  console.log('RESULT ' + JSON.stringify({first: first, second: second}));
+})().catch(e => {
+  console.log('ERROR ' + (e && e.stack ? e.stack : e));
+  process.exit(2);
+});
+"""
+
+
+class GridConfigRenderTests(unittest.TestCase):
+    """S1-11：同一份 HTML，老 8 路（flat）与 214 十组（grouped）都要对。"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.node = shutil.which("node")
+        if not cls.node:
+            raise unittest.SkipTest("本机没有 node")
+        cls.src = (ASSETS_DIR / "battery_grid_web.html").read_text(encoding="utf-8")
+        cls.script = re.search(r"<script>(.*?)</script>", cls.src, re.S).group(1)
+        cls.temp = tempfile.TemporaryDirectory()
+        cls.dir = Path(cls.temp.name)
+        (cls.dir / "grid.js").write_text(cls.script, encoding="utf-8")
+        (cls.dir / "harness.js").write_text(_GRID_JS_HARNESS, encoding="utf-8")
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.temp.cleanup()
+
+    @staticmethod
+    def _row(channel, volt=3.42):
+        # 固定时刻 + valuesAt 早 3 秒：卡片上的“更新于 N 秒前”才是确定的。
+        return {"channel": channel, "status": "running", "deviceStatus": "working",
+                "testId": "282", "stepType": "dc", "stepTimeS": 3661,
+                "volt": volt, "cap": 1.5, "soh": None, "cycleId": 7,
+                "valuesAt": "2026-11-25T03:59:57.000Z",
+                "snapshotAt": "2026-11-25T03:59:57.000Z", "alerts": []}
+
+    @staticmethod
+    def _cfg214():
+        import instruments
+        import paths
+        specs = instruments.load_registry(Path(paths.CONFIG_DIR) / "devices.json")
+        spec = next(s for s in specs if s.instrument_id == "neware_bts_214")
+        return {"instrument": "neware_bts_214", "refreshMs": 2000, "control": False,
+                "groups": [{"name": name, "channels": list(chs)}
+                           for name, chs in instruments.groups(spec)]}
+
+    def _run(self, mode, rows, rows2=None, cfg=None):
+        rows_path = self.dir / f"rows_{mode}.json"
+        rows_path.write_text(json.dumps(rows), encoding="utf-8")
+        args = [self.node, str(self.dir / "harness.js"),
+                str(self.dir / "grid.js"), mode, str(rows_path)]
+        if rows2 is not None:
+            rows2_path = self.dir / f"rows2_{mode}.json"
+            rows2_path.write_text(json.dumps(rows2), encoding="utf-8")
+            args.append(str(rows2_path))
+        else:
+            args.append("")
+        if cfg is not None:
+            cfg_path = self.dir / f"cfg_{mode}.json"
+            cfg_path.write_text(json.dumps(cfg, ensure_ascii=False), encoding="utf-8")
+            args.append(str(cfg_path))
+        else:
+            args.append("")
+        result = subprocess.run(args, capture_output=True, text=True, timeout=120)
+        self.assertEqual(result.returncode, 0,
+                         (result.stdout[-800:], result.stderr[-800:]))
+        self.assertIn("RESULT ", result.stdout)
+        return json.loads(result.stdout.split("RESULT ", 1)[1])
+
+    def test_214_grouped_layout(self):
+        cfg = self._cfg214()
+        rows = [self._row(ch) for group in cfg["groups"] for ch in group["channels"]]
+        first = self._run("grouped", rows, rows2=rows, cfg=cfg)["first"]
+        self.assertEqual(first["total"], 80, "分组容器里的卡片合计必须是 80")
+        self.assertEqual(first["cardsChildren"], 10, "#cards 下是 10 个组")
+        self.assertEqual(first["groupCount"], 10)
+        self.assertEqual(first["titles"], [f"单元 {i}" for i in range(1, 11)])
+        self.assertEqual(first["perGroup"], [8] * 10)
+        self.assertEqual(sum(first["perGroup"]), 80, "分组容器里的卡片合计")
+        self.assertEqual(first["chs"][:8],
+                         [f"27-214-1-{i}" for i in range(1, 9)])
+        self.assertEqual(first["chs"][-1], "27-214-10-8")
+        self.assertEqual(first["sums"], ["在跑 8 · 停止 0 · 保护 0"] * 10)
+        self.assertEqual(first["totalStat"], "80")
+        self.assertIn("80 路", first["hint"])
+        # 折叠状态默认展开，键名带 instrument。
+        self.assertEqual(first["collapsed"], ["0"] * 10)
+        self.assertTrue(any("neware_bts_214" in key for key in first["store"]),
+                        first["store"])
+
+    def test_214_incremental_update_only_rewrites_changed_card(self):
+        cfg = self._cfg214()
+        rows = [self._row(ch) for group in cfg["groups"] for ch in group["channels"]]
+        rows2 = [dict(row) for row in rows]
+        rows2[35]["volt"] = 3.99          # 27-214-5-4
+        got = self._run("grouped", rows, rows2=rows2, cfg=cfg)
+        self.assertEqual(got["second"]["total"], 80)
+        changed = got["second"]["changed"]
+        self.assertEqual(len(changed), 1, changed)
+        self.assertEqual(changed[0]["ch"], "27-214-5-4")
+        self.assertTrue(changed[0]["sameCh"])
+        self.assertIn("3.99", changed[0]["text"])
+        self.assertNotIn("3.42", changed[0]["text"])
+        self.assertEqual(got["second"]["totalStat"], "80")
+
+    def test_214_has_no_control_entries(self):
+        cfg = self._cfg214()
+        rows = [self._row(ch) for group in cfg["groups"] for ch in group["channels"]]
+        first = self._run("grouped", rows, rows2=rows, cfg=cfg)["first"]
+        self.assertEqual((first["more"], first["menus"], first["modals"]), (0, 0, 0))
+        self.assertEqual(first["intervals"][0], 2000, "214 页按 CFG.refreshMs 轮询")
+        battery = [url for url in first["urls"] if "battery-list" in url]
+        self.assertTrue(battery)
+        self.assertTrue(all("?instrument=neware_bts_214" in url for url in battery),
+                        battery)
+        self.assertFalse([url for url in first["urls"] if "/control" in url])
+        self.assertNotIn("右键", first["foot"])
+
+    def test_legacy_flat_path_unchanged(self):
+        legacy = [f"27-188-10-{i}" for i in range(1, 9)]
+        got = self._run("legacy", [self._row(ch) for ch in legacy])
+        self.assertEqual(got["total"], 8)
+        self.assertEqual(got["chs"], legacy)
+        self.assertEqual(got["groups"], 0, "老路径没有组头")
+        self.assertEqual(got["directChildren"], ["channel sev-ok"] * 8)
+        self.assertEqual(
+            got["text0"],
+            "10-1运行中⋯282 · 恒流放电 · 已 1:01:01电压3.42容量1.5"
+            "容量保持率—圈数7更新于 3 秒前分析 →")
+        self.assertEqual(got["totalStat"], "8")
+        self.assertEqual(got["hint"], "8 路 · 每 1 秒读取采集器快照 · 快照 3 秒前")
+        self.assertEqual(got["more"], 8)
+        self.assertEqual((got["menus"], got["modals"]), (1, 1))
+        self.assertEqual(got["intervals"], [1000, 1000])
+        self.assertEqual([url for url in got["urls"] if "battery-list" in url],
+                         ["/neware/grid/api/battery-list"])
+
+    def test_214_page_injects_config_from_registry(self):
+        import instruments
+        import paths
+        from ui.pages import device_bts214
+
+        specs = instruments.load_registry(Path(paths.CONFIG_DIR) / "devices.json")
+        spec = next(s for s in specs if s.instrument_id == "neware_bts_214")
+        expected = instruments.groups(spec)
+        page = device_bts214.render(self.dir).decode("utf-8")
+        self.assertIn("window.__GRID_CONFIG__", page)
+        self.assertIn('"instrument": "neware_bts_214"', page)
+        self.assertIn('"refreshMs": 2000', page)
+        self.assertIn('"control": false', page)
+        # 配置脚本必须在看板脚本之前，否则页面读不到 __GRID_CONFIG__。
+        self.assertLess(page.index("window.__GRID_CONFIG__"),
+                        page.index("const LEGACY_CHANNELS"))
+        self.assertIn("新威 214 · 运行台", page)
+        self.assertIn('href="/neware/devices/bts214"', page)
+        self.assertEqual(len(expected), 10)
+        self.assertTrue(all(len(chs) == 8 for _, chs in expected))
+        for name, channels in expected:
+            self.assertIn(f'"name": "{name}"', page)
+            self.assertIn(f'"{channels[0]}"', page)
+        self.assertIn('"27-214-10-8"', page)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1,0 +1,450 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""设备注册表：从 `config/devices.json` 读出仪器清单，推导/核对通道。
+
+设计口径见 `docs/superpowers/specs/2026-11-25-新威214接入-design.md` §8：
+
+* 老 8 路（`neware_bts_188`）在配置里只是描述，实际仍由 service.sh 的
+  `--host/--channels` 驱动；
+* 214 的通道清单**声明式**推导 —— `subdevices × channels_per_subdevice`，
+  连上设备后再用 `getdevinfo` 核对，不一致就拒绝启动该设备（不静默按声明猜）；
+* 配置文件**缺失**时只返回老 188，行为与今天完全一致，不抛异常。
+
+本模块不建立任何网络连接，也不读写运行数据。
+"""
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Iterable
+
+LEGACY_INSTRUMENT_ID = "neware_bts_188"
+LEGACY_HOST = "10.201.47.169"
+LEGACY_CHANNELS = ("27-188-10-1", "27-188-10-2", "27-188-10-3", "27-188-10-4",
+                   "27-188-10-5", "27-188-10-6", "27-188-10-7", "27-188-10-8")
+
+# collect 的三种取值：none=只看不落桶；whitelist=只采白名单；all=全采（老设备）。
+COLLECT_MODES = ("none", "whitelist", "all")
+
+
+class RegistryError(ValueError):
+    """注册表配置错误，或声明通道与设备实际通道不一致。"""
+
+
+@dataclass(frozen=True)
+class InstrumentSpec:
+    """一台仪器的静态描述。字段名与 config/devices.json 一一对应。"""
+
+    instrument_id: str
+    label: str = ""
+    kind: str = "neware_bts"
+    host: str = ""
+    port: int = 502
+    legacy: bool = False
+    # ★ 总开关：部署 S1 代码时 214 先写 enabled=false，采集服务起来也不会去连它；
+    #   维护窗口验收（T4b）时才翻成 true。这是 spec §13 的回滚开关。
+    enabled: bool = True
+    collect: str = "none"
+    channels: tuple[str, ...] = ()
+    collect_channels: tuple[str, ...] = ()
+    devid: int | None = None
+    devtype: int | None = None
+    subdevices: int = 0
+    channels_per_subdevice: int = 0
+    live_interval: float = 5.0
+    control: bool = False
+    testid_probe_per_tick: int = 4
+    testid_burst_per_tick: int = 16
+    # testid 补查每个 tick 最多花多少秒。实测 inquiredf ≈ 265 ms/路，
+    # 16 路要 4.2 秒，正好卡在 5 秒 tick 边沿 —— 有预算就不会把 tick 拖爆。
+    testid_budget_s: float = 3.0
+
+
+def channel_key(devtype: int, devid: int, subdevid: int, chlid: int) -> str:
+    """通道稳定标识：devtype-devid-subdevid-chlid（与 neware_client.Channel.key 同形）。"""
+    return f"{int(devtype)}-{int(devid)}-{int(subdevid)}-{int(chlid)}"
+
+
+def derive_channels(devtype: int, devid: int, subdevices: int,
+                    channels_per_subdevice: int) -> tuple[str, ...]:
+    """按 设备/小位机 × 每小位机通道数 推导通道清单，顺序为 1-1 … N-M。"""
+    if subdevices <= 0 or channels_per_subdevice <= 0:
+        raise RegistryError(
+            f"subdevices={subdevices!r} channels_per_subdevice={channels_per_subdevice!r} "
+            "必须为正整数")
+    return tuple(
+        channel_key(devtype, devid, subdevid, chlid)
+        for subdevid in range(1, subdevices + 1)
+        for chlid in range(1, channels_per_subdevice + 1)
+    )
+
+
+def legacy_spec(channels: Iterable[str]) -> InstrumentSpec:
+    """老 8 路的描述。通道由调用方给（service.sh 的 --channels 才是实际驱动）。"""
+    chs = tuple(str(ch) for ch in channels)
+    return InstrumentSpec(
+        instrument_id=LEGACY_INSTRUMENT_ID,
+        label="新威 BTS 8 通道",
+        kind="neware_bts",
+        host=LEGACY_HOST,
+        port=502,
+        legacy=True,
+        collect="all",
+        channels=chs,
+        collect_channels=chs,
+        devid=188,
+        devtype=27,
+        subdevices=1,
+        channels_per_subdevice=len(chs),
+        live_interval=10.0,
+        control=True,
+        testid_probe_per_tick=4,
+        testid_burst_per_tick=16,
+    )
+
+
+def _as_int(value: Any, field: str, default: int | None = None) -> int | None:
+    if value is None:
+        return default
+    try:
+        return int(value)
+    except (TypeError, ValueError) as exc:
+        raise RegistryError(f"{field} 必须是整数，收到 {value!r}") from exc
+
+
+def _as_float(value: Any, field: str, default: float) -> float:
+    if value is None:
+        return default
+    try:
+        return float(value)
+    except (TypeError, ValueError) as exc:
+        raise RegistryError(f"{field} 必须是数字，收到 {value!r}") from exc
+
+
+def _as_str_tuple(value: Any, field: str) -> tuple[str, ...]:
+    if value is None:
+        return ()
+    if isinstance(value, (str, bytes)) or not isinstance(value, (list, tuple)):
+        raise RegistryError(f"{field} 必须是字符串数组，收到 {value!r}")
+    return tuple(str(item) for item in value)
+
+
+def _infer_layout(channels: tuple[str, ...]) -> tuple[int, int]:
+    """从显式通道清单反推 (subdevices, channels_per_subdevice)。
+
+    只用于老 8 路这种在配置里直接列通道的设备；推导不出来就返回 (0, 0)。
+    """
+    subdevids: list[int] = []
+    chlids: list[int] = []
+    for ch in channels:
+        parts = ch.split("-")
+        if len(parts) != 4:
+            return (0, 0)
+        try:
+            sub, chl = int(parts[2]), int(parts[3])
+        except ValueError:
+            return (0, 0)
+        subdevids.append(sub)
+        chlids.append(chl)
+    unique_subs = sorted(set(subdevids))
+    if not unique_subs:
+        return (0, 0)
+    per_sub = {sub: sum(1 for s in subdevids if s == sub) for sub in unique_subs}
+    if len(set(per_sub.values())) != 1:
+        return (0, 0)
+    return (len(unique_subs), next(iter(per_sub.values())))
+
+
+def _spec_from_dict(device: dict[str, Any], index: int) -> InstrumentSpec:
+    instrument_id = device.get("instrument_id")
+    if not isinstance(instrument_id, str) or not instrument_id.strip():
+        raise RegistryError(f"devices[{index}] 缺少 instrument_id")
+    instrument_id = instrument_id.strip()
+
+    legacy = bool(device.get("legacy", False))
+    collect = str(device.get("collect", "all" if legacy else "none")).strip().lower()
+    if collect not in COLLECT_MODES:
+        raise RegistryError(
+            f"{instrument_id} 的 collect={collect!r} 不在 {COLLECT_MODES}")
+
+    devid = _as_int(device.get("devid"), f"{instrument_id}.devid")
+    devtype = _as_int(device.get("devtype"), f"{instrument_id}.devtype")
+    subdevices = _as_int(device.get("subdevices"), f"{instrument_id}.subdevices", 0) or 0
+    per_sub = _as_int(device.get("channels_per_subdevice"),
+                      f"{instrument_id}.channels_per_subdevice", 0) or 0
+
+    channels = _as_str_tuple(device.get("channels"), f"{instrument_id}.channels")
+    if not channels and devtype is not None and devid is not None:
+        channels = derive_channels(devtype, devid, subdevices, per_sub)
+    if not subdevices or not per_sub:
+        inferred_subs, inferred_per_sub = _infer_layout(channels)
+        subdevices = subdevices or inferred_subs
+        per_sub = per_sub or inferred_per_sub
+
+    return InstrumentSpec(
+        instrument_id=instrument_id,
+        label=str(device.get("label") or instrument_id),
+        kind=str(device.get("kind") or "neware_bts"),
+        host=str(device.get("host") or ""),
+        port=_as_int(device.get("port"), f"{instrument_id}.port", 502) or 502,
+        legacy=legacy,
+        enabled=bool(device.get("enabled", True)),
+        collect=collect,
+        channels=channels,
+        collect_channels=_as_str_tuple(device.get("collect_channels"),
+                                       f"{instrument_id}.collect_channels"),
+        devid=devid,
+        devtype=devtype,
+        subdevices=subdevices,
+        channels_per_subdevice=per_sub,
+        live_interval=_as_float(device.get("live_interval"),
+                                f"{instrument_id}.live_interval", 5.0),
+        control=bool(device.get("control", False)),
+        testid_probe_per_tick=_as_int(
+            device.get("testid_probe_per_tick"),
+            f"{instrument_id}.testid_probe_per_tick", 4) or 4,
+        testid_burst_per_tick=_as_int(
+            device.get("testid_burst_per_tick"),
+            f"{instrument_id}.testid_burst_per_tick", 16) or 16,
+        testid_budget_s=_as_float(device.get("testid_budget_s"),
+                                  f"{instrument_id}.testid_budget_s", 3.0),
+    )
+
+
+def load_registry(path: Path) -> list[InstrumentSpec]:
+    """读取注册表。
+
+    **缺文件不是错误** —— 返回只含老 188（legacy=True）的列表，行为与今天一致。
+    文件存在但内容非法时才抛 RegistryError（配置写坏了不能静默按猜测跑）。
+    """
+    path = Path(path)
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return [legacy_spec(LEGACY_CHANNELS)]
+
+    try:
+        payload = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise RegistryError(f"{path} 不是合法 JSON：{exc}") from exc
+    if not isinstance(payload, dict):
+        raise RegistryError(f"{path} 顶层必须是对象")
+
+    schema_version = payload.get("schema_version", 1)
+    if schema_version != 1:
+        raise RegistryError(f"{path} 的 schema_version={schema_version!r}，本程序只认 1")
+
+    devices = payload.get("devices")
+    if not isinstance(devices, list):
+        raise RegistryError(f"{path} 缺少 devices 数组")
+
+    specs: list[InstrumentSpec] = []
+    seen: set[str] = set()
+    for index, device in enumerate(devices):
+        if not isinstance(device, dict):
+            raise RegistryError(f"devices[{index}] 必须是对象")
+        # ★ enabled=false **不删条目**，只表示“不要连它”。删掉的话页面/回放/配置
+        #   都看不见这台设备，回滚开关就成了“设备凭空消失”。
+        spec = _spec_from_dict(device, index)
+        if spec.instrument_id in seen:
+            raise RegistryError(f"instrument_id 重复：{spec.instrument_id}")
+        seen.add(spec.instrument_id)
+        specs.append(spec)
+    return specs
+
+
+def verify_channels(spec: InstrumentSpec, devinfo: dict[str, Any]) -> None:
+    """核对声明通道与 `getdevinfo` 实际返回。
+
+    少一路就抛 RegistryError，消息里列缺失通道名 —— 拒绝启动该设备，
+    不允许“按声明猜”。多出来的通道不报错：同一个 BTS Client 可能还带别的设备。
+    """
+    actual: set[str] = set()
+    for row in devinfo.get("channels") or []:
+        if not isinstance(row, dict):
+            continue
+        try:
+            actual.add(channel_key(row["devtype"], row["devid"],
+                                   row["subdevid"], row["chlid"]))
+        except (KeyError, TypeError, ValueError):
+            continue
+
+    missing = [ch for ch in spec.channels if ch not in actual]
+    if missing:
+        preview = "、".join(missing[:8])
+        if len(missing) > 8:
+            preview += f" …（共 {len(missing)} 路）"
+        raise RegistryError(
+            f"{spec.instrument_id} 通道不一致：声明 {len(spec.channels)} 路，"
+            f"设备返回 {len(actual)} 路；缺失：{preview}")
+
+
+def groups(spec: InstrumentSpec) -> list[tuple[str, list[str]]]:
+    """按小位机分组，组名 `单元 <subdevid>`（214 即 单元 1 … 单元 10）。"""
+    by_sub: dict[int, list[str]] = {}
+    for ch in spec.channels:
+        parts = ch.split("-")
+        if len(parts) != 4:
+            raise RegistryError(f"{spec.instrument_id} 通道格式异常：{ch!r}")
+        try:
+            subdevid = int(parts[2])
+            chlid = int(parts[3])
+        except ValueError as exc:
+            raise RegistryError(f"{spec.instrument_id} 通道格式异常：{ch!r}") from exc
+        by_sub.setdefault(subdevid, []).append((chlid, ch))
+
+    out: list[tuple[str, list[str]]] = []
+    for subdevid in sorted(by_sub):
+        ordered = [ch for _, ch in sorted(by_sub[subdevid], key=lambda item: item[0])]
+        out.append((f"单元 {subdevid}", ordered))
+    return out
+
+
+def collect_channels_for(spec: InstrumentSpec) -> list[str]:
+    """本次要落桶的通道；S1 的 214 是 collect=none → 空列表。"""
+    mode = (spec.collect or "none").strip().lower()
+    if mode == "none":
+        return []
+    if mode == "all":
+        return list(spec.channels)
+    if mode == "whitelist":
+        declared = set(spec.channels)
+        return [ch for ch in spec.collect_channels if not declared or ch in declared]
+    raise RegistryError(f"{spec.instrument_id} 的 collect={spec.collect!r} 未知")
+
+
+# ---------------------------------------------------------------------------
+# 运行时：注册表里每台"非 legacy"设备 → 一个适配器 + 一条连接 + 一个线程
+# ---------------------------------------------------------------------------
+
+def _log(msg: str, level: str = "INFO") -> None:
+    """日志格式与 collector.log 保持一致；延迟导入避免循环依赖。"""
+    try:
+        from collector import log as _collector_log
+    except Exception:                      # pragma: no cover - 运行环境不完整时
+        from datetime import datetime
+        print(f"[{datetime.now():%Y-%m-%d %H:%M:%S}] {level:<5} {msg}", flush=True)
+        return
+    _collector_log(msg, level)
+
+
+def _default_client_factory(spec: "InstrumentSpec", audit_log: Path | None):
+    """生产用：新建一条 TCP 连接并套上只读闸。
+
+    ★ 每条连接只给一台设备、只给它的适配器线程用 —— 「同一 host 一条 502 连接」
+      这条红线是靠“谁建连接谁独占”保证的，不靠调用方自觉。
+    """
+    from adapters.readonly import ReadOnlyClient
+    from neware_client import NewareClient, TcpTransport
+
+    def make() -> Any:
+        transport = TcpTransport(spec.host, spec.port, 30.0)
+        return ReadOnlyClient(NewareClient(transport, 30.0), audit_path=audit_log)
+
+    return make
+
+
+@dataclass
+class Runtime:
+    """设备运行时。S1 只有 214 一台，且 `collect=none`（只看不落桶）。"""
+
+    data_dir: Path
+    specs: list[InstrumentSpec] = field(default_factory=list)
+    logs_dir: Path | None = None
+    # 测试注入点：给 None 就走生产实现（真 TCP + 只读闸 + 真适配器）
+    client_factory: Any = None
+    adapter_factory: Any = None
+    adapters: dict[str, Any] = field(default_factory=dict)
+
+    # -- 生命周期 ---------------------------------------------------------
+
+    def start(self) -> None:
+        """起每台设备的适配器。**任何一台失败都只跳过它自己**，不影响采集主循环。"""
+        import live_aggregator
+
+        root = Path(self.data_dir)
+        sink = live_aggregator.get_aggregator(root)
+        logs = Path(self.logs_dir) if self.logs_dir else root.parent / "logs"
+        for spec in self.specs:
+            if spec.legacy:
+                continue
+            if not spec.enabled:
+                _log(f"设备 {spec.instrument_id} 未启用（enabled=false），跳过")
+                continue
+            if spec.instrument_id in self.adapters:
+                continue
+            try:
+                sink.activate(spec.instrument_id, list(spec.channels))
+                factory = (self.adapter_factory
+                           or self._real_adapter(spec, sink, logs, root))
+                adapter = factory()
+                adapter.start()
+                self.adapters[spec.instrument_id] = adapter
+                _log(f"设备 {spec.instrument_id} 已启动"
+                     f"（{spec.host}:{spec.port}，{len(spec.channels)} 路，"
+                     f"collect={spec.collect}）")
+            except Exception as exc:      # noqa: BLE001
+                _log(f"设备 {spec.instrument_id} 启动失败，跳过："
+                     f"{type(exc).__name__}: {exc}", "ERROR")
+
+    def _real_adapter(self, spec: InstrumentSpec, sink: Any,
+                      logs: Path, root: Path):
+        from adapters.neware_stream import NewareStreamAdapter
+        from channel_test_ledger import ChannelTestLedger
+
+        def make() -> Any:
+            audit = Path(logs) / f"readonly_{spec.instrument_id}.log"
+            factory = self.client_factory or _default_client_factory(spec, audit)
+            ledger = ChannelTestLedger(root / "channel_tests.jsonl",
+                                       spec.instrument_id)
+            return NewareStreamAdapter(spec, sink, ledger, root,
+                                       client_factory=factory)
+
+        return make
+
+    def stop(self, timeout: float = 10.0) -> None:
+        for instrument_id, adapter in list(self.adapters.items()):
+            try:
+                adapter.stop(timeout)
+            except Exception as exc:      # noqa: BLE001
+                _log(f"设备 {instrument_id} 停止异常：{type(exc).__name__}: {exc}",
+                     "WARN")
+        self.adapters.clear()
+
+    # -- 观测 -------------------------------------------------------------
+
+    def health(self) -> dict[str, Any]:
+        out: dict[str, Any] = {}
+        for instrument_id, adapter in self.adapters.items():
+            try:
+                out[instrument_id] = dict(adapter.health())
+            except Exception as exc:      # noqa: BLE001
+                out[instrument_id] = {"error": f"{type(exc).__name__}: {exc}"}
+        return out
+
+    def bucket_channels(self) -> list[str]:
+        """S1 恒为空：`collect=none`。S2 打开白名单后这里才会有内容。"""
+        return [ch for spec in self.specs for ch in collect_channels_for(spec)]
+
+
+def start_runtime(cfg: Any) -> Runtime:
+    """按 collector 的 Config 起运行时。
+
+    `--dry-run` 与 `--no-instruments` 都**不起任何适配器**：
+    前者本来就不该碰设备，后者是排障开关（回到 v1.8 的“只有老 8 路”）。
+    """
+    import paths
+
+    data_dir = Path(getattr(cfg, "data_dir", None) or paths.DATA_DIR)
+    logs_dir = Path(getattr(cfg, "logs_dir", None) or paths.LOGS_DIR)
+    if getattr(cfg, "dry_run", False) or not getattr(cfg, "instruments_enabled", True):
+        _log("设备运行时未启用（--dry-run 或 --no-instruments）")
+        return Runtime(data_dir=data_dir, specs=[], logs_dir=logs_dir)
+
+    config_path = Path(getattr(cfg, "devices_config", None)
+                       or paths.CONFIG_DIR / "devices.json")
+    specs = load_registry(config_path)          # 缺文件 → 只有老 188，不抛异常
+    runtime = Runtime(data_dir=data_dir, specs=specs, logs_dir=logs_dir)
+    runtime.start()
+    return runtime

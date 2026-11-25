@@ -18,6 +18,7 @@ NAV_TREE = [
     {"key": "qa", "label": "智能问答", "href": "/neware", "icon": "chat"},
     {"key": "devices", "label": "设备", "icon": "grid", "children": [
         {"label": "新威", "href": "/neware/devices/bts"},
+        {"label": "新威 214（80 通道）", "href": "/neware/devices/bts214"},
         {"label": "东华", "href": "/neware/devices/dh"},
     ]},
     {"key": "datasets", "label": "数据集", "icon": "folder", "children": [
@@ -130,6 +131,7 @@ def search_dialog() -> str:
     entries = [
         ("智能问答", "/neware", "查新威和东华的数据与报告"),
         ("设备 · 新威", "/neware/devices/bts", "BTS 八通道"),
+        ("设备 · 新威 214", "/neware/devices/bts214", "BTS 80 通道 · 10 个单元"),
         ("设备 · 东华", "/neware/devices/dh", "DH7006B 电化学表征"),
         ("数据集 · 新威", "/neware/datasets/neware", "全部采集数据"),
         ("数据集 · 东华", "/neware/datasets/donghua", "CV / EIS / LSV 目录"),

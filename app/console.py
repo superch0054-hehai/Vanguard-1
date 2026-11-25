@@ -1186,13 +1186,17 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def _grid_snapshots(self):
-        """四通道看板：**只读采集器写的快照**，平台进程不连接 BTS。
+    def _grid_snapshots(self, instrument: str | None = None):
+        """看板快照：**只读采集器写的快照**，平台进程不连接任何 BTS。
 
         采集器是 502 的唯一所有者；这里连读文件都不做缓存 —— 文件很小，
         而且缓存会让“采集器已经停了”更难看出来。
+
+        `instrument` 为 None 时行为与 v1.8 完全一致（老 8 路）；
+        传 `neware_bts_214` 时只返回那 80 路（grid_live v2 的按设备过滤）。
         """
-        return grid_live.read_snapshots(Path(self.data_dir))
+        return grid_live.read_snapshots(Path(self.data_dir),
+                                        instrument_id=instrument or None)
 
     def _serve_control_config(self):
         statuses = load_status(self.data_dir).get("statuses") or {}
@@ -1773,6 +1777,13 @@ class Handler(BaseHTTPRequestHandler):
             except (OSError, ValueError) as exc:
                 self._send(f"看板页面缺失：{exc}".encode("utf-8"), 500,
                            "text/plain; charset=utf-8")
+        elif path == "/neware/devices/bts214":
+            from ui.pages import device_bts214
+            try:
+                self._send(device_bts214.render(Path(self.data_dir)))
+            except (OSError, ValueError) as exc:
+                self._send(f"看板页面缺失：{exc}".encode("utf-8"), 500,
+                           "text/plain; charset=utf-8")
         elif path == "/neware/devices/dh":
             from ui.pages import device_dh
             self._send(device_dh.render(Path(self.data_dir),
@@ -1812,7 +1823,8 @@ class Handler(BaseHTTPRequestHandler):
                 return
             self._send(start_page, 200, "text/html; charset=utf-8")
         elif path == "/neware/grid/api/battery-list":
-            self._json(self._grid_snapshots())
+            # 不带 instrument = 老 8 路（与 v1.8 一致）；带 = 只回该设备。
+            self._json(self._grid_snapshots((q.get("instrument") or "").strip() or None))
         elif path == "/neware/grid/api/config":
             self._json({"channels": list(grid_live.LIVE_CHANNELS),
                         "controlEnabled": False, "refreshMs": 1000,

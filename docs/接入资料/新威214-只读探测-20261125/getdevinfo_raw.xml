@@ -1,0 +1,103 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bts version="1.0">
+  <cmd>getdevinfo_resp</cmd>
+  <client version="BTS Client 2025.11.24(R3) (64)" />
+  <serverip count="1">
+    <server ip="127.0.0.1" port="3306" version="8.0.4.546 (2025.11.24)" devCount="1">
+      <dev ip="192.168.1.214" devid="214" zwjVersion="4S_8.0.5.4_20230720_163132" zwjGuid="DF64499F638048A2902D32B7EE45E0A1" xwjCount="10">
+        <xwj id="1" xwjVersion="M04310301_230616_110828_FD3F6" xwjGuid="B7D4D2B8579511EEA68FD4BED9DE6B8B" />
+        <xwj id="2" xwjVersion="M04310301_230616_110828_FD3F6" xwjGuid="F896CA7557AB11EE9B3FD4BED9DE6B8B" />
+        <xwj id="3" xwjVersion="M04310301_230616_110828_FD3F6" xwjGuid="288B4E0A57AC11EEAB2FD4BED9DE6B8B" />
+        <xwj id="4" xwjVersion="M04310301_230616_110828_FD3F6" xwjGuid="B9B31AC157AB11EE89B1D4BED9DE6B8B" />
+        <xwj id="5" xwjVersion="M04310301_230616_110828_FD3F6" xwjGuid="3C5C780D57AC11EE9267D4BED9DE6B8B" />
+        <xwj id="6" xwjVersion="M04310301_230616_110828_FD3F6" xwjGuid="C0FD79E357AB11EE9AD0D4BED9DE6B8B" />
+        <xwj id="7" xwjVersion="M01010105_181105_105717_BBMAS" xwjGuid="F46F212D792B471A97D9D31074D45999" />
+        <xwj id="8" xwjVersion="M01010105_181105_105717_BBMAS" xwjGuid="9588DE5B04454224BB5CE7CBFF6B0C2F" />
+        <xwj id="9" xwjVersion="M01010105_181105_105717_BBMAS" xwjGuid="CF57BCE830C14B74AB311352F5BD4774" />
+        <xwj id="10" xwjVersion="M01010105_181105_105717_BBMAS" xwjGuid="803A84E951F04DBCA040F2E60D387BE6" />
+      </dev>
+    </server>
+  </serverip>
+  <middle count="80">
+    <channel ip="127.0.0.1" devtype="27" devid="214" subdevid="1" Channelid="1">false</channel>
+    <channel ip="127.0.0.1" devtype="27" devid="214" subdevid="1" Channelid="2">false</channel>
+    <channel ip="127.0.0.1" devtype="27" devid="214" subdevid="1" Channelid="3">false</channel>
+    <channel ip="127.0.0.1" devtype="27" devid="214" subdevid="1" Channelid="4">false</channel>
+    <channel ip="127.0.0.1" devtype="27" devid="214" subdevid="1" Channelid="5">false</channel>
+    <channel ip="127.0.0.1" devtype="27" devid="214" subdevid="1" Channelid="6">false</channel>
+    <channel ip="127.0.0.1" devtype="27" devid="214" subdevid="1" Channelid="7">false</channel>
+    <channel ip="127.0.0.1" devtype="27" devid="214" subdevid="1" Channelid="8">true</channel>
+    <channel ip="127.0.0.1" devtype="27" devid="214" subdevid="2" Channelid="1">false</channel>
+    <channel ip="127.0.0.1" devtype="27" devid="214" subdevid="2" Channelid="2">false</channel>
+    <channel ip="127.0.0.1" devtype="27" devid="214" subdevid="2" Channelid="3">true</channel>
+    <channel ip="127.0.0.1" devtype="27" devid="214" subdevid="2" Channelid="4">false</channel>
+    <channel ip="127.0.0.1" devtype="27" devid="214" subdevid="2" Channelid="5">false</channel>
+    <channel ip="127.0.0.1" devtype="27" devid="214" subdevid="2" Channelid="6">false</channel>
+    <channel ip="127.0.0.1" devtype="27" devid="214" subdevid="2" Channelid="7">false</channel>
+    <channel ip="127.0.0.1" devtype="27" devid="214" subdevid="2" Channelid="8">true</channel>
+    <channel ip="127.0.0.1" devtype="27" devid="214" subdevid="3" Channelid="1">false</channel>
+    <channel ip="127.0.0.1" devtype="27" devid="214" subdevid="3" Channelid="2">false</channel>
+    <channel ip="127.0.0.1" devtype="27" devid="214" subdevid="3" Channelid="3">false</channel>
+    <channel ip="127.0.0.1" devtype="27" devid="214" subdevid="3" Channelid="4">false</channel>
+    <channel ip="127.0.0.1" devtype="27" devid="214" subdevid="3" Channelid="5">true</channel>
+    <channel ip="127.0.0.1" devtype="27" devid="214" subdevid="3" Channelid="6">false</channel>
+    <channel ip="127.0.0.1" devtype="27" devid="214" subdevid="3" Channelid="7">false</channel>
+    <channel ip="127.0.0.1" devtype="27" devid="214" subdevid="3" Channelid="8">false</channel>
+    <channel ip="127.0.0.1" devtype="27" devid="214" subdevid="4" Channelid="1">false</channel>
+    <channel ip="127.0.0.1" devtype="27" devid="214" subdevid="4" Channelid="2">true</channel>
+    <channel ip="127.0.0.1" devtype="27" devid="214" subdevid="4" Channelid="3">true</channel>
+    <channel ip="127.0.0.1" devtype="27" devid="214" subdevid="4" Channelid="4">false</channel>
+    <channel ip="127.0.0.1" devtype="27" devid="214" subdevid="4" Channelid="5">false</channel>
+    <channel ip="127.0.0.1" devtype="27" devid="214" subdevid="4" Channelid="6">false</channel>
+    <channel ip="127.0.0.1" devtype="27" devid="214" subdevid="4" Channelid="7">false</channel>
+    <channel ip="127.0.0.1" devtype="27" devid="214" subdevid="4" Channelid="8">false</channel>
+    <channel ip="127.0.0.1" devtype="27" devid="214" subdevid="5" Channelid="1">false</channel>
+    <channel ip="127.0.0.1" devtype="27" devid="214" subdevid="5" Channelid="2">true</channel>
+    <channel ip="127.0.0.1" devtype="27" devid="214" subdevid="5" Channelid="3">true</channel>
+    <channel ip="127.0.0.1" devtype="27" devid="214" subdevid="5" Channelid="4">true</channel>
+    <channel ip="127.0.0.1" devtype="27" devid="214" subdevid="5" Channelid="5">true</channel>
+    <channel ip="127.0.0.1" devtype="27" devid="214" subdevid="5" Channelid="6">true</channel>
+    <channel ip="127.0.0.1" devtype="27" devid="214" subdevid="5" Channelid="7">true</channel>
+    <channel ip="127.0.0.1" devtype="27" devid="214" subdevid="5" Channelid="8">false</channel>
+    <channel ip="127.0.0.1" devtype="27" devid="214" subdevid="6" Channelid="1">false</channel>
+    <channel ip="127.0.0.1" devtype="27" devid="214" subdevid="6" Channelid="2">false</channel>
+    <channel ip="127.0.0.1" devtype="27" devid="214" subdevid="6" Channelid="3">true</channel>
+    <channel ip="127.0.0.1" devtype="27" devid="214" subdevid="6" Channelid="4">true</channel>
+    <channel ip="127.0.0.1" devtype="27" devid="214" subdevid="6" Channelid="5">true</channel>
+    <channel ip="127.0.0.1" devtype="27" devid="214" subdevid="6" Channelid="6">false</channel>
+    <channel ip="127.0.0.1" devtype="27" devid="214" subdevid="6" Channelid="7">true</channel>
+    <channel ip="127.0.0.1" devtype="27" devid="214" subdevid="6" Channelid="8">true</channel>
+    <channel ip="127.0.0.1" devtype="27" devid="214" subdevid="7" Channelid="1">false</channel>
+    <channel ip="127.0.0.1" devtype="27" devid="214" subdevid="7" Channelid="2">true</channel>
+    <channel ip="127.0.0.1" devtype="27" devid="214" subdevid="7" Channelid="3">false</channel>
+    <channel ip="127.0.0.1" devtype="27" devid="214" subdevid="7" Channelid="4">false</channel>
+    <channel ip="127.0.0.1" devtype="27" devid="214" subdevid="7" Channelid="5">true</channel>
+    <channel ip="127.0.0.1" devtype="27" devid="214" subdevid="7" Channelid="6">true</channel>
+    <channel ip="127.0.0.1" devtype="27" devid="214" subdevid="7" Channelid="7">true</channel>
+    <channel ip="127.0.0.1" devtype="27" devid="214" subdevid="7" Channelid="8">false</channel>
+    <channel ip="127.0.0.1" devtype="27" devid="214" subdevid="8" Channelid="1">false</channel>
+    <channel ip="127.0.0.1" devtype="27" devid="214" subdevid="8" Channelid="2">true</channel>
+    <channel ip="127.0.0.1" devtype="27" devid="214" subdevid="8" Channelid="3">false</channel>
+    <channel ip="127.0.0.1" devtype="27" devid="214" subdevid="8" Channelid="4">false</channel>
+    <channel ip="127.0.0.1" devtype="27" devid="214" subdevid="8" Channelid="5">false</channel>
+    <channel ip="127.0.0.1" devtype="27" devid="214" subdevid="8" Channelid="6">false</channel>
+    <channel ip="127.0.0.1" devtype="27" devid="214" subdevid="8" Channelid="7">false</channel>
+    <channel ip="127.0.0.1" devtype="27" devid="214" subdevid="8" Channelid="8">true</channel>
+    <channel ip="127.0.0.1" devtype="27" devid="214" subdevid="9" Channelid="1">false</channel>
+    <channel ip="127.0.0.1" devtype="27" devid="214" subdevid="9" Channelid="2">false</channel>
+    <channel ip="127.0.0.1" devtype="27" devid="214" subdevid="9" Channelid="3">false</channel>
+    <channel ip="127.0.0.1" devtype="27" devid="214" subdevid="9" Channelid="4">true</channel>
+    <channel ip="127.0.0.1" devtype="27" devid="214" subdevid="9" Channelid="5">true</channel>
+    <channel ip="127.0.0.1" devtype="27" devid="214" subdevid="9" Channelid="6">true</channel>
+    <channel ip="127.0.0.1" devtype="27" devid="214" subdevid="9" Channelid="7">true</channel>
+    <channel ip="127.0.0.1" devtype="27" devid="214" subdevid="9" Channelid="8">true</channel>
+    <channel ip="127.0.0.1" devtype="27" devid="214" subdevid="10" Channelid="1">false</channel>
+    <channel ip="127.0.0.1" devtype="27" devid="214" subdevid="10" Channelid="2">false</channel>
+    <channel ip="127.0.0.1" devtype="27" devid="214" subdevid="10" Channelid="3">false</channel>
+    <channel ip="127.0.0.1" devtype="27" devid="214" subdevid="10" Channelid="4">false</channel>
+    <channel ip="127.0.0.1" devtype="27" devid="214" subdevid="10" Channelid="5">true</channel>
+    <channel ip="127.0.0.1" devtype="27" devid="214" subdevid="10" Channelid="6">false</channel>
+    <channel ip="127.0.0.1" devtype="27" devid="214" subdevid="10" Channelid="7">true</channel>
+    <channel ip="127.0.0.1" devtype="27" devid="214" subdevid="10" Channelid="8">true</channel>
+  </middle>
+</bts>

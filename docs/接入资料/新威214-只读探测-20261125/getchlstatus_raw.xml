@@ -1,0 +1,108 @@
+<!-- chunk 1/4: 27-214-1-1 .. 27-214-3-4 ; 0.008s -->
+<?xml version="1.0" encoding="UTF-8"?>
+<bts version="1.0">
+  <cmd>getchlstatus_resp</cmd>
+  <list count="20">
+    <status ip="127.0.0.1" devtype="27" devid="214" subdevid="1" chlid="1" reservepause="1">working</status>
+    <status ip="127.0.0.1" devtype="27" devid="214" subdevid="1" chlid="2" reservepause="1">working</status>
+    <status ip="127.0.0.1" devtype="27" devid="214" subdevid="1" chlid="3" reservepause="1">working</status>
+    <status ip="127.0.0.1" devtype="27" devid="214" subdevid="1" chlid="4" reservepause="1">working</status>
+    <status ip="127.0.0.1" devtype="27" devid="214" subdevid="1" chlid="5" reservepause="1">working</status>
+    <status ip="127.0.0.1" devtype="27" devid="214" subdevid="1" chlid="6" reservepause="1">working</status>
+    <status ip="127.0.0.1" devtype="27" devid="214" subdevid="1" chlid="7" reservepause="1">working</status>
+    <status ip="127.0.0.1" devtype="27" devid="214" subdevid="1" chlid="8" reservepause="1">protect</status>
+    <status ip="127.0.0.1" devtype="27" devid="214" subdevid="2" chlid="1" reservepause="1">working</status>
+    <status ip="127.0.0.1" devtype="27" devid="214" subdevid="2" chlid="2" reservepause="1">working</status>
+    <status ip="127.0.0.1" devtype="27" devid="214" subdevid="2" chlid="3" reservepause="1">protect</status>
+    <status ip="127.0.0.1" devtype="27" devid="214" subdevid="2" chlid="4" reservepause="1">working</status>
+    <status ip="127.0.0.1" devtype="27" devid="214" subdevid="2" chlid="5" reservepause="1">working</status>
+    <status ip="127.0.0.1" devtype="27" devid="214" subdevid="2" chlid="6" reservepause="1">working</status>
+    <status ip="127.0.0.1" devtype="27" devid="214" subdevid="2" chlid="7" reservepause="1">working</status>
+    <status ip="127.0.0.1" devtype="27" devid="214" subdevid="2" chlid="8" reservepause="1">finish</status>
+    <status ip="127.0.0.1" devtype="27" devid="214" subdevid="3" chlid="1" reservepause="1">working</status>
+    <status ip="127.0.0.1" devtype="27" devid="214" subdevid="3" chlid="2" reservepause="1">working</status>
+    <status ip="127.0.0.1" devtype="27" devid="214" subdevid="3" chlid="3" reservepause="1">working</status>
+    <status ip="127.0.0.1" devtype="27" devid="214" subdevid="3" chlid="4" reservepause="1">working</status>
+  </list>
+</bts>
+<!-- chunk 2/4: 27-214-3-5 .. 27-214-5-8 ; 0.01s -->
+<?xml version="1.0" encoding="UTF-8"?>
+<bts version="1.0">
+  <cmd>getchlstatus_resp</cmd>
+  <list count="20">
+    <status ip="127.0.0.1" devtype="27" devid="214" subdevid="3" chlid="5" reservepause="1">protect</status>
+    <status ip="127.0.0.1" devtype="27" devid="214" subdevid="3" chlid="6" reservepause="1">working</status>
+    <status ip="127.0.0.1" devtype="27" devid="214" subdevid="3" chlid="7" reservepause="1">working</status>
+    <status ip="127.0.0.1" devtype="27" devid="214" subdevid="3" chlid="8" reservepause="1">working</status>
+    <status ip="127.0.0.1" devtype="27" devid="214" subdevid="4" chlid="1" reservepause="1">working</status>
+    <status ip="127.0.0.1" devtype="27" devid="214" subdevid="4" chlid="2" reservepause="1">stop</status>
+    <status ip="127.0.0.1" devtype="27" devid="214" subdevid="4" chlid="3" reservepause="1">stop</status>
+    <status ip="127.0.0.1" devtype="27" devid="214" subdevid="4" chlid="4" reservepause="1">working</status>
+    <status ip="127.0.0.1" devtype="27" devid="214" subdevid="4" chlid="5" reservepause="1">working</status>
+    <status ip="127.0.0.1" devtype="27" devid="214" subdevid="4" chlid="6" reservepause="1">working</status>
+    <status ip="127.0.0.1" devtype="27" devid="214" subdevid="4" chlid="7" reservepause="1">working</status>
+    <status ip="127.0.0.1" devtype="27" devid="214" subdevid="4" chlid="8" reservepause="1">working</status>
+    <status ip="127.0.0.1" devtype="27" devid="214" subdevid="5" chlid="1" reservepause="1">working</status>
+    <status ip="127.0.0.1" devtype="27" devid="214" subdevid="5" chlid="2" reservepause="1">stop</status>
+    <status ip="127.0.0.1" devtype="27" devid="214" subdevid="5" chlid="3" reservepause="1">stop</status>
+    <status ip="127.0.0.1" devtype="27" devid="214" subdevid="5" chlid="4" reservepause="1">finish</status>
+    <status ip="127.0.0.1" devtype="27" devid="214" subdevid="5" chlid="5" reservepause="1">stop</status>
+    <status ip="127.0.0.1" devtype="27" devid="214" subdevid="5" chlid="6" reservepause="1">finish</status>
+    <status ip="127.0.0.1" devtype="27" devid="214" subdevid="5" chlid="7" reservepause="1">finish</status>
+    <status ip="127.0.0.1" devtype="27" devid="214" subdevid="5" chlid="8" reservepause="1">working</status>
+  </list>
+</bts>
+<!-- chunk 3/4: 27-214-6-1 .. 27-214-8-4 ; 0.008s -->
+<?xml version="1.0" encoding="UTF-8"?>
+<bts version="1.0">
+  <cmd>getchlstatus_resp</cmd>
+  <list count="20">
+    <status ip="127.0.0.1" devtype="27" devid="214" subdevid="6" chlid="1" reservepause="1">working</status>
+    <status ip="127.0.0.1" devtype="27" devid="214" subdevid="6" chlid="2" reservepause="1">working</status>
+    <status ip="127.0.0.1" devtype="27" devid="214" subdevid="6" chlid="3" reservepause="1">stop</status>
+    <status ip="127.0.0.1" devtype="27" devid="214" subdevid="6" chlid="4" reservepause="1">stop</status>
+    <status ip="127.0.0.1" devtype="27" devid="214" subdevid="6" chlid="5" reservepause="1">stop</status>
+    <status ip="127.0.0.1" devtype="27" devid="214" subdevid="6" chlid="6" reservepause="1">working</status>
+    <status ip="127.0.0.1" devtype="27" devid="214" subdevid="6" chlid="7" reservepause="1">stop</status>
+    <status ip="127.0.0.1" devtype="27" devid="214" subdevid="6" chlid="8" reservepause="1">stop</status>
+    <status ip="127.0.0.1" devtype="27" devid="214" subdevid="7" chlid="1" reservepause="1">working</status>
+    <status ip="127.0.0.1" devtype="27" devid="214" subdevid="7" chlid="2" reservepause="1">stop</status>
+    <status ip="127.0.0.1" devtype="27" devid="214" subdevid="7" chlid="3" reservepause="1">working</status>
+    <status ip="127.0.0.1" devtype="27" devid="214" subdevid="7" chlid="4" reservepause="1">working</status>
+    <status ip="127.0.0.1" devtype="27" devid="214" subdevid="7" chlid="5" reservepause="1">stop</status>
+    <status ip="127.0.0.1" devtype="27" devid="214" subdevid="7" chlid="6" reservepause="1">stop</status>
+    <status ip="127.0.0.1" devtype="27" devid="214" subdevid="7" chlid="7" reservepause="1">stop</status>
+    <status ip="127.0.0.1" devtype="27" devid="214" subdevid="7" chlid="8" reservepause="1">working</status>
+    <status ip="127.0.0.1" devtype="27" devid="214" subdevid="8" chlid="1" reservepause="1">working</status>
+    <status ip="127.0.0.1" devtype="27" devid="214" subdevid="8" chlid="2" reservepause="1">stop</status>
+    <status ip="127.0.0.1" devtype="27" devid="214" subdevid="8" chlid="3" reservepause="1">working</status>
+    <status ip="127.0.0.1" devtype="27" devid="214" subdevid="8" chlid="4" reservepause="1">working</status>
+  </list>
+</bts>
+<!-- chunk 4/4: 27-214-8-5 .. 27-214-10-8 ; 0.008s -->
+<?xml version="1.0" encoding="UTF-8"?>
+<bts version="1.0">
+  <cmd>getchlstatus_resp</cmd>
+  <list count="20">
+    <status ip="127.0.0.1" devtype="27" devid="214" subdevid="8" chlid="5" reservepause="1">working</status>
+    <status ip="127.0.0.1" devtype="27" devid="214" subdevid="8" chlid="6" reservepause="1">working</status>
+    <status ip="127.0.0.1" devtype="27" devid="214" subdevid="8" chlid="7" reservepause="1">working</status>
+    <status ip="127.0.0.1" devtype="27" devid="214" subdevid="8" chlid="8" reservepause="1">finish</status>
+    <status ip="127.0.0.1" devtype="27" devid="214" subdevid="9" chlid="1" reservepause="1">working</status>
+    <status ip="127.0.0.1" devtype="27" devid="214" subdevid="9" chlid="2" reservepause="1">working</status>
+    <status ip="127.0.0.1" devtype="27" devid="214" subdevid="9" chlid="3" reservepause="1">working</status>
+    <status ip="127.0.0.1" devtype="27" devid="214" subdevid="9" chlid="4" reservepause="1">finish</status>
+    <status ip="127.0.0.1" devtype="27" devid="214" subdevid="9" chlid="5" reservepause="1">finish</status>
+    <status ip="127.0.0.1" devtype="27" devid="214" subdevid="9" chlid="6" reservepause="1">finish</status>
+    <status ip="127.0.0.1" devtype="27" devid="214" subdevid="9" chlid="7" reservepause="1">finish</status>
+    <status ip="127.0.0.1" devtype="27" devid="214" subdevid="9" chlid="8" reservepause="1">finish</status>
+    <status ip="127.0.0.1" devtype="27" devid="214" subdevid="10" chlid="1" reservepause="1">working</status>
+    <status ip="127.0.0.1" devtype="27" devid="214" subdevid="10" chlid="2" reservepause="1">working</status>
+    <status ip="127.0.0.1" devtype="27" devid="214" subdevid="10" chlid="3" reservepause="1">working</status>
+    <status ip="127.0.0.1" devtype="27" devid="214" subdevid="10" chlid="4" reservepause="1">working</status>
+    <status ip="127.0.0.1" devtype="27" devid="214" subdevid="10" chlid="5" reservepause="1">finish</status>
+    <status ip="127.0.0.1" devtype="27" devid="214" subdevid="10" chlid="6" reservepause="1">working</status>
+    <status ip="127.0.0.1" devtype="27" devid="214" subdevid="10" chlid="7" reservepause="1">finish</status>
+    <status ip="127.0.0.1" devtype="27" devid="214" subdevid="10" chlid="8" reservepause="1">finish</status>
+  </list>
+</bts>

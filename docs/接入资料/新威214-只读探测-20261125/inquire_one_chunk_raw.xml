@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bts version="1.0">
+  <cmd>inquiredf_resp</cmd>
+  <list count="80">
+    <chl devtype="27" devid="214" subdevid="1" chlid="1" testid="332" count="156618">false</chl>
+    <chl devtype="27" devid="214" subdevid="1" chlid="2" testid="310" count="270616">false</chl>
+    <chl devtype="27" devid="214" subdevid="1" chlid="3" testid="311" count="270058">false</chl>
+    <chl devtype="27" devid="214" subdevid="1" chlid="4" testid="333" count="165349">false</chl>
+    <chl devtype="27" devid="214" subdevid="1" chlid="5" testid="312" count="269003">false</chl>
+    <chl devtype="27" devid="214" subdevid="1" chlid="6" testid="319" count="182796">false</chl>
+    <chl devtype="27" devid="214" subdevid="1" chlid="7" testid="234" count="349016">false</chl>
+   

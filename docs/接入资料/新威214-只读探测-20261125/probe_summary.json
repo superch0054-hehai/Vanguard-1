@@ -1,0 +1,675 @@
+{
+ "devinfo": {
+  "client_version": "BTS Client 2025.11.24(R3) (64)",
+  "servers": [
+   {
+    "ip": "127.0.0.1",
+    "port": "3306",
+    "version": "8.0.4.546 (2025.11.24)",
+    "dev_count": 1
+   }
+  ],
+  "devices": [
+   {
+    "ip": "192.168.1.214",
+    "devid": 214,
+    "firmware": "4S_8.0.5.4_20230720_163132",
+    "xwj_count": 10
+   }
+  ],
+  "channel_count": 80,
+  "channels": [
+   {
+    "ip": "127.0.0.1",
+    "devtype": 27,
+    "devid": 214,
+    "subdevid": 1,
+    "chlid": 1,
+    "can_light": false
+   },
+   {
+    "ip": "127.0.0.1",
+    "devtype": 27,
+    "devid": 214,
+    "subdevid": 1,
+    "chlid": 2,
+    "can_light": false
+   },
+   {
+    "ip": "127.0.0.1",
+    "devtype": 27,
+    "devid": 214,
+    "subdevid": 1,
+    "chlid": 3,
+    "can_light": false
+   },
+   {
+    "ip": "127.0.0.1",
+    "devtype": 27,
+    "devid": 214,
+    "subdevid": 1,
+    "chlid": 4,
+    "can_light": false
+   },
+   {
+    "ip": "127.0.0.1",
+    "devtype": 27,
+    "devid": 214,
+    "subdevid": 1,
+    "chlid": 5,
+    "can_light": false
+   },
+   {
+    "ip": "127.0.0.1",
+    "devtype": 27,
+    "devid": 214,
+    "subdevid": 1,
+    "chlid": 6,
+    "can_light": false
+   },
+   {
+    "ip": "127.0.0.1",
+    "devtype": 27,
+    "devid": 214,
+    "subdevid": 1,
+    "chlid": 7,
+    "can_light": false
+   },
+   {
+    "ip": "127.0.0.1",
+    "devtype": 27,
+    "devid": 214,
+    "subdevid": 1,
+    "chlid": 8,
+    "can_light": true
+   },
+   {
+    "ip": "127.0.0.1",
+    "devtype": 27,
+    "devid": 214,
+    "subdevid": 2,
+    "chlid": 1,
+    "can_light": false
+   },
+   {
+    "ip": "127.0.0.1",
+    "devtype": 27,
+    "devid": 214,
+    "subdevid": 2,
+    "chlid": 2,
+    "can_light": false
+   },
+   {
+    "ip": "127.0.0.1",
+    "devtype": 27,
+    "devid": 214,
+    "subdevid": 2,
+    "chlid": 3,
+    "can_light": true
+   },
+   {
+    "ip": "127.0.0.1",
+    "devtype": 27,
+    "devid": 214,
+    "subdevid": 2,
+    "chlid": 4,
+    "can_light": false
+   },
+   {
+    "ip": "127.0.0.1",
+    "devtype": 27,
+    "devid": 214,
+    "subdevid": 2,
+    "chlid": 5,
+    "can_light": false
+   },
+   {
+    "ip": "127.0.0.1",
+    "devtype": 27,
+    "devid": 214,
+    "subdevid": 2,
+    "chlid": 6,
+    "can_light": false
+   },
+   {
+    "ip": "127.0.0.1",
+    "devtype": 27,
+    "devid": 214,
+    "subdevid": 2,
+    "chlid": 7,
+    "can_light": false
+   },
+   {
+    "ip": "127.0.0.1",
+    "devtype": 27,
+    "devid": 214,
+    "subdevid": 2,
+    "chlid": 8,
+    "can_light": true
+   },
+   {
+    "ip": "127.0.0.1",
+    "devtype": 27,
+    "devid": 214,
+    "subdevid": 3,
+    "chlid": 1,
+    "can_light": false
+   },
+   {
+    "ip": "127.0.0.1",
+    "devtype": 27,
+    "devid": 214,
+    "subdevid": 3,
+    "chlid": 2,
+    "can_light": false
+   },
+   {
+    "ip": "127.0.0.1",
+    "devtype": 27,
+    "devid": 214,
+    "subdevid": 3,
+    "chlid": 3,
+    "can_light": false
+   },
+   {
+    "ip": "127.0.0.1",
+    "devtype": 27,
+    "devid": 214,
+    "subdevid": 3,
+    "chlid": 4,
+    "can_light": false
+   },
+   {
+    "ip": "127.0.0.1",
+    "devtype": 27,
+    "devid": 214,
+    "subdevid": 3,
+    "chlid": 5,
+    "can_light": true
+   },
+   {
+    "ip": "127.0.0.1",
+    "devtype": 27,
+    "devid": 214,
+    "subdevid": 3,
+    "chlid": 6,
+    "can_light": false
+   },
+   {
+    "ip": "127.0.0.1",
+    "devtype": 27,
+    "devid": 214,
+    "subdevid": 3,
+    "chlid": 7,
+    "can_light": false
+   },
+   {
+    "ip": "127.0.0.1",
+    "devtype": 27,
+    "devid": 214,
+    "subdevid": 3,
+    "chlid": 8,
+    "can_light": false
+   },
+   {
+    "ip": "127.0.0.1",
+    "devtype": 27,
+    "devid": 214,
+    "subdevid": 4,
+    "chlid": 1,
+    "can_light": false
+   },
+   {
+    "ip": "127.0.0.1",
+    "devtype": 27,
+    "devid": 214,
+    "subdevid": 4,
+    "chlid": 2,
+    "can_light": true
+   },
+   {
+    "ip": "127.0.0.1",
+    "devtype": 27,
+    "devid": 214,
+    "subdevid": 4,
+    "chlid": 3,
+    "can_light": true
+   },
+   {
+    "ip": "127.0.0.1",
+    "devtype": 27,
+    "devid": 214,
+    "subdevid": 4,
+    "chlid": 4,
+    "can_light": false
+   },
+   {
+    "ip": "127.0.0.1",
+    "devtype": 27,
+    "devid": 214,
+    "subdevid": 4,
+    "chlid": 5,
+    "can_light": false
+   },
+   {
+    "ip": "127.0.0.1",
+    "devtype": 27,
+    "devid": 214,
+    "subdevid": 4,
+    "chlid": 6,
+    "can_light": false
+   },
+   {
+    "ip": "127.0.0.1",
+    "devtype": 27,
+    "devid": 214,
+    "subdevid": 4,
+    "chlid": 7,
+    "can_light": false
+   },
+   {
+    "ip": "127.0.0.1",
+    "devtype": 27,
+    "devid": 214,
+    "subdevid": 4,
+    "chlid": 8,
+    "can_light": false
+   },
+   {
+    "ip": "127.0.0.1",
+    "devtype": 27,
+    "devid": 214,
+    "subdevid": 5,
+    "chlid": 1,
+    "can_light": false
+   },
+   {
+    "ip": "127.0.0.1",
+    "devtype": 27,
+    "devid": 214,
+    "subdevid": 5,
+    "chlid": 2,
+    "can_light": true
+   },
+   {
+    "ip": "127.0.0.1",
+    "devtype": 27,
+    "devid": 214,
+    "subdevid": 5,
+    "chlid": 3,
+    "can_light": true
+   },
+   {
+    "ip": "127.0.0.1",
+    "devtype": 27,
+    "devid": 214,
+    "subdevid": 5,
+    "chlid": 4,
+    "can_light": true
+   },
+   {
+    "ip": "127.0.0.1",
+    "devtype": 27,
+    "devid": 214,
+    "subdevid": 5,
+    "chlid": 5,
+    "can_light": true
+   },
+   {
+    "ip": "127.0.0.1",
+    "devtype": 27,
+    "devid": 214,
+    "subdevid": 5,
+    "chlid": 6,
+    "can_light": true
+   },
+   {
+    "ip": "127.0.0.1",
+    "devtype": 27,
+    "devid": 214,
+    "subdevid": 5,
+    "chlid": 7,
+    "can_light": true
+   },
+   {
+    "ip": "127.0.0.1",
+    "devtype": 27,
+    "devid": 214,
+    "subdevid": 5,
+    "chlid": 8,
+    "can_light": false
+   },
+   {
+    "ip": "127.0.0.1",
+    "devtype": 27,
+    "devid": 214,
+    "subdevid": 6,
+    "chlid": 1,
+    "can_light": false
+   },
+   {
+    "ip": "127.0.0.1",
+    "devtype": 27,
+    "devid": 214,
+    "subdevid": 6,
+    "chlid": 2,
+    "can_light": false
+   },
+   {
+    "ip": "127.0.0.1",
+    "devtype": 27,
+    "devid": 214,
+    "subdevid": 6,
+    "chlid": 3,
+    "can_light": true
+   },
+   {
+    "ip": "127.0.0.1",
+    "devtype": 27,
+    "devid": 214,
+    "subdevid": 6,
+    "chlid": 4,
+    "can_light": true
+   },
+   {
+    "ip": "127.0.0.1",
+    "devtype": 27,
+    "devid": 214,
+    "subdevid": 6,
+    "chlid": 5,
+    "can_light": true
+   },
+   {
+    "ip": "127.0.0.1",
+    "devtype": 27,
+    "devid": 214,
+    "subdevid": 6,
+    "chlid": 6,
+    "can_light": false
+   },
+   {
+    "ip": "127.0.0.1",
+    "devtype": 27,
+    "devid": 214,
+    "subdevid": 6,
+    "chlid": 7,
+    "can_light": true
+   },
+   {
+    "ip": "127.0.0.1",
+    "devtype": 27,
+    "devid": 214,
+    "subdevid": 6,
+    "chlid": 8,
+    "can_light": true
+   },
+   {
+    "ip": "127.0.0.1",
+    "devtype": 27,
+    "devid": 214,
+    "subdevid": 7,
+    "chlid": 1,
+    "can_light": false
+   },
+   {
+    "ip": "127.0.0.1",
+    "devtype": 27,
+    "devid": 214,
+    "subdevid": 7,
+    "chlid": 2,
+    "can_light": true
+   },
+   {
+    "ip": "127.0.0.1",
+    "devtype": 27,
+    "devid": 214,
+    "subdevid": 7,
+    "chlid": 3,
+    "can_light": false
+   },
+   {
+    "ip": "127.0.0.1",
+    "devtype": 27,
+    "devid": 214,
+    "subdevid": 7,
+    "chlid": 4,
+    "can_light": false
+   },
+   {
+    "ip": "127.0.0.1",
+    "devtype": 27,
+    "devid": 214,
+    "subdevid": 7,
+    "chlid": 5,
+    "can_light": true
+   },
+   {
+    "ip": "127.0.0.1",
+    "devtype": 27,
+    "devid": 214,
+    "subdevid": 7,
+    "chlid": 6,
+    "can_light": true
+   },
+   {
+    "ip": "127.0.0.1",
+    "devtype": 27,
+    "devid": 214,
+    "subdevid": 7,
+    "chlid": 7,
+    "can_light": true
+   },
+   {
+    "ip": "127.0.0.1",
+    "devtype": 27,
+    "devid": 214,
+    "subdevid": 7,
+    "chlid": 8,
+    "can_light": false
+   },
+   {
+    "ip": "127.0.0.1",
+    "devtype": 27,
+    "devid": 214,
+    "subdevid": 8,
+    "chlid": 1,
+    "can_light": false
+   },
+   {
+    "ip": "127.0.0.1",
+    "devtype": 27,
+    "devid": 214,
+    "subdevid": 8,
+    "chlid": 2,
+    "can_light": true
+   },
+   {
+    "ip": "127.0.0.1",
+    "devtype": 27,
+    "devid": 214,
+    "subdevid": 8,
+    "chlid": 3,
+    "can_light": false
+   },
+   {
+    "ip": "127.0.0.1",
+    "devtype": 27,
+    "devid": 214,
+    "subdevid": 8,
+    "chlid": 4,
+    "can_light": false
+   },
+   {
+    "ip": "127.0.0.1",
+    "devtype": 27,
+    "devid": 214,
+    "subdevid": 8,
+    "chlid": 5,
+    "can_light": false
+   },
+   {
+    "ip": "127.0.0.1",
+    "devtype": 27,
+    "devid": 214,
+    "subdevid": 8,
+    "chlid": 6,
+    "can_light": false
+   },
+   {
+    "ip": "127.0.0.1",
+    "devtype": 27,
+    "devid": 214,
+    "subdevid": 8,
+    "chlid": 7,
+    "can_light": false
+   },
+   {
+    "ip": "127.0.0.1",
+    "devtype": 27,
+    "devid": 214,
+    "subdevid": 8,
+    "chlid": 8,
+    "can_light": true
+   },
+   {
+    "ip": "127.0.0.1",
+    "devtype": 27,
+    "devid": 214,
+    "subdevid": 9,
+    "chlid": 1,
+    "can_light": false
+   },
+   {
+    "ip": "127.0.0.1",
+    "devtype": 27,
+    "devid": 214,
+    "subdevid": 9,
+    "chlid": 2,
+    "can_light": false
+   },
+   {
+    "ip": "127.0.0.1",
+    "devtype": 27,
+    "devid": 214,
+    "subdevid": 9,
+    "chlid": 3,
+    "can_light": false
+   },
+   {
+    "ip": "127.0.0.1",
+    "devtype": 27,
+    "devid": 214,
+    "subdevid": 9,
+    "chlid": 4,
+    "can_light": true
+   },
+   {
+    "ip": "127.0.0.1",
+    "devtype": 27,
+    "devid": 214,
+    "subdevid": 9,
+    "chlid": 5,
+    "can_light": true
+   },
+   {
+    "ip": "127.0.0.1",
+    "devtype": 27,
+    "devid": 214,
+    "subdevid": 9,
+    "chlid": 6,
+    "can_light": true
+   },
+   {
+    "ip": "127.0.0.1",
+    "devtype": 27,
+    "devid": 214,
+    "subdevid": 9,
+    "chlid": 7,
+    "can_light": true
+   },
+   {
+    "ip": "127.0.0.1",
+    "devtype": 27,
+    "devid": 214,
+    "subdevid": 9,
+    "chlid": 8,
+    "can_light": true
+   },
+   {
+    "ip": "127.0.0.1",
+    "devtype": 27,
+    "devid": 214,
+    "subdevid": 10,
+    "chlid": 1,
+    "can_light": false
+   },
+   {
+    "ip": "127.0.0.1",
+    "devtype": 27,
+    "devid": 214,
+    "subdevid": 10,
+    "chlid": 2,
+    "can_light": false
+   },
+   {
+    "ip": "127.0.0.1",
+    "devtype": 27,
+    "devid": 214,
+    "subdevid": 10,
+    "chlid": 3,
+    "can_light": false
+   },
+   {
+    "ip": "127.0.0.1",
+    "devtype": 27,
+    "devid": 214,
+    "subdevid": 10,
+    "chlid": 4,
+    "can_light": false
+   },
+   {
+    "ip": "127.0.0.1",
+    "devtype": 27,
+    "devid": 214,
+    "subdevid": 10,
+    "chlid": 5,
+    "can_light": true
+   },
+   {
+    "ip": "127.0.0.1",
+    "devtype": 27,
+    "devid": 214,
+    "subdevid": 10,
+    "chlid": 6,
+    "can_light": false
+   },
+   {
+    "ip": "127.0.0.1",
+    "devtype": 27,
+    "devid": 214,
+    "subdevid": 10,
+    "chlid": 7,
+    "can_light": true
+   },
+   {
+    "ip": "127.0.0.1",
+    "devtype": 27,
+    "devid": 214,
+    "subdevid": 10,
+    "chlid": 8,
+    "can_light": true
+   }
+  ]
+ },
+ "timings": {
+  "connect": 0.01,
+  "getdevinfo_sec": 0.014,
+  "getchlstatus_total_sec": 0.034
+ },
+ "status_histogram": {
+  "working": 49,
+  "protect": 3,
+  "finish": 13,
+  "stop": 15
+ }
+}

@@ -1,0 +1,44 @@
+{
+  "schema_version": 1,
+  "devices": [
+    {
+      "instrument_id": "neware_bts_188",
+      "label": "新威 BTS 8 通道",
+      "kind": "neware_bts",
+      "host": "10.201.47.169",
+      "port": 502,
+      "legacy": true,
+      "collect": "all",
+      "channels": [
+        "27-188-10-1",
+        "27-188-10-2",
+        "27-188-10-3",
+        "27-188-10-4",
+        "27-188-10-5",
+        "27-188-10-6",
+        "27-188-10-7",
+        "27-188-10-8"
+      ]
+    },
+    {
+      "instrument_id": "neware_bts_214",
+      "label": "新威 214 80 通道",
+      "kind": "neware_bts",
+      "host": "10.201.38.28",
+      "port": 502,
+      "legacy": false,
+      "enabled": false,
+      "devid": 214,
+      "devtype": 27,
+      "subdevices": 10,
+      "channels_per_subdevice": 8,
+      "live_interval": 5,
+      "control": false,
+      "testid_probe_per_tick": 4,
+      "testid_burst_per_tick": 16,
+      "testid_budget_s": 3.0,
+      "collect": "none",
+      "collect_channels": []
+    }
+  ]
+}

@@ -189,6 +189,11 @@ class Config:
     incremental_enabled: bool = True
     incremental_hour: int = 2       # 每天几点跑一轮（失败则每 30 分钟重试到当天成功）
     incremental_now: bool = False   # 手动跑一轮就退出（验收 / 临时用）
+    # ---- 多设备（2026-11-25 起）----
+    # 设备注册表描述"平台里有哪些设备、哪些通道"。**文件缺失时只跑老 8 路**，
+    # 行为与 v1.8 完全一致；`--no-instruments` 是回到 v1.8 的排障开关。
+    devices_config: Path = paths.CONFIG_DIR / "devices.json"
+    instruments_enabled: bool = True
 
     @classmethod
     def from_args(cls, args: argparse.Namespace) -> "Config":
@@ -226,6 +231,10 @@ class Config:
         cfg.incremental_enabled = not args.no_incremental
         cfg.incremental_hour = getattr(args, "incremental_hour", 2)
         cfg.incremental_now = args.incremental_now
+        cfg.instruments_enabled = not getattr(args, "no_instruments", False)
+        cfg.devices_config = Path(
+            getattr(args, "devices_config", None)
+            or env.get("DEVICES_CONFIG", cfg.devices_config))
         return cfg
 
 
@@ -1734,6 +1743,23 @@ class Collector:
         self._note_anomaly("live", message)
         return False
 
+    def _publish_live(self, rows: list[dict[str, Any]]) -> None:
+        """发布实时快照。聚合器可用就走聚合器，任何异常回退单设备写入。
+
+        告警只打一次（`_agg_warned`）：聚合器长期不可用时不要每 5 秒刷一行，
+        恢复后清掉标志，下次故障再提示。
+        """
+        try:
+            import live_aggregator
+            live_aggregator.publish_rows(self.root, rows)
+            self._agg_warned = False
+            return
+        except Exception as exc:      # noqa: BLE001
+            if not getattr(self, "_agg_warned", False):
+                self._agg_warned = True
+                log(f"聚合器发布失败，回退单设备快照：{type(exc).__name__}", "WARN")
+        grid_live.write_snapshot(self.root, rows)
+
     def live_pass(self) -> bool:
         """写一份四通道实时快照。只读设备，不改变采集状态。
 
@@ -1759,7 +1785,7 @@ class Collector:
             return self._live_failed(f"{problem}，保留上一份快照")
         self._attach_alerts(rows)
         try:
-            grid_live.write_snapshot(self.root, rows)
+            self._publish_live(rows)
         except OSError as exc:
             # 写盘失败是磁盘的事，不是连接的 —— 只提示，不计异常轮。
             self._note_live_error(f"快照写入失败：{exc}")
@@ -1836,7 +1862,7 @@ class Collector:
         if not changed:
             return
         try:
-            grid_live.write_snapshot(self.root, merged)
+            self._publish_live(merged)
             # 记住这次状态：下一轮状态没再变就不重复写（数值仍是旧的，靠 valuesAt 区分）。
             self._last_live_rows = merged
         except OSError as exc:
@@ -2406,6 +2432,10 @@ def build_parser() -> argparse.ArgumentParser:
                    help="每天几点跑一轮增量读取（默认 2 点；失败每 30 分钟重试）")
     p.add_argument("--incremental-now", action="store_true",
                    help="立即手动跑一轮增量读取然后退出（验收 / 临时补拉用）")
+    p.add_argument("--no-instruments", action="store_true",
+                   help="不起多设备适配器（回到 v1.8：只采老 8 路；排障用）")
+    p.add_argument("--devices-config",
+                   help="设备注册表路径（默认 config/devices.json；缺失=只有老 8 路）")
     return p
 
 
@@ -2413,9 +2443,17 @@ def main() -> int:
     args = build_parser().parse_args()
     cfg = Config.from_args(args)
     collector = Collector(cfg)
+    runtime = None
     try:
+        # 多设备适配器（214 等）与主采集同进程、各自一线程一连接。
+        # --once / --incremental-now 是"跑一轮就退"的临时模式，不起常驻线程。
+        if not (cfg.once or cfg.incremental_now):
+            from instruments import start_runtime
+            runtime = start_runtime(cfg)
         return collector.run()
     finally:
+        if runtime is not None:
+            runtime.stop()
         # 进程要退出了：不管上一刻是 READY 还是 RECONNECTING，最后的状态都是 STOPPED
         # —— 已经没有“下一轮重连”了，日志不该留下一个会被误读成“还在恢复”的状态。
         collector.disconnect("服务退出")

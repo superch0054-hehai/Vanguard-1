@@ -77,6 +77,21 @@
     .gridpage .ch-foot .muted { color:#94a3b8 }
     .gridpage .foot { margin-top:24px; color:#64748b; font-size:12px; line-height:1.8 }
 
+    /* 214 分组：组头（单元名 + 在跑/停止/保护汇总 + 折叠开关）+ 该组的 8 卡。
+       #cards 在分组模式下改成块级容器，老页面（8 卡直挂）完全不受影响。 */
+    .gridpage .channels.grid-groups { display:block }
+    .gridpage .group { margin:0 0 26px }
+    .gridpage .group-head { display:flex; align-items:center; gap:12px; flex-wrap:wrap;
+      padding:10px 2px; border-bottom:1px solid #dbe3ea; margin:0 0 14px }
+    .gridpage .group-title { margin:0; font-size:16px; font-weight:600; color:#0f172a }
+    .gridpage .group-sum { margin-left:auto; display:flex; gap:10px; flex-wrap:wrap;
+      font-size:12px; color:#475569; white-space:nowrap }
+    .gridpage .group-sum b { color:#0f172a }
+    .gridpage .group-toggle { border:1px solid #cbd5e1; background:#fff; color:#475569;
+      border-radius:6px; padding:4px 10px; font-size:12px }
+    .gridpage .group-toggle:hover { border-color:#2563eb; color:#2563eb }
+    .gridpage .group[data-collapsed="1"] .channels { display:none }
+
     /* 状态 pill：颜色之外一定有文字 */
     .gridpage .pill, .gridmenu .pill { display:inline-flex; align-items:center; gap:5px;
       height:22px; padding:0 8px; border:1px solid #cbd5e1; border-radius:100px;
@@ -156,7 +171,7 @@
 <body class="gridpage">
   <main class="shell">
     <header>
-      <div><div class="eyebrow">BATTERYLAB / LIVE CONSOLE</div><h1>新威电池测试 · 通道总览</h1><p class="sub">八个通道，八个格子。采集器每 10 秒读取设备；右键任意通道卡打开控制菜单。</p></div>
+      <div><div class="eyebrow">BATTERYLAB / LIVE CONSOLE</div><h1>新威电池测试 · 通道总览</h1><p class="sub" id="sub">八个通道，八个格子。采集器每 10 秒读取设备；右键任意通道卡打开控制菜单。</p></div>
       <div class="header-right"><span class="pill" id="connection">连接中…</span><button class="refresh" id="refresh">立即刷新</button></div>
     </header>
     <div class="banner-bad" id="notice" role="status" aria-live="polite" hidden></div>
@@ -166,19 +181,33 @@
       <div class="stat"><span>警告 / 停止</span><strong id="warning">0</strong></div>
       <div class="stat"><span>异常 / 离线</span><strong id="error">0</strong></div>
     </section>
-    <div class="section-head"><h2>通道实时信息</h2><span class="hint" id="last-updated">8 路 · 每 10 秒读取一次采集器快照</span></div>
+    <div class="section-head"><h2>通道实时信息</h2><span class="hint" id="last-updated">正在读取采集器快照…</span></div>
     <div class="grid-mobile-note">控制请在桌面端操作：移动端不提供启动、停止和设备控制。</div>
     <section class="channels" id="cards" aria-label="电池通道列表"></section>
-    <div class="foot">绿：运行中 · 黄：暂停/已停止 · 灰：空闲/离线。右键通道卡打开控制菜单。</div>
+    <div class="foot" id="foot">绿：运行中 · 黄：暂停/已停止 · 灰：空闲/离线。右键通道卡打开控制菜单。</div>
   </main>
   <script>
     "use strict";
-    const channels = [
+    /* 老 8 路的字面量必须留在这里：`device_bts.py` 不注入配置时就用它。 */
+    const LEGACY_CHANNELS = [
       "27-188-10-1", "27-188-10-2", "27-188-10-3", "27-188-10-4",
       "27-188-10-5", "27-188-10-6", "27-188-10-7", "27-188-10-8"
     ];
+    /* 214 页由 `device_bts214.py` 在 body 最前面注入 window.__GRID_CONFIG__：
+       {instrument, refreshMs, control, groups:[{name, channels}]}。
+       没有注入 = 老 8 路（单组、无组名），渲染路径与今天完全一致。 */
+    const CFG = window.__GRID_CONFIG__ || {
+      instrument: null, refreshMs: 1000, control: true,
+      groups: [{name: null, channels: LEGACY_CHANNELS}]
+    };
+    const IS_FLAT = CFG.groups.length === 1 && CFG.groups[0].name === null;
+    const WATCH = new Set();
+    CFG.groups.forEach(function (g) {
+      (g.channels || []).forEach(function (ch) { WATCH.add(ch); });
+    });
+    const TOTAL_CHANNELS = WATCH.size;
     const REFRESH_MS = 1000;
-    let refreshMs = REFRESH_MS;
+    let refreshMs = Number(CFG.refreshMs) > 0 ? Number(CFG.refreshMs) : REFRESH_MS;
     const state = { entries: new Map(), busy: false, timer: null };
     const $ = id => document.getElementById(id);
     const txt = v => v === null || v === undefined || v === "" ? "—" : String(v);
@@ -411,21 +440,26 @@
       wrapper.dataset.test = item.testId || "";
       wrapper.tabIndex = 0;
       wrapper.setAttribute("aria-label",
-        short + "，" + meta.text + "。按回车或右键打开控制菜单");
+        CFG.control
+          ? short + "，" + meta.text + "。按回车或右键打开控制菜单"
+          : short + "，" + meta.text);
       if (ctlBusy.has(item.channel)) wrapper.setAttribute("aria-busy", "true");
 
       const head = addText(wrapper, "div", "", "ch-head");
       const idBox = addText(head, "div", "", "ch-id");
       addText(idBox, "b", short, "ch-name");
       addText(idBox, "span", meta.text, "pill " + meta.cls);
-      const more = document.createElement("button");
-      more.type = "button";
-      more.className = "ch-more";
-      more.setAttribute("aria-haspopup", "menu");
-      more.setAttribute("aria-expanded", "false");
-      more.setAttribute("aria-label", "打开 " + short + " 控制菜单");
-      more.innerHTML = '<span aria-hidden="true">⋯</span>';
-      head.appendChild(more);
+      // 214 页只读：control=false 时卡片上没有任何控制入口（无 ⋯、无右键菜单）。
+      if (CFG.control) {
+        const more = document.createElement("button");
+        more.type = "button";
+        more.className = "ch-more";
+        more.setAttribute("aria-haspopup", "menu");
+        more.setAttribute("aria-expanded", "false");
+        more.setAttribute("aria-label", "打开 " + short + " 控制菜单");
+        more.innerHTML = '<span aria-hidden="true">⋯</span>';
+        head.appendChild(more);
+      }
 
       const testId = item.testId === null || item.testId === undefined
                      ? "" : String(item.testId);
@@ -490,7 +524,7 @@
     function render() {
       const area = $("cards");
       area.replaceChildren();
-      channels.forEach(key => {
+      LEGACY_CHANNELS.forEach(key => {
         const item = state.entries.get(key) ||
           {channel: key, status: "offline", deviceStatus: "unknown"};
         const node = card(item);
@@ -500,22 +534,155 @@
       // 卡片重建会把菜单锚点换掉；把已打开的菜单重新锚到新节点上，
       // 而不是关掉——否则 1 秒轮询会让菜单最多只活一次刷新。
       reanchorControlMenu();
-      const states = channels.map(key => ctlState(state.entries.get(key)));
-      $("total").textContent = channels.length;
+      const states = LEGACY_CHANNELS.map(key => ctlState(state.entries.get(key)));
+      $("total").textContent = LEGACY_CHANNELS.length;
       $("running").textContent = states.filter(s => s === "running").length;
       $("warning").textContent =
         states.filter(s => s === "paused" || s === "stop").length;
       $("error").textContent = states.filter(s => s === "offline").length;
     }
 
+    /* ---------------- 分组渲染（214）：组头 + 增量更新 ----------------
+       80 张卡每 2 秒全量重建会丢焦点/点击，白费 DOM；这里只在
+       `state.entries` 里该通道用到的字段变化时才换那张卡，其余节点复用。 */
+    const groupNodes = [];
+    const STORE_KEY = "grid.groups." + (CFG.instrument || "legacy");
+
+    function collapsedMap() {
+      try {
+        const raw = window.localStorage && window.localStorage.getItem(STORE_KEY);
+        const parsed = raw ? JSON.parse(raw) : {};
+        return parsed && typeof parsed === "object" ? parsed : {};
+      } catch (e) { return {}; }
+    }
+    function saveCollapsed(map) {
+      try {
+        if (window.localStorage) {
+          window.localStorage.setItem(STORE_KEY, JSON.stringify(map));
+        }
+      } catch (e) { /* 隐私模式/配额满：折叠仍可用，只是记不住 */ }
+    }
+
+    function addGroup(g, index, collapsed) {
+      const area = $("cards");
+      const section = document.createElement("section");
+      section.className = "group";
+      section.dataset.group = String(index);
+      const head = document.createElement("div");
+      head.className = "group-head";
+      const title = document.createElement("h2");
+      title.className = "group-title";
+      title.textContent = g.name || ("第 " + (index + 1) + " 组");
+      const sum = document.createElement("span");
+      sum.className = "group-sum";
+      const toggle = document.createElement("button");
+      toggle.type = "button";
+      toggle.className = "group-toggle";
+      head.appendChild(title);
+      head.appendChild(sum);
+      head.appendChild(toggle);
+      const body = document.createElement("section");
+      body.className = "channels";
+      body.setAttribute("aria-label", title.textContent);
+      section.appendChild(head);
+      section.appendChild(body);
+      area.appendChild(section);
+      const key = g.name || String(index);
+      const setCollapsed = function (on) {
+        section.dataset.collapsed = on ? "1" : "0";
+        toggle.textContent = on ? "展开" : "收起";
+        toggle.setAttribute("aria-expanded", on ? "false" : "true");
+        const map = collapsedMap();
+        map[key] = !!on;
+        saveCollapsed(map);
+      };
+      toggle.addEventListener("click", function () {
+        setCollapsed(section.dataset.collapsed !== "1");
+      });
+      setCollapsed(!!collapsed[key]);
+      return {cfg: g, section: section, sum: sum, toggle: toggle,
+              body: body, cards: new Map(), sumSig: ""};
+    }
+
+    function groupSummary(chs) {
+      let running = 0, stopped = 0, protect = 0;
+      chs.forEach(function (key) {
+        const item = state.entries.get(key);
+        if (!item || item.status === "offline") return;
+        const s = String(item.deviceStatus || "").toLowerCase();
+        if (s === "working") running += 1;
+        else if (s === "protect") protect += 1;
+        else if (s === "stop" || s === "finish") stopped += 1;
+      });
+      return "在跑 " + running + " · 停止 " + stopped + " · 保护 " + protect;
+    }
+
+    /* 一张卡用到的字段全在这里；与上次相同就复用旧节点。 */
+    function cardSig(item) {
+      return JSON.stringify([
+        ctlState(item), txt(item.testId), txt(item.stepType), txt(item.stepTimeS),
+        value(item.volt), value(item.cap), txt(item.soh), txt(item.cycleId),
+        txt(item.message), Array.isArray(item.alerts) ? item.alerts : [],
+        txt(item.valuesAt || item.updateAt), ctlText.get(item.channel) || "",
+        ctlBusy.has(item.channel) ? 1 : 0
+      ]);
+    }
+
+    function ensureGroups() {
+      if (groupNodes.length) return;
+      const area = $("cards");
+      area.replaceChildren();
+      area.classList.add("grid-groups");
+      const collapsed = collapsedMap();
+      CFG.groups.forEach(function (g, index) {
+        groupNodes.push(addGroup(g, index, collapsed));
+      });
+    }
+
+    function renderGrouped() {
+      ensureGroups();
+      groupNodes.forEach(function (g) {
+        g.cfg.channels.forEach(function (key) {
+          const item = state.entries.get(key) ||
+            {channel: key, status: "offline", deviceStatus: "unknown"};
+          const sig = cardSig(item);
+          const rec = g.cards.get(key);
+          if (rec && rec.sig === sig) return;
+          const node = card(item);
+          bindCardMenu(node);
+          if (rec && rec.node.parentNode === g.body) rec.node.replaceWith(node);
+          else g.body.appendChild(node);
+          g.cards.set(key, {node: node, sig: sig});
+        });
+        const summary = groupSummary(g.cfg.channels);
+        if (summary !== g.sumSig) { g.sum.textContent = summary; g.sumSig = summary; }
+      });
+      const states = Array.from(WATCH).map(function (key) {
+        return ctlState(state.entries.get(key));
+      });
+      $("total").textContent = TOTAL_CHANNELS;
+      $("running").textContent = states.filter(function (s) { return s === "running"; }).length;
+      $("warning").textContent = states.filter(function (s) {
+        return s === "paused" || s === "stop";
+      }).length;
+      $("error").textContent = states.filter(function (s) { return s === "offline"; }).length;
+      reanchorControlMenu();
+    }
+
+    function renderAll() {
+      if (IS_FLAT) render(); else renderGrouped();
+    }
+
     async function refresh() {
       if (state.busy) return;
       state.busy = true;
       try {
-        const response = await fetch("/neware/grid/api/battery-list", {cache:"no-store"});
+        let url = "/neware/grid/api/battery-list";
+        if (CFG.instrument) url += "?instrument=" + encodeURIComponent(CFG.instrument);
+        const response = await fetch(url, {cache:"no-store"});
         if (!response.ok) throw new Error("HTTP " + response.status);
         const list = await response.json();
-        state.entries = new Map(list.filter(item=>channels.includes(item.channel))
+        state.entries = new Map(list.filter(item=>WATCH.has(item.channel))
                                    .map(item=>[item.channel,item]));
         const stale = list.length > 0 && list.every(item => item.stale);
         const root = document.querySelector(".gridpage");
@@ -527,7 +694,7 @@
           return n + ((item.alerts || []).length);
         }, 0);
         const lu = $("last-updated");
-        lu.textContent = "8 路 · 每 " +
+        lu.textContent = TOTAL_CHANNELS + " 路 · 每 " +
           Math.max(1, Math.round(refreshMs / 1000)) + " 秒读取采集器快照" +
           (alertCount ? " · 告警 " + alertCount : "");
         if (snap) {
@@ -543,9 +710,9 @@
         notice.textContent = stale
           ? (list[0].message || "采集器忙：最近一次快照已超过 30 秒，数值可能不是最新。")
           : "";
-        render();
+        renderAll();
       } catch(e) {
-        state.entries = new Map(); render();
+        state.entries = new Map(); renderAll();
         const root = document.querySelector(".gridpage");
         if (root) root.classList.remove("is-stale");
         $("connection").textContent = "连接失败";
@@ -1030,9 +1197,11 @@
     }
 
     $("refresh").onclick = refresh;
-    initControlMenu();
+    if (CFG.control) initControlMenu();
 
     async function initRefreshMs() {
+      // 注入配置的页面以 CFG.refreshMs 为准（214 = 2 秒）；老页面仍问后端。
+      if (CFG.instrument) return;
       try {
         const r = await fetch("/neware/grid/api/config", {cache: "no-store"});
         if (r.ok) {
@@ -1055,11 +1224,30 @@
       }
     });
 
+    // 与“8 路”有关的文案按通道总数生成；214 页不出现控制入口的提示。
+    function applyCopy() {
+      $("last-updated").textContent = TOTAL_CHANNELS + " 路 · 每 " +
+        Math.max(1, Math.round(refreshMs / 1000)) + " 秒读取采集器快照";
+      if (IS_FLAT) return;
+      const sub = $("sub");
+      if (sub) {
+        sub.textContent = TOTAL_CHANNELS + " 个通道，按 " + CFG.groups.length +
+          " 个单元分组。采集器定时读取设备；本页只读。";
+      }
+      const foot = $("foot");
+      if (foot) {
+        foot.textContent = CFG.control
+          ? "绿：运行中 · 黄：暂停/已停止 · 灰：空闲/离线。右键通道卡打开控制菜单。"
+          : "绿：运行中 · 黄：暂停/已停止 · 灰：空闲/离线。本页只读，不提供控制入口。";
+      }
+    }
+
     async function init() {
-      render();
+      applyCopy();
+      renderAll();
       await initRefreshMs();
       await refresh();
-      ctlInit();
+      if (CFG.control) ctlInit();
       startTimer();
       setInterval(tickAges, 1000);
     }

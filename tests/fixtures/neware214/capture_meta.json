@@ -1,0 +1,28 @@
+{
+ "captured_at": "2026-11-25T17:08:00",
+ "host": "10.201.38.28",
+ "port": 502,
+ "timings": {
+  "getdevinfo": 0.015,
+  "getchlstatus": 0.026,
+  "inquire": 0.118,
+  "inquiredf": 16.59
+ },
+ "rows": {
+  "getchlstatus": 80,
+  "inquire": 80,
+  "inquiredf": 80
+ },
+ "barcodes_present": 0,
+ "not_called": [
+  "start",
+  "stop",
+  "reset",
+  "light",
+  "clearflag",
+  "resetalarm",
+  "setpause",
+  "goto",
+  "continue"
+ ]
+}

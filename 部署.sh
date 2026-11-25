@@ -68,8 +68,16 @@ done
 
 # ── 清单（显式；app 下所有 .py、tests 下所有 selftest + bootstrap） ───────────
 APP_PY="$(ls app/*.py 2>/dev/null)"
+# 子目录模块（如 app/adapters/）：上面的 ls app/*.py 收不到子目录，必须单独 find，
+# 否则盒子上 import 失败，而 --check 还会报“两边一致”。
+APP_ADAPTERS="$(find app/adapters -name '*.py' 2>/dev/null | sort)"
 TESTS="$(ls tests/_bootstrap.py tests/selftest*.py 2>/dev/null)"
-TEST_FIXTURES="$(ls tests/fixtures/*.xml 2>/dev/null)"
+# 夹具除 .xml 外还有 .json（grid_live v1 冻结基线），盒子上的自检要读它。
+TEST_FIXTURES="$(ls tests/fixtures/*.xml tests/fixtures/*.json 2>/dev/null)"
+# 按设备分目录的夹具放子目录：同名文件将来会有多台设备，不能平铺到 fixtures/ 根。
+TEST_FIXTURES_214="$(find tests/fixtures/neware214 -type f 2>/dev/null | sort)"
+# config/ 以前从不部署。devices.json 不含密钥，但盒子没有它就只能看到老 8 路。
+CONFIG_FILES="$(ls config/devices.json 2>/dev/null)"
 SCRIPTS="$(ls scripts/*.sh 2>/dev/null)"
 ASSETS="$(ls assets/echarts.min.js assets/battery_grid_web.html 2>/dev/null)"
 # v2 整站前端：页面模块（app/ui/**/*.py）和静态资源（assets/ui/*）。
@@ -106,7 +114,7 @@ fi
 # ── 1. 清点 ─────────────────────────────────────────────────────────────────
 step "1. 清点要部署的文件"
 missing=""
-for f in $APP_PY $APP_UI $TESTS $TEST_FIXTURES $SCRIPTS $ASSETS $ASSETS_UI $ROOT_FILES; do [ -f "$f" ] || missing="$missing $f"; done
+for f in $APP_PY $APP_ADAPTERS $APP_UI $TESTS $TEST_FIXTURES $TEST_FIXTURES_214 $CONFIG_FILES $SCRIPTS $ASSETS $ASSETS_UI $ROOT_FILES; do [ -f "$f" ] || missing="$missing $f"; done
 [ -d scaffold ] || die "缺少 scaffold/"
 [ -d model_ops ] || die "缺少 model_ops/"
 [ -d donghua ] || die "缺少 donghua/"
@@ -153,8 +161,11 @@ remote_hash_batch() {
 build_pairs() {
   local f
   for f in $APP_PY; do [ -f "$f" ] && printf '%s\t%s\t%s\n' "$f" "$APP/${f##*/}" "app/${f##*/}"; done
+  for f in $APP_ADAPTERS; do [ -f "$f" ] && printf '%s\t%s\t%s\n' "$f" "$APP/adapters/${f##*/}" "app/adapters/${f##*/}"; done
   for f in $TESTS; do [ -f "$f" ] && printf '%s\t%s\t%s\n' "$f" "$TESTS_DIR/${f##*/}" "tests/${f##*/}"; done
   for f in $TEST_FIXTURES; do [ -f "$f" ] && printf '%s\t%s\t%s\n' "$f" "$TESTS_DIR/fixtures/${f##*/}" "tests/fixtures/${f##*/}"; done
+  for f in $TEST_FIXTURES_214; do [ -f "$f" ] && printf '%s\t%s\t%s\n' "$f" "$TESTS_DIR/fixtures/neware214/${f##*/}" "tests/fixtures/neware214/${f##*/}"; done
+  for f in $CONFIG_FILES; do [ -f "$f" ] && printf '%s\t%s\t%s\n' "$f" "$CONFIG_DIR/${f##*/}" "config/${f##*/}"; done
   for f in $SCRIPTS; do [ -f "$f" ] && printf '%s\t%s\t%s\n' "$f" "$SCRIPTS_DIR/${f##*/}" "scripts/${f##*/}"; done
   for f in $ASSETS; do [ -f "$f" ] && printf '%s\t%s\t%s\n' "$f" "$ASSETS_DIR/${f##*/}" "assets/${f##*/}"; done
   for f in $APP_UI; do [ -f "$f" ] && printf '%s\t%s\t%s\n' "$f" "$APP/ui/${f#app/ui/}" "app/ui/${f#app/ui/}"; done
@@ -233,7 +244,7 @@ step "3. 脏树闸"
 if [ "$DIRTY_OK" = "1" ]; then
   echo "  ⏭ --dirty-ok：跳过检查"
 elif git rev-parse --git-dir >/dev/null 2>&1; then
-  DIRTY="$(git status --porcelain -- VERSION app/*.py app/ui tests scripts scaffold model_ops donghua \
+  DIRTY="$(git status --porcelain -- VERSION app/*.py app/adapters app/ui tests scripts scaffold model_ops donghua config \
            assets/echarts.min.js assets/battery_grid_web.html assets/ui 2>/dev/null)"
   if [ -n "$DIRTY" ]; then
     printf '%s\n' "$DIRTY" | head -12 | sed 's/^/    /'
@@ -247,10 +258,13 @@ fi
 # ── 4. 备份盒子上将被覆盖的文件 ────────────────────────────────────────────
 step "4. 备份盒子上将被覆盖的文件 → $BK"
 {
-  echo "mkdir -p '$BK/app' '$BK/app/ui' '$BK/assets' '$BK/assets/ui' '$BK/tests' '$BK/tests/fixtures' '$BK/scripts' '$BK/报告工具' '$BK/脚手架' '$BK/model_ops' '$BK/donghua' '$BK/legacy_flat'"
+  echo "mkdir -p '$BK/app' '$BK/app/ui' '$BK/app/adapters' '$BK/config' '$BK/assets' '$BK/assets/ui' '$BK/tests' '$BK/tests/fixtures' '$BK/tests/fixtures/neware214' '$BK/scripts' '$BK/报告工具' '$BK/脚手架' '$BK/model_ops' '$BK/donghua' '$BK/legacy_flat'"
   for f in $APP_PY; do echo "[ -f '$APP/$(basename "$f")' ] && cp -a '$APP/$(basename "$f")' '$BK/app/'"; done
   for f in $TESTS; do echo "[ -f '$TESTS_DIR/$(basename "$f")' ] && cp -a '$TESTS_DIR/$(basename "$f")' '$BK/tests/'"; done
   for f in $TEST_FIXTURES; do echo "[ -f '$TESTS_DIR/fixtures/$(basename "$f")' ] && cp -a '$TESTS_DIR/fixtures/$(basename "$f")' '$BK/tests/fixtures/'"; done
+  for f in $TEST_FIXTURES_214; do echo "[ -f '$TESTS_DIR/fixtures/neware214/$(basename "$f")' ] && cp -a '$TESTS_DIR/fixtures/neware214/$(basename "$f")' '$BK/tests/fixtures/neware214/'"; done
+  for f in $APP_ADAPTERS; do echo "[ -f '$APP/adapters/$(basename "$f")' ] && cp -a '$APP/adapters/$(basename "$f")' '$BK/app/adapters/'"; done
+  for f in $CONFIG_FILES; do echo "[ -f '$CONFIG_DIR/$(basename "$f")' ] && cp -a '$CONFIG_DIR/$(basename "$f")' '$BK/config/'"; done
   for f in $SCRIPTS; do echo "[ -f '$SCRIPTS_DIR/$(basename "$f")' ] && cp -a '$SCRIPTS_DIR/$(basename "$f")' '$BK/scripts/'"; done
   for f in $ASSETS; do echo "[ -f '$ASSETS_DIR/$(basename "$f")' ] && cp -a '$ASSETS_DIR/$(basename "$f")' '$BK/assets/'"; done
   for f in $SHARE_TOOLS_PY; do echo "[ -f '$TOOLS/$(basename "$f")' ] && cp -a '$TOOLS/$(basename "$f")' '$BK/报告工具/'"; done
@@ -275,7 +289,7 @@ fi"
 
 # ── 5. 传文件（只传变更） ───────────────────────────────────────────────────
 step "5. 传文件（只传变更）"
-ssh "$BOX" "mkdir -p '$APP' '$APP/ui' '$APP/ui/pages' '$TESTS_DIR' '$TESTS_DIR/fixtures' '$SCRIPTS_DIR' '$ASSETS_DIR' '$ASSETS_DIR/ui' '$CONFIG_DIR' '$RUNTIME_DIR/data' '$RUNTIME_DIR/logs' '$RUNTIME_DIR/state' '$RUNTIME_DIR/run' '$RUNTIME_DIR/backups' '$VENDOR_DIR' '$SCAFFOLD_DIR' '$OPS_DIR' '$DONGHUA_DIR' '$TOOLS' '$SHARE_SCAFFOLD'"
+ssh "$BOX" "mkdir -p '$APP' '$APP/ui' '$APP/ui/pages' '$APP/adapters' '$TESTS_DIR' '$TESTS_DIR/fixtures' '$TESTS_DIR/fixtures/neware214' '$SCRIPTS_DIR' '$ASSETS_DIR' '$ASSETS_DIR/ui' '$CONFIG_DIR' '$RUNTIME_DIR/data' '$RUNTIME_DIR/logs' '$RUNTIME_DIR/state' '$RUNTIME_DIR/run' '$RUNTIME_DIR/backups' '$VENDOR_DIR' '$SCAFFOLD_DIR' '$OPS_DIR' '$DONGHUA_DIR' '$TOOLS' '$SHARE_SCAFFOLD'"
 
 up_app="$(chg_files "$APP" $APP_PY)"
 up_tests="$(chg_files "$TESTS_DIR" $TESTS)"
