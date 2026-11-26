@@ -22,7 +22,8 @@ NAV_TREE = [
         {"label": "东华", "href": "/neware/devices/dh"},
     ]},
     {"key": "datasets", "label": "数据集", "icon": "folder", "children": [
-        {"label": "新威", "href": "/neware/datasets/neware"},
+        {"label": "新威 8 通道", "href": "/neware/datasets/neware"},
+        {"label": "新威 214（80 通道）", "href": "/neware/datasets/neware214"},
         {"label": "东华", "href": "/neware/datasets/donghua"},
     ]},
     {"key": "reports", "label": "报告", "icon": "report", "children": [
@@ -133,7 +134,8 @@ def search_dialog() -> str:
         ("设备 · 新威", "/neware/devices/bts", "BTS 八通道"),
         ("设备 · 新威 214", "/neware/devices/bts214", "BTS 80 通道 · 10 个单元"),
         ("设备 · 东华", "/neware/devices/dh", "DH7006B 电化学表征"),
-        ("数据集 · 新威", "/neware/datasets/neware", "全部采集数据"),
+        ("数据集 · 新威 8 通道", "/neware/datasets/neware", "老设备 27-188-* 的采集数据"),
+        ("数据集 · 新威 214", "/neware/datasets/neware214", "80 通道设备的归档数据（本期通常为空）"),
         ("数据集 · 东华", "/neware/datasets/donghua", "CV / EIS / LSV 目录"),
         ("报告 · 新威", "/neware/reports", "已生成的 SOH 报告"),
         ("报告 · 东华", "/neware/reports/donghua", "表征报告任务"),

@@ -98,6 +98,9 @@ def main() -> int:
             ("/neware/devices/bts214", "\"instrument\": \"neware_bts_214\""),
             ("/neware/devices/dh", "东华 · 运行台"),
             ("/neware/datasets/neware", "全部数据集"),
+            ("/neware/datasets/neware", "新威 8 通道"),
+            ("/neware/datasets/neware214", "新威 214"),
+            ("/neware/datasets/neware214", "本期没有数据集"),
             ("/neware/datasets/donghua", "数据集 · 东华"),
             ("/ui-preview", "UI 预览"),
         ]

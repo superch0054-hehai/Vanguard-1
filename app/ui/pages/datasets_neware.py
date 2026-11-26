@@ -1,4 +1,7 @@
-"""数据集 / 新威：全部采集数据的列表页。"""
+"""数据集 / 新威 8 通道：只列老设备（27-188-*）的采集数据。
+
+214 的数据集在 `/neware/datasets/neware214`（独立板块），两边不混。
+"""
 
 from __future__ import annotations
 
@@ -7,6 +10,8 @@ from pathlib import Path
 from .. import components as c
 from .. import layout
 from .. import view_models as vm
+
+INSTRUMENT_ID = "neware_bts_188"
 
 
 def _pct(value) -> str:
@@ -27,8 +32,8 @@ def _cycles(rec: dict) -> str:
 
 
 def render(root: Path, share_dir=None) -> bytes:
-    rows_data = sorted(vm.manifest(root), key=lambda r: str(r.get("collected_at") or ""),
-                       reverse=True)
+    rows_data = sorted(vm.manifest_for(root, INSTRUMENT_ID),
+                       key=lambda r: str(r.get("collected_at") or ""), reverse=True)
     if rows_data:
         rows = []
         for rec in rows_data:
@@ -57,7 +62,7 @@ def render(root: Path, share_dir=None) -> bytes:
     actions = (c.btn("分析工作台", "/neware/analysis", attrs='target="_blank" rel="noopener"')
                + c.btn("去设备", "/neware/devices/bts", "primary"))
     body = f"""
-{c.page_head("数据集 · 新威", "只读界面：全部采集数据只读，不会对测试机发命令；点一行看逐圈曲线和工步", actions)}
+{c.page_head("数据集 · 新威 8 通道", "只读界面：老设备（27-188-*）的采集数据只读，不会对测试机发命令；点一行看逐圈曲线和工步", actions)}
 <div class="section-head"><h2>全部数据集</h2><span class="count">{len(rows_data)} 个</span></div>
 {table}"""
-    return layout.page(root, "数据集 · 新威", body, "/neware/datasets/neware")
+    return layout.page(root, "数据集 · 新威 8 通道", body, "/neware/datasets/neware")

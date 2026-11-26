@@ -1791,6 +1791,10 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/neware/datasets/neware":
             from ui.pages import datasets_neware
             self._send(datasets_neware.render(Path(self.data_dir), self.share_dir))
+        elif path == "/neware/datasets/neware214":
+            # 214 是独立板块：只列 27-214-* 的归档数据（本期 collect=none，通常为空）。
+            from ui.pages import datasets_neware214
+            self._send(datasets_neware214.render(Path(self.data_dir), self.share_dir))
         elif path == "/neware/datasets/donghua":
             from ui.pages import datasets_donghua
             cat = _donghua_json("/api/catalog")

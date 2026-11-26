@@ -48,6 +48,41 @@ def manifest(root: Path) -> list[dict]:
         return []
 
 
+LEGACY_INSTRUMENT_ID = "neware_bts_188"
+
+
+def instrument_id_of(rec: dict) -> str:
+    """这条 manifest 记录属于哪台设备。
+
+    优先 `rec["instrument_id"]`（S2 建桶时会写进来）；没有就按 `devid` 查注册表；
+    注册表也读不到时按约定 `neware_bts_<devid>` 兜底 —— **不许**把不认识的设备
+    一律算成老 8 路，那样 214 的数据会出现在 8 通道的列表里。
+    """
+    explicit = str(rec.get("instrument_id") or "").strip()
+    if explicit:
+        return explicit
+    try:
+        devid = int(rec.get("devid"))
+    except (TypeError, ValueError):
+        return LEGACY_INSTRUMENT_ID
+    try:
+        import instruments
+        import paths
+        registry = Path(paths.CONFIG_DIR) / "devices.json"
+        for spec in instruments.load_registry(registry):
+            if spec.devid == devid:
+                return spec.instrument_id
+    except Exception:      # noqa: BLE001 —— 注册表坏了也不能把数据归错设备
+        pass
+    return f"neware_bts_{devid}"
+
+
+def manifest_for(root: Path, instrument_id: str) -> list[dict]:
+    """只取某台设备的数据集。两台设备的列表页各看各的，不混在一起。"""
+    return [rec for rec in manifest(root)
+            if instrument_id_of(rec) == instrument_id]
+
+
 def status(root: Path) -> dict:
     try:
         return _console().load_status(Path(root))

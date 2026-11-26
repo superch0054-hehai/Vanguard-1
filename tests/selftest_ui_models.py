@@ -115,6 +115,36 @@ def main() -> int:
     check(vm.derive_experiments(empty) == [], "空目录不抛异常")
     check(vm.today(empty, None)["datasets"] == 0, "空目录今天页可读")
 
+    # ---- 数据集按设备分板块（2026-11-26）-------------------------------
+    split = TMP / "ui_models_split"
+    if split.exists():
+        shutil.rmtree(split)
+    split.mkdir(parents=True)
+    recs = [
+        {"channel": "27-188-10-1", "devid": 188, "testid": "1"},
+        {"channel": "27-214-1-1", "devid": 214, "testid": "332"},
+        # 老记录没有 devid：按老规矩算 8 通道，不能算丢
+        {"channel": "27-188-10-2", "testid": "2"},
+    ]
+    (split / "manifest.jsonl").write_text(
+        "\n".join(json.dumps(r, ensure_ascii=False) for r in recs) + "\n",
+        encoding="utf-8")
+    legacy = vm.manifest_for(split, "neware_bts_188")
+    modern = vm.manifest_for(split, "neware_bts_214")
+    check([r["channel"] for r in legacy] == ["27-188-10-1", "27-188-10-2"],
+          "8 通道板块只含 188（含没有 devid 的老记录）",
+          str([r["channel"] for r in legacy]))
+    check([r["channel"] for r in modern] == ["27-214-1-1"],
+          "214 板块只含 214，不混入老设备数据",
+          str([r["channel"] for r in modern]))
+    check(vm.instrument_id_of({"channel": "27-214-2-3", "devid": 214})
+          == "neware_bts_214", "devid=214 归 214")
+    check(vm.instrument_id_of({"channel": "x", "instrument_id": "neware_bts_999"})
+          == "neware_bts_999", "显式 instrument_id 优先于 devid")
+    check(vm.instrument_id_of({"channel": "27-1-1-1", "devid": 999})
+          == "neware_bts_999",
+          "不认识的 devid 不硬塞进 8 通道（按 neware_bts_<devid> 归）")
+
     print("-" * 50)
     print(f"通过 {COUNT - len(FAILS)} 项，失败 {len(FAILS)} 项")
     return 1 if FAILS else 0
