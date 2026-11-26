@@ -321,6 +321,9 @@ class NewareStreamAdapter:
         rows: list[dict[str, Any]] = []
         with self._lock:
             cached = dict(self._testid_cache)
+        # 与 grid_live.build_snapshot 用**同一个** manifest 索引：214 本期
+        # collect=none，没有桶 → hasDataset 全 False，页面不会给“分析 →”。
+        dataset_keys = grid_live._manifest_index(self.data_dir)["keys"]
         for key in self._channels:
             row = grid_live.empty_snapshot(key)
             row["instrument_id"] = self.spec.instrument_id
@@ -337,6 +340,9 @@ class NewareStreamAdapter:
 
             testid = cached.get(key)
             row["testId"] = testid
+            row["hasDataset"] = bool(
+                testid is not None and str(testid) != ""
+                and (str(key), str(testid)) in dataset_keys)
             row["soh"] = grid_live.current_soh(self.data_dir, key, testid)
 
             item = live.get(key)

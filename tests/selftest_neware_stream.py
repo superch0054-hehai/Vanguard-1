@@ -16,6 +16,7 @@
 * `rows()` 返回副本，改返回值不影响内部状态。
 """
 
+import json
 import re
 import tempfile
 import unittest
@@ -361,6 +362,35 @@ class NewareStreamAdapterTests(unittest.TestCase):
         rows = adapter.rows()
         self.assertEqual(len(rows), 80)
         self.assertTrue(all(row["barcode"] is None for row in rows))
+
+    # -- hasDataset：214 本期 collect=none，一个桶都没有 --------------------
+
+    def test_collect_none_rows_have_no_dataset(self):
+        adapter = self.build(clock=lambda: 0.0)
+        adapter.tick()
+        rows = adapter.rows()
+        self.assertEqual(len(rows), 80)
+        self.assertTrue(all(row["hasDataset"] is False for row in rows),
+                        "没有 manifest 桶 → 80 行 hasDataset 全 False")
+        self.assertTrue(all(isinstance(row["hasDataset"], bool) for row in rows))
+
+    def test_has_dataset_reuses_grid_live_manifest_index(self):
+        # 夹具里 27-214-1-1 的 testid 是 332（与生产复现的 key 一致）。
+        (self.data_dir / "manifest.jsonl").write_text(
+            json.dumps({"channel": "27-214-1-1", "testid": "332",
+                        "soh": {"available": True,
+                                "capacity_retention_pct": 88}}) + "\n",
+            encoding="utf-8")
+        adapter = self.build(clock=lambda: 0.0)
+        adapter.tick()          # 第一 tick 补查 testid，行里还没有缓存
+        adapter.tick()          # 第二 tick 才用上缓存的 1-1→332
+        rows = adapter.rows()
+        self.assertEqual(rows[0]["channel"], "27-214-1-1")
+        self.assertIs(rows[0]["hasDataset"], True,
+                      "manifest 有 (27-214-1-1, 332) → True")
+        self.assertEqual(rows[0]["soh"], 88.0)
+        self.assertTrue(all(row["hasDataset"] is False for row in rows[1:]),
+                        "其它通道没有桶 → False")
 
     # -- rows() 是副本 ------------------------------------------------------
 

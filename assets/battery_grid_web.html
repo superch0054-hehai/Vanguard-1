@@ -511,10 +511,18 @@
       const ageSpan = addText(foot, "span", ageText(ageAt), "ch-age");
       if (ageAt) ageSpan.dataset.at = ageAt;
       if (testId) {
-        const link = document.createElement("a");
-        link.href = "/neware/analysis?ds=" + encodeURIComponent(item.channel + "|" + testId);
-        link.textContent = "分析 →";
-        foot.appendChild(link);
+        // 没有桶（214 本期 collect=none，或 8 路测试还没建桶）就**不给链接**：
+        // 分析页收到不存在的 ds 会打开空状态，而不是拿别人的数据顶替。
+        // 老快照没有 hasDataset 字段 → 按 true 处理，行为与以前一致。
+        if (item.hasDataset === false) {
+          const none = addText(foot, "span", "无数据集", "muted");
+          none.setAttribute("title", "该通道本期只实时看，未建数据集");
+        } else {
+          const link = document.createElement("a");
+          link.href = "/neware/analysis?ds=" + encodeURIComponent(item.channel + "|" + testId);
+          link.textContent = "分析 →";
+          foot.appendChild(link);
+        }
       } else {
         addText(foot, "span", st === "offline" ? "采集器没读到" : "等待启动", "muted");
       }

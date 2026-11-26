@@ -27,6 +27,7 @@ from pathlib import Path
 
 import ui_ai
 from ui import layout as ui_layout
+from ui import view_models as vm
 from figures import cycles_of, load_steps
 from probe import RETENTION_BASELINE_CYCLE, bucket_finished
 
@@ -424,7 +425,13 @@ def render_analysis(data_dir: Path, ds: str = "", cmp: str = "") -> bytes:
         return _empty_page(root)
 
     by_key = {_key(r): r for r in recs}
-    main_rec = by_key.get(str(ds or "").strip()) or recs[0]
+    key = str(ds or "").strip()
+    # ★ 2026-11-26 生产事故：ds 找不到时静默退回 recs[0]，214 的链接打开了
+    #   188 的 10-1/t282 —— 用户看到的不是自己点的那份数据。明确给了却不存在
+    #   就渲染空状态，**绝不**拿别人的数据集顶替；只有没给 ds 才默认第一份。
+    if key and key not in by_key:
+        return _missing_dataset(root, key, recs)
+    main_rec = by_key.get(key) or recs[0]
     main_key = _key(main_rec)
     cmp_rec = by_key.get(str(cmp or "").strip())
     if cmp_rec is not None and _key(cmp_rec) == main_key:
@@ -461,6 +468,41 @@ def _empty_page(root: Path) -> bytes:
         '<h1>还没有可分析的数据集</h1>'
         '<p>当前数据目录里没有带工步层（steps.csv）的数据集。'
         '等采集完成一轮之后再来，或先到数据集页确认采集是否正常。</p>'
+        '<p><a class="an-btn" href="/neware/datasets/neware">打开数据集页</a></p>'
+        '</section></div>'
+    )
+    return ui_layout.page(root, "数据分析工作台", body,
+                          "/neware/datasets/neware", extra_css=ui_ai.ANALYSIS_CSS)
+
+
+def _missing_dataset(root: Path, missing_key: str, recs: list[dict]) -> bytes:
+    """`ds` 明确给了但不存在时的空状态：**绝不**换成别的数据集。
+
+    页面不读任何桶、不嵌 DATA 载荷，只原样显示缺失的 key 和最多 20 个候选入口
+    —— 静默降级会让用户把别人的曲线当成自己的（2026-11-26 生产事故）。
+    214 本期 `collect=none`，一个桶都没有，额外写一句说明免得反复点。
+    """
+    # 候选入口用正常的 `analysis_href`（`-` 就写 `-`）。曾经为了"源码里不出现
+    # 别的通道串"把 `-` 编码成 `%2D`，那是为了讨好断言而写的代码 —— 撤掉：
+    # 这一页出现别的数据集的名字是**正常的**（它们就是可选入口），
+    # 要防的是"把别人的数据画出来"，不是"名字出现"。
+    links = [
+        f'<a class="an-link" href="{_esc(vm.analysis_href(rec))}">'
+        f'{_esc(vm.dataset_name(rec))}</a>'
+        for rec in recs[:20]
+    ]
+    choices = ("<p>可选数据集：" + " · ".join(links) + "</p>") if links else ""
+    note_214 = ""
+    if missing_key.startswith("27-214-"):
+        note_214 = ("<p>214 本期只实时看、不建数据集"
+                    "（S2 白名单建桶后才会出现）。</p>")
+    body = (
+        '<div class="analysis-page"><section class="an-empty-box">'
+        '<h1>没有这份数据集</h1>'
+        f'<p>请求的数据集 <code>{_esc(missing_key)}</code> 不在当前数据目录里。'
+        '为避免看错数据，这里不会自动换成别的数据集。</p>'
+        f'{note_214}'
+        f'{choices}'
         '<p><a class="an-btn" href="/neware/datasets/neware">打开数据集页</a></p>'
         '</section></div>'
     )

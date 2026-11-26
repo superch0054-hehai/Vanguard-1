@@ -944,6 +944,15 @@ const COLLECT_LEGACY = `JSON.stringify((function () {
     total: nodes.length,
     chs: nodes.map(function (n) { return n.dataset.ch; }),
     text0: nodes[0].textContent,
+    cardLinks: nodes.map(function (n) {
+      return Array.from(n.querySelectorAll('a')).filter(function (a) {
+        return String(a.href || '').indexOf('/neware/analysis') >= 0;
+      }).length;
+    }),
+    noDsTitle: (function () {
+      const n = nodes[0].querySelector('.muted');
+      return n ? (n.getAttribute('title') || '') : '';
+    })(),
     more: document.querySelectorAll('.ch-more').length,
     menus: document.querySelectorAll('.gridmenu').length,
     modals: document.querySelectorAll('.gridmodal').length,
@@ -1114,6 +1123,29 @@ class GridConfigRenderTests(unittest.TestCase):
         self.assertEqual(got["intervals"], [1000, 1000])
         self.assertEqual([url for url in got["urls"] if "battery-list" in url],
                          ["/neware/grid/api/battery-list"])
+
+    def test_card_without_dataset_has_no_analysis_link(self):
+        """hasDataset=false → 卡片不生成“分析 →”，改显示灰色“无数据集”。"""
+        legacy = [f"27-188-10-{i}" for i in range(1, 9)]
+        rows = [self._row(ch) for ch in legacy]
+        rows[0]["hasDataset"] = False
+        got = self._run("legacy", rows)
+        self.assertEqual(got["cardLinks"][0], 0,
+                         "无数据集的卡上不允许有分析链接")
+        self.assertEqual(got["cardLinks"][1:], [1] * 7,
+                         "有数据集的其它卡仍各有一个分析链接")
+        self.assertIn("无数据集", got["text0"])
+        self.assertNotIn("分析 →", got["text0"])
+        self.assertEqual(got["noDsTitle"], "该通道本期只实时看，未建数据集")
+
+    def test_missing_has_dataset_keeps_analysis_link(self):
+        """老快照没有 hasDataset 字段 → 按 true 处理，行为与今天一致。"""
+        legacy = [f"27-188-10-{i}" for i in range(1, 9)]
+        rows = [self._row(ch) for ch in legacy]
+        self.assertTrue(all("hasDataset" not in row for row in rows))
+        got = self._run("legacy", rows)
+        self.assertEqual(got["cardLinks"], [1] * 8)
+        self.assertIn("分析 →", got["text0"])
 
     def test_214_page_injects_config_from_registry(self):
         import instruments

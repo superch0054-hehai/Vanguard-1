@@ -22,6 +22,7 @@ import json
 import re
 import tempfile
 from pathlib import Path
+from urllib.parse import parse_qs, urlparse
 from _bootstrap import (ROOT, TEST_DIR, TMP, APP_DIR, SCRIPTS_DIR,
                         SCAFFOLD_DIR, MODEL_OPS_DIR, ASSETS_DIR, DONGHUA_DIR)  # noqa: E402
 
@@ -111,6 +112,12 @@ def _payload(html: str) -> dict:
 def _body(html: str) -> str:
     """只取 <body> 之后的部分：CSS 在 <head>，裸串会先命中样式块（那样等于恒真）。"""
     return html[html.index("<body"):]
+
+
+def _visible_text(html: str) -> str:
+    """页面正文（去掉脚本与所有标签）：href 等属性不算“页面上写着”。"""
+    body = re.sub(r"<script.*?</script>", " ", _body(html), flags=re.S)
+    return re.sub(r"<[^>]+>", " ", body)
 
 
 # ---------------------------------------------------------------------------
@@ -265,10 +272,49 @@ def test_render() -> int:
         c.ok('id="an-cmp" disabled' in same_html and "显示对比（未选择" in same_html,
              "★ 忽略后对比开关回到禁用态（不是勾着却画不出来）")
 
-        # ---- ds 不认识 → 退回第一个（不 500） ----
-        bad_html = ui_analysis.render_analysis(data, "no-such|999").decode("utf-8")
-        c.ok("var DATA" in bad_html and "数据分析工作台" in bad_html,
-             "不认识的 ds → 退回第一个数据集，页面照常渲染")
+        # ---- ds 明确给了但不存在 → 空状态页，绝不退回第一个 ----
+        missing_html = ui_analysis.render_analysis(
+            data, "27-214-1-1|332").decode("utf-8")
+        missing_text = _visible_text(missing_html)
+        c.ok("没有这份数据集" in missing_html,
+             "★★ 不存在的 ds → 明确的空状态页（旧实现静默换成第一个数据集）")
+        c.ok("27-214-1-1|332" in missing_text and 'class="an-empty-box"' in missing_html,
+             "★ 原样显示请求里缺失的 ds")
+        c.ok("214 本期只实时看、不建数据集（S2 白名单建桶后才会出现）"
+             in missing_html,
+             "★ 214 的缺失 key 额外说明本期不建桶")
+        c.ok("var DATA" not in missing_html,
+             "★★ 不嵌任何数据集载荷（旧实现在这里会画 10-2/t264）")
+        c.ok("当前数据集" not in missing_text and "10-2 · t264" not in missing_text,
+             "★★ 页面正文没有换成另一份数据集")
+        c.ok("27-188-10-" not in missing_text,
+             "★★ 正文不出现长通道名（候选只显示 10-2 这种短名）")
+        # 候选入口**应当**指向真实数据集：出现完整通道串是正常的，防的是画错数据。
+        candidate_hrefs = re.findall(r'href="(/neware/analysis\?ds=[^"]*)"',
+                                     missing_html)
+        decoded = [(parse_qs(urlparse(h).query).get("ds") or [""])[0]
+                   for h in candidate_hrefs]
+        c.ok(sorted(decoded) == ["27-188-10-2|264", "27-188-10-4|266"],
+             "★★ 候选入口指向真实数据集、用正常编码（不是 %2D 躲检查）",
+             str(decoded))
+        c.ok(missing_html.count('class="an-link"') == 2,
+             "最多列 20 个候选数据集（本夹具 2 个）",
+             str(missing_html.count('class="an-link"')))
+        c.ok("ui-rail" in missing_html and "<style" not in _body(missing_html),
+             "★ 缺失数据集页也套 v2 外壳、不写内联样式")
+
+        # 非 214 的缺失 key → 不写 214 那句
+        missing188 = ui_analysis.render_analysis(
+            data, "27-188-99-9|1").decode("utf-8")
+        c.ok("没有这份数据集" in missing188 and "本期只实时看" not in missing188,
+             "★ 非 214 的缺失 key 不写 214 说明")
+
+        # ---- ds 为空 → 仍默认第一份（无参进入工作台的老行为） ----
+        default_html = ui_analysis.render_analysis(data).decode("utf-8")
+        default_payload = _payload(default_html)
+        c.ok(bool(default_payload) and "10-2 · t264" in default_html,
+             "★★ ds 为空 → 仍取第一个数据集（10-2/t264）",
+             str((default_payload.get("main") or {}).get("label")))
 
         # ---- 空目录：空状态（不是 500、也不是空白页） ----
         empty = Path(td) / "empty"
@@ -310,6 +356,19 @@ def test_routes() -> int:
             code2, html2 = get(base + "/neware/analysis")
             c.ok(code2 == 200 and "10-2 · t264" in html2,
                  "★ 不带 ds → 取第一个数据集（10-2/t264），200", str(code2))
+            code6, miss = get(base + "/neware/analysis?ds=27-214-1-1%7C332")
+            miss_text = _visible_text(miss) if code6 == 200 else ""
+            c.ok(code6 == 200 and "没有这份数据集" in miss,
+                 "★★ 生产复现：ds=27-214-1-1|332（无桶）→ 200 空状态，"
+                 "不是别人的数据", str(code6))
+            # 要防的是"画错数据"，不是"名字出现"：空状态页**应当**列出候选数据集，
+            # 所以这里断言的是"没有数据载荷"，不是"源码里没有别的通道串"。
+            c.ok("var DATA" not in miss and "10-2 · t264" not in miss_text,
+                 "★★ 该响应不嵌任何数据集载荷（正文也没有另一份数据集）")
+            code7, enc = get(base + "/neware/analysis?ds=27-188-10-2%7C264")
+            c.ok(code7 == 200 and "var DATA" in enc and "10-2 · t264" in enc,
+                 "★★ 候选入口指向的真实数据集点进去可用（正常编码，非 %2D 规避）",
+                 str(code7))
             code3, html3 = get(base + "/neware/analysis?ds=27-188-10-4%7C266"
                                     "&cmp=27-188-10-2%7C264")
             c.ok(code3 == 200 and "对比 1 组" in html3,

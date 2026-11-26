@@ -180,5 +180,93 @@ class V2ReadTests(unittest.TestCase):
         self.assertTrue(all(r["stale"] is True for r in legacy))
 
 
+class FakeClient:
+    """`build_snapshot` 的最小客户端：八路 working，testid 由本类给定。"""
+
+    def __init__(self, testid="282"):
+        self.testid = testid
+
+    def getchlstatus(self, channels):
+        return list(channels)
+
+    @staticmethod
+    def parse_status(channels):
+        return [dict(devtype=c.devtype, devid=c.devid, subdevid=c.subdevid,
+                     chlid=c.chlid, status="working") for c in channels]
+
+    def inquire(self, channels):
+        return list(channels)
+
+    @staticmethod
+    def parse_inquire(channels):
+        return [dict(dev=c.key + "-0", voltage="3.42", current="-0.2",
+                     capacity="1.5", energy="2.4", cycle_id="7",
+                     step_type="dc", barcode=None) for c in channels]
+
+    def inquiredf(self, channels, testid=0):
+        return list(channels)
+
+    def parse_inquiredf(self, channels):
+        return [dict(devtype=c.devtype, devid=c.devid, subdevid=c.subdevid,
+                     chlid=c.chlid, testid=self.testid) for c in channels]
+
+
+class BuildSnapshotDatasetTests(unittest.TestCase):
+    """A2：build_snapshot 每行带 hasDataset；`empty_snapshot` 的字段集不动。"""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.data_dir = Path(self.tmp.name)
+
+    def write_manifest(self, *records):
+        lines = [json.dumps(r, ensure_ascii=False) for r in records]
+        # 追加一行坏 JSON：manifest 是采集器追加写的，坏行必须跳过而不是整份失败。
+        lines.append('{"channel": "27-188-10-1", "testid": ')
+        (self.data_dir / "manifest.jsonl").write_text(
+            "\n".join(lines) + "\n", encoding="utf-8")
+
+    def test_has_dataset_true_only_for_existing_bucket(self):
+        self.write_manifest(
+            {"channel": "27-188-10-1", "testid": "282",
+             "soh": {"available": True, "capacity_retention_pct": 87}},
+            {"channel": "27-188-10-2", "testid": "283",
+             "soh": {"available": True, "capacity_retention_pct": 66}},
+        )
+        rows = grid_live.build_snapshot(FakeClient(testid="282"), self.data_dir)
+        self.assertEqual(len(rows), 8)
+        # 客户端说八路都是 t282：只有 10-1/282 真有桶。
+        self.assertIs(rows[0]["hasDataset"], True)
+        self.assertIs(rows[1]["hasDataset"], False)
+        self.assertIs(rows[7]["hasDataset"], False)
+        self.assertTrue(all(isinstance(r["hasDataset"], bool) for r in rows),
+                        "hasDataset 每行都必须是 bool")
+        self.assertEqual(rows[0]["soh"], 87.0, "SOH 仍按同通道同测试号取")
+        self.assertIsNone(rows[1]["soh"], "10-2 的桶是 t283，不匹配 t282")
+
+    def test_no_manifest_means_no_dataset(self):
+        rows = grid_live.build_snapshot(FakeClient(), self.data_dir)
+        self.assertEqual(len(rows), 8)
+        self.assertTrue(all(r["hasDataset"] is False for r in rows))
+
+    def test_manifest_index_keys_and_soh_wrapper(self):
+        self.write_manifest(
+            {"channel": "27-188-10-3", "testid": "284",
+             "soh": {"available": True, "capacity_retention_pct": 91}},
+        )
+        index = grid_live._manifest_index(self.data_dir)
+        self.assertIn(("27-188-10-3", "284"), index["keys"])
+        self.assertEqual(index["soh"][("27-188-10-3", "284")], 91.0)
+        # 薄包装保持兼容：current_soh / 旧调用方还按 soh 映射取。
+        self.assertEqual(grid_live._manifest_soh_map(self.data_dir),
+                         {("27-188-10-3", "284"): 91.0})
+        self.assertEqual(grid_live.current_soh(self.data_dir, "27-188-10-3", "284"),
+                         91.0)
+
+    def test_empty_snapshot_fields_do_not_gain_has_dataset(self):
+        # v1 冻结基线靠 empty_snapshot 的字段集：不许在这里加字段。
+        self.assertNotIn("hasDataset", grid_live.empty_snapshot("27-188-10-1"))
+
+
 if __name__ == "__main__":
     unittest.main()

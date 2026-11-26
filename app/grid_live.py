@@ -69,22 +69,31 @@ def empty_snapshot(key: str, message: str = "", stale: bool = False) -> dict[str
                 stepId=None)
 
 
-# SOH 缓存：按 manifest 的 (mtime, size) 失效。一次快照要查 8 个通道，
+# manifest 索引缓存：按 manifest 的 (mtime, size) 失效。一次快照要查 8 个通道，
 # 以前每路都全量扫一遍 manifest；缓存后一次快照只读一次（manifest 变了才重读）。
-_SOH_CACHE: dict[str, tuple[tuple[int, int], dict[tuple[str, str], float | None]]] = {}
+_MANIFEST_CACHE: dict[str, tuple[tuple[int, int], dict[str, Any]]] = {}
 
 
-def _manifest_soh_map(data_dir: Path) -> dict[tuple[str, str], float | None]:
+def _manifest_index(data_dir: Path) -> dict[str, Any]:
+    """`manifest.jsonl` → `{"soh": {(channel, testid): pct|None}, "keys": {(channel, testid)}}`。
+
+    * `soh` 是原样的保持率映射（同 key 取最后一行，与 manifest 约定一致）；
+    * `keys` 是**真的建过桶**的 `(channel, testid)` 集合：页面据此决定卡片上
+      给不给“分析 →”入口（`collect=none` 的设备一个桶都没有，不能把人带进
+      别人的数据）。坏行跳过不抛（manifest 是采集器追加写的，半行不罕见）。
+    """
     path = Path(data_dir) / "manifest.jsonl"
+    empty: dict[str, Any] = {"soh": {}, "keys": set()}
     try:
         stat = path.stat()
     except OSError:
-        return {}
+        return empty
     stamp = (stat.st_mtime_ns, stat.st_size)
-    cached = _SOH_CACHE.get(str(path))
+    cached = _MANIFEST_CACHE.get(str(path))
     if cached is not None and cached[0] == stamp:
         return cached[1]
-    result: dict[tuple[str, str], float | None] = {}
+    soh_map: dict[tuple[str, str], float | None] = {}
+    keys: set[tuple[str, str]] = set()
     try:
         with path.open("r", encoding="utf-8") as fh:
             for line in fh:
@@ -96,14 +105,22 @@ def _manifest_soh_map(data_dir: Path) -> dict[tuple[str, str], float | None]:
                 testid = record.get("testid")
                 if channel is None or testid is None:
                     continue
+                key = (str(channel), str(testid))
+                keys.add(key)
                 soh = record.get("soh")
-                result[(str(channel), str(testid))] = (
+                soh_map[key] = (
                     numeric(soh.get("capacity_retention_pct"))
                     if isinstance(soh, dict) and soh.get("available") else None)
     except OSError:
-        return {}
-    _SOH_CACHE[str(path)] = (stamp, result)
+        return empty
+    result = {"soh": soh_map, "keys": keys}
+    _MANIFEST_CACHE[str(path)] = (stamp, result)
     return result
+
+
+def _manifest_soh_map(data_dir: Path) -> dict[tuple[str, str], float | None]:
+    """兼容入口：只取 SOH 映射（`current_soh` 继续用它）。"""
+    return _manifest_index(Path(data_dir))["soh"]
 
 
 def current_soh(data_dir: Path, channel: str, test_id: Any) -> float | None:
@@ -176,14 +193,23 @@ def build_snapshot(client: Any, data_dir: Path,
     except (NewareError, ValueError, OSError):
         tests = {}
 
-    soh_map = _manifest_soh_map(Path(data_dir)) if any(tests.values()) else {}
+    index = (_manifest_index(Path(data_dir)) if any(tests.values())
+             else {"soh": {}, "keys": set()})
+    soh_map = index["soh"]
+    dataset_keys = index["keys"]
     for key in LIVE_CHANNELS:
         item = result[key]
+        # `hasDataset` 每行都有（bool）：页面据此决定卡片上给不给分析入口。
+        # `empty_snapshot` 不动 —— v1 冻结基线依赖它的字段集。
+        item["hasDataset"] = False
         if item["deviceStatus"] == "unknown":
             continue
         row = live.get(key)
         test_id = tests.get(key, {}).get("testid")
         item["testId"] = test_id
+        item["hasDataset"] = bool(
+            test_id is not None and str(test_id) != ""
+            and (str(key), str(test_id)) in dataset_keys)
         item["soh"] = soh_map.get((key, str(test_id))) if test_id else None
         if row is None:
             item["message"] = ("实时查询失败；通道状态仍来自设备"
