@@ -2,8 +2,10 @@
 # -*- coding: utf-8 -*-
 """instruments.py 的离线测试：注册表解析、缺文件默认、通道核对、分组、collect。"""
 
+import json
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 
 from _bootstrap import CONFIG_DIR  # noqa: E402
@@ -97,6 +99,85 @@ class InstrumentsTests(unittest.TestCase):
         message = str(ctx.exception)
         self.assertIn("27-214-3-2", message)
         self.assertIn("缺失", message)
+
+    # -- 端点去重（同一 host 只允许一条连接）--------------------------------
+
+    def _write_registry(self, devices):
+        path = self.root / "devices.json"
+        path.write_text(json.dumps({"schema_version": 1, "devices": devices},
+                                   ensure_ascii=False), encoding="utf-8")
+        return path
+
+    def _device(self, instrument_id, host, port=502, devid=214, **kw):
+        base = {"instrument_id": instrument_id, "host": host, "port": port,
+                "devid": devid, "devtype": 27, "subdevices": 10,
+                "channels_per_subdevice": 8, "collect": "none"}
+        base.update(kw)
+        return base
+
+    def test_two_devices_on_same_endpoint_are_rejected(self):
+        """抄一份配置、只改 instrument_id —— 必须拒绝，否则会对同一台 BTS 开第二条连接。"""
+        path = self._write_registry([
+            self._device("neware_bts_214", "10.201.38.28"),
+            self._device("neware_bts_215", "10.201.38.28"),
+        ])
+        with self.assertRaises(instruments.RegistryError) as ctx:
+            instruments.load_registry(path)
+        message = str(ctx.exception)
+        self.assertIn("neware_bts_214", message)
+        self.assertIn("neware_bts_215", message)
+        self.assertIn("10.201.38.28", message)
+
+    def test_new_device_sharing_legacy_host_is_rejected(self):
+        """最危险的一种：把新设备的 host 抄成老设备的 .47.169（连带 devid 也抄成 188 就能骗过通道核对）。"""
+        path = self._write_registry([
+            {"instrument_id": "neware_bts_188", "host": "10.201.47.169",
+             "port": 502, "legacy": True, "devid": 188, "devtype": 27,
+             "channels": ["27-188-10-1"], "collect": "all"},
+            self._device("neware_bts_214", "10.201.47.169", devid=188,
+                         channels=["27-188-10-1"]),
+        ])
+        with self.assertRaises(instruments.RegistryError) as ctx:
+            instruments.load_registry(path)
+        self.assertIn("端点重复", str(ctx.exception))
+
+    def test_same_host_different_port_is_fine(self):
+        path = self._write_registry([
+            self._device("neware_bts_214", "10.201.38.28", port=502),
+            self._device("neware_bts_215", "10.201.38.28", port=503),
+        ])
+        self.assertEqual(len(instruments.load_registry(path)), 2)
+
+    def test_empty_host_not_deduped(self):
+        path = self._write_registry([
+            self._device("neware_bts_214", ""),
+            self._device("neware_bts_215", ""),
+        ])
+        self.assertEqual(len(instruments.load_registry(path)), 2)
+
+    def test_real_config_has_no_duplicate_endpoints(self):
+        hosts = [(s.host, s.port) for s in self.specs() if s.host]
+        self.assertEqual(len(hosts), len(set(hosts)), f"仓库注册表端点重复：{hosts}")
+
+    # -- 走错门要说清（devid 不符）-----------------------------------------
+
+    def test_verify_channels_reports_wrong_devid(self):
+        """host 连到了另一台 BTS：devid 不符要单独说，不能混成“通道不一致”。"""
+        spec = self._spec_214_with_host("10.201.47.169")
+        devinfo = {"channels": [
+            {"devtype": 27, "devid": 188, "subdevid": 10, "chlid": i}
+            for i in range(1, 9)
+        ]}
+        with self.assertRaises(instruments.RegistryError) as ctx:
+            instruments.verify_channels(spec, devinfo)
+        message = str(ctx.exception)
+        self.assertIn("走错门", message)
+        self.assertIn("188", message)
+        self.assertIn("214", message)
+        self.assertIn("10.201.47.169", message)
+
+    def _spec_214_with_host(self, host):
+        return replace(self.spec_by_id("neware_bts_214"), host=host)
 
     # -- 分组 --------------------------------------------------------------
 

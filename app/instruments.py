@@ -251,7 +251,35 @@ def load_registry(path: Path) -> list[InstrumentSpec]:
             raise RegistryError(f"instrument_id 重复：{spec.instrument_id}")
         seen.add(spec.instrument_id)
         specs.append(spec)
+
+    _reject_duplicate_endpoints(specs)
     return specs
+
+
+def _reject_duplicate_endpoints(specs: list[InstrumentSpec]) -> None:
+    """两台设备配同一个 host:port → 直接拒绝启动。
+
+    ★ 这是「同一 host 只许一条 502 连接」的唯一代码级闸门。没有它的时候，
+      把 214 的 host 抄成老设备的 `10.201.47.169`、devid 顺手也写成 188，
+      通道核对会**通过**（那就是老设备的配置），平台于是对同一台 BTS 开第二条
+      连接 —— 红线被踩，而从日志上看不出是配错了。
+
+    legacy 条目也参与比对：老设备的 host 由 service.sh 驱动，但它确实占着这条连接。
+    host 为空的条目不参与（还没配端点，谈不上冲突）。
+    """
+    seen: dict[tuple[str, int], str] = {}
+    for spec in specs:
+        host = (spec.host or "").strip()
+        if not host:
+            continue
+        key = (host, int(spec.port or 502))
+        other = seen.get(key)
+        if other is not None:
+            raise RegistryError(
+                f"端点重复：{other} 与 {spec.instrument_id} 都配成 {host}:{key[1]}。"
+                f"同一台 BTS Client 只允许一条 502 连接 —— 两台设备请用不同 host，"
+                f"同一台设备上的多个 devid 请用同一条连接。")
+        seen[key] = spec.instrument_id
 
 
 def verify_channels(spec: InstrumentSpec, devinfo: dict[str, Any]) -> None:
@@ -259,25 +287,39 @@ def verify_channels(spec: InstrumentSpec, devinfo: dict[str, Any]) -> None:
 
     少一路就抛 RegistryError，消息里列缺失通道名 —— 拒绝启动该设备，
     不允许“按声明猜”。多出来的通道不报错：同一个 BTS Client 可能还带别的设备。
+
+    ★ 先单独核对 devid：地址是端点、devid 才是设备身份。连上了但 devid 不对，
+      说明**走错门了**（host 配错、或者配到了另一台 BTS），这种错必须说清楚，
+      不能混在“通道不一致”里让人以为只是少配了几路。
     """
     actual: set[str] = set()
+    actual_devids: set[int] = set()
     for row in devinfo.get("channels") or []:
         if not isinstance(row, dict):
             continue
         try:
             actual.add(channel_key(row["devtype"], row["devid"],
                                    row["subdevid"], row["chlid"]))
+            actual_devids.add(int(row["devid"]))
         except (KeyError, TypeError, ValueError):
             continue
+
+    if spec.devid is not None and actual_devids and spec.devid not in actual_devids:
+        where = f"{spec.host}:{spec.port}" if spec.host else "该地址"
+        raise RegistryError(
+            f"{spec.instrument_id} 走错门：{where} 返回的 devid 是 "
+            f"{sorted(actual_devids)}，与声明的 devid={spec.devid} 不符。"
+            f"检查 config/devices.json 里的 host 是不是配成了另一台 BTS。")
 
     missing = [ch for ch in spec.channels if ch not in actual]
     if missing:
         preview = "、".join(missing[:8])
         if len(missing) > 8:
             preview += f" …（共 {len(missing)} 路）"
+        devids = f"（devid={sorted(actual_devids)}）" if actual_devids else ""
         raise RegistryError(
             f"{spec.instrument_id} 通道不一致：声明 {len(spec.channels)} 路，"
-            f"设备返回 {len(actual)} 路；缺失：{preview}")
+            f"设备返回 {len(actual)} 路{devids}；缺失：{preview}")
 
 
 def groups(spec: InstrumentSpec) -> list[tuple[str, list[str]]]:
