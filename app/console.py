@@ -54,6 +54,7 @@ import startstop_queue
 from probe import soh_preview, bucket_finished, RETENTION_BASELINE_CYCLE   # 口径都出自 probe
 import agent_client
 import agent_health       # 助手健康检查（只读；页面上的「助手正常/异常」用它）
+import chat_sessions      # 会话落盘（底座不提供列会话接口，历史必须平台自己存）
 import mcp_actions
 import mcp_auth          # /mcp 的可选共享 token（没有 token 文件时 = 完全开放，旧行为）
 import ui_ai
@@ -65,6 +66,7 @@ UI_PREVIEW_ENABLED = False
 DEFAULT_PORT = 8090
 DEFAULT_DATA_DIR = str(paths.DATA_DIR)
 STEPS_PREVIEW_ROWS = 12
+CHAT_BODY_LIMIT = 64 * 1024    # 会话接口的 POST 体上限（64KB）
 
 # ECharts 静态库（Apache 2.0）。**不是装包** —— 就是一个本地文件，
 # 由本控制台作为静态资源提供，所以打开页面的人不需要外网。
@@ -1718,6 +1720,104 @@ class Handler(BaseHTTPRequestHandler):
         finally:
             ASR_LOCK.release()
 
+    # -- 智能问答：会话（P1 纯后端；页面在 P2 接） ---------------------------
+
+    def _chat_store(self) -> "chat_sessions.ChatStore":
+        """会话目录 = `runtime/chat_sessions/`（data_dir 是 `runtime/data`）。
+
+        单独一个目录，不写进 `data/` —— 那里是桶 + manifest + grid_live 的契约。
+        """
+        return chat_sessions.ChatStore(Path(self.data_dir).parent / "chat_sessions")
+
+    def _read_json_object(self, limit: int = CHAT_BODY_LIMIT) -> dict:
+        """读 POST 的 JSON 对象；坏 JSON / 空 body / 超限都抛 ValueError（路由回 400）。"""
+        try:
+            n = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            n = 0
+        if n <= 0:
+            raise ValueError("请求体是空的")
+        # ★ 先看声明的长度再读：超限时一个字节都不读
+        if n > limit:
+            raise ValueError(f"请求体太大（最多 {limit // 1024}KB）")
+        try:
+            obj = json.loads(self.rfile.read(n).decode("utf-8"))
+        except (UnicodeDecodeError, ValueError):
+            raise ValueError("请求不是合法 JSON") from None
+        if not isinstance(obj, dict):
+            raise ValueError("请求体必须是 JSON 对象")
+        return obj
+
+    def _serve_sessions_create(self):
+        """POST /ai/sessions：建会话（sid 由服务端发，标题 = 首问截断）。"""
+        try:
+            body = self._read_json_object()
+            meta = self._chat_store().create(str(body.get("question") or ""),
+                                             str(body.get("device") or ""))
+        except ValueError as exc:
+            self._json({"ok": False, "error": str(exc)}, 400)
+            return
+        except OSError as exc:
+            self._json({"ok": False, "error": f"会话存不下来：{exc}"}, 500)
+            return
+        self._json({"ok": True, "sid": meta["sid"], "title": meta["title"],
+                    "device": meta["device"], "created_at": meta["created_at"]})
+
+    def _serve_sessions_list(self):
+        """GET /ai/sessions：历史会话（updated_at 倒序）。"""
+        try:
+            sessions = self._chat_store().list()
+        except OSError as exc:
+            self._json({"ok": False, "error": f"读不了会话目录：{exc}"}, 500)
+            return
+        self._json({"ok": True, "sessions": sessions})
+
+    def _serve_sessions_rename(self):
+        """POST /ai/sessions/rename：改标题（只重写第一行）。"""
+        try:
+            body = self._read_json_object()
+            sess = self._chat_store().rename(str(body.get("sid") or ""),
+                                             str(body.get("title") or ""))
+        except ValueError as exc:
+            self._json({"ok": False, "error": str(exc)}, 400)
+            return
+        except OSError as exc:
+            self._json({"ok": False, "error": f"改名失败：{exc}"}, 500)
+            return
+        if sess is None:
+            self._json({"ok": False, "error": "没有这个会话"}, 404)
+            return
+        self._json({"ok": True, "session": sess})
+
+    def _serve_sessions_delete(self):
+        """POST /ai/sessions/delete：删会话（unlink）。"""
+        try:
+            body = self._read_json_object()
+            ok = self._chat_store().delete(str(body.get("sid") or ""))
+        except ValueError as exc:
+            self._json({"ok": False, "error": str(exc)}, 400)
+            return
+        except OSError as exc:
+            self._json({"ok": False, "error": f"删除失败：{exc}"}, 500)
+            return
+        self._json({"ok": bool(ok)})
+
+    def _serve_sessions_messages(self, q: dict):
+        """GET /ai/sessions/messages?sid=：该会话全部消息。"""
+        sid = (q.get("sid") or "").strip()
+        if not sid:
+            self._json({"ok": False, "error": "缺少 sid"}, 400)
+            return
+        try:
+            msgs = self._chat_store().messages(sid)
+        except ValueError as exc:
+            self._json({"ok": False, "error": str(exc)}, 400)
+            return
+        except OSError as exc:
+            self._json({"ok": False, "error": f"读不了会话：{exc}"}, 500)
+            return
+        self._json({"ok": True, "messages": msgs})
+
     def _serve_ai_figure(self, name: str):
         """只发图目录底下的 .svg（白名单 / 防穿越全在 ui_ai.figure_rel 里）。
 
@@ -1891,9 +1991,18 @@ class Handler(BaseHTTPRequestHandler):
             # ★ 规则版后端（关键词指路）—— 现在的定位是**降级路径**：
             #   agent 不可用（连不上/它自己失败）时，前端退回到这里，行为一字未改。
             self._json(ui_ai.chat_reply(q.get("q", "")))
+        elif path == "/ai/sessions":
+            # ★ 历史会话列表（P1 只给接口；P2 侧栏面板来取）。
+            self._serve_sessions_list()
+        elif path == "/ai/sessions/messages":
+            # ★ 某个会话的全部消息（历史回放）。
+            self._serve_sessions_messages(q)
         elif path == "/ai/ask":
             # ★ 真问答：转给盒子上的 agent，把它的回答**逐字**流回来（只读问答，不触发动作）。
-            self._sse(ai_ask_events(q.get("q", ""), q.get("sid", "")))
+            #   ★ P1：服务端同时把这一问/这一答落盘（浏览器不用 POST 消息）。
+            self._sse(ai_ask_events(q.get("q", ""), q.get("sid", ""),
+                                    store=self._chat_store(),
+                                    device=q.get("device", "")))
         elif path == "/ai/run":
             # ★ 只读页面：进度页骨架（Task 6 填内容）。**起任务**是 POST 那条。
             self._send(ui_ai.render_ai_run(self.data_dir, self.share_dir, q))
@@ -2109,6 +2218,15 @@ class Handler(BaseHTTPRequestHandler):
         if u0.path == "/ai/asr":
             # ★ 语音输入：一段 WAV → 文字。放在 /mcp 之前 —— 它不碰任何数据/动作。
             self._serve_asr()
+            return
+        if u0.path == "/ai/sessions":
+            self._serve_sessions_create()
+            return
+        if u0.path == "/ai/sessions/rename":
+            self._serve_sessions_rename()
+            return
+        if u0.path == "/ai/sessions/delete":
+            self._serve_sessions_delete()
             return
         if u0.path == "/mcp":
             self._mcp()
@@ -2698,20 +2816,85 @@ def report_start(data_dir: Path, share_dir: Path | None, ch_a: str, ch_b: str,
 #       event: done   data: {"text": "整段", "actions": [ … ]}   ← 动作永远是**我们的**指路动作
 #       event: error  data: {"code": "…", "message": "给人看的原因"}
 #   ★ status 只有一句话、**不带参数与查询结果**；正文一到它就被覆盖（界面不必自己清理）。
+#
+#   ★ P1 落盘（2026-11-28）：`/ai/ask` 是唯一入口，浏览器**不 POST 消息**。
+#     · 开始前 `store.ensure()`：sid 空/不存在就按首问建会话（sid 由服务端发）；
+#     · ensure 已把首问作为 user 消息落盘（不重复追加，否则同一问两条）；
+#     · 收到 done / error 时先追加 assistant 再转发 —— 页面崩了历史也还在；
+#     · 新建会话时，**第一个事件**是 `session`，前端 P2 用它拿到 sid。
 # ---------------------------------------------------------------------------
-def ai_ask_events(text: str, session_id: str = ""):
-    for ev in agent_client.frames(text, session_id):
+_CHAT_SAVE_WARNED = False
+
+
+def _warn_chat_save(exc: BaseException) -> None:
+    """会话落盘失败：每个进程只喊一次（每条消息都喊会把日志刷满）。"""
+    global _CHAT_SAVE_WARNED
+    if _CHAT_SAVE_WARNED:
+        return
+    _CHAT_SAVE_WARNED = True
+    print(f"[WARN] 会话历史落盘失败（这一轮不记历史，回答照常）："
+          f"{type(exc).__name__}: {exc}", file=sys.stderr)
+
+
+def ai_ask_events(text: str, session_id: str = "", store=None, device: str = "",
+                  on_session=None):
+    meta: dict | None = None
+    wanted = (session_id or "").strip()
+    kind = chat_sessions.classify_sid(wanted)
+    if kind == "invalid":
+        # 像平台号却形态不对 / 含 `/`、`..`：明确报错，**绝不**拼进文件名或静默换新会话
+        yield ("error", {"code": "bad_session", "message": "会话号不合法"})
+        return
+    # kind == "legacy"：旧前端的 `web-…` 号 —— 不落盘、不建平台会话，原样交给 agent
+    # （P1 先上后端、P2 才改页面；这段时间旧页面必须照常能问，行为一字不改）。
+    if store is not None and kind in ("empty", "platform"):
+        try:
+            meta = store.ensure(wanted, text, device)
+        except ValueError as exc:
+            # 非法 sid（路径穿越等）：明确报错，**绝不**静默换成新会话
+            yield ("error", {"code": "bad_session", "message": str(exc)})
+            return
+        except OSError as exc:
+            # 存储坏了不挡问答（这一轮不落盘，照常回答），但要说一次。
+            _warn_chat_save(exc)
+            meta = None
+        else:
+            if meta["sid"] != wanted:
+                payload = {"sid": meta["sid"], "title": meta["title"],
+                           "device": meta["device"]}
+                if on_session is not None:
+                    on_session(payload)
+                yield ("session", payload)
+
+    def _save(role: str, body: str) -> None:
+        if store is None or meta is None:
+            return
+        try:
+            store.append(meta["sid"], role, body)
+        except (OSError, ValueError) as exc:
+            # 落盘失败不该把正在看的回答掐断，但**不许静默**：每个进程只喊一次，
+            # 免得每条消息刷一行。
+            _warn_chat_save(exc)
+
+    # ★ 新会话把**平台发的 sid** 交给 agent：下一轮带同一个 sid 才接得上上下文
+    #   （agent_client 对空 sid 会自己生成 `web-…`，那和平台历史是两套号）。
+    agent_sid = meta["sid"] if meta else session_id
+    for ev in agent_client.frames(text, agent_sid):
         if ev[0] == "delta":
             yield ("delta", {"text": ev[1]})
         elif ev[0] == "tool":
             yield ("status", {"text": ev[1]})
         elif ev[0] == "done":
+            # ★ 先落盘**原文**，再 yield 给前端（actions 是界面附加的，不属于回答正文）
+            _save("assistant", ev[1])
             # ★ 指路按钮**只给回答里真提到的那几条**（`actions_for_text`）——
             #   原来是"无条件给全部四条"，于是回答下面又冒出四个按钮、和页面上
             #   "快捷操作"那四张卡重复（用户 2026-10-16 指出）。答完就没下文的那种
             #   （"10-1 跑了 104 圈"）一条都不给。
             yield ("done", {"text": ev[1], "actions": ui_ai.actions_for_text(ev[1])})
         else:
+            # 失败也要留痕：历史里写清是哪一类错误，别让这一问凭空消失
+            _save("assistant", f"[回答失败] {ev[1]}: {ev[2]}")
             yield ("error", {"code": ev[1], "message": ev[2]})
 
 
