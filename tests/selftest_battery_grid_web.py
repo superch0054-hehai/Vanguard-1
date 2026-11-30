@@ -911,6 +911,9 @@ const COLLECT_GROUPED = `JSON.stringify((function () {
     sub: document.getElementById('sub').textContent,
     foot: document.getElementById('foot').textContent,
     totalStat: document.getElementById('total').textContent,
+    runningStat: document.getElementById('running').textContent,
+    warningStat: document.getElementById('warning').textContent,
+    errorStat: document.getElementById('error').textContent,
     intervals: __intervals(),
     urls: __urls(),
     text0: nodes[0].textContent
@@ -944,6 +947,21 @@ const COLLECT_LEGACY = `JSON.stringify((function () {
     total: nodes.length,
     chs: nodes.map(function (n) { return n.dataset.ch; }),
     text0: nodes[0].textContent,
+    texts: nodes.map(function (n) { return n.textContent; }),
+    classes: nodes.map(function (n) { return n.className; }),
+    states: nodes.map(function (n) { return n.dataset.state; }),
+    titles: nodes.map(function (n) { return n.getAttribute('title') || ''; }),
+    pills: nodes.map(function (n) {
+      const p = n.querySelector('.pill');
+      return p ? {text: p.textContent, cls: p.className} : null;
+    }),
+    metrics: nodes.map(function (n) {
+      return Array.from(n.querySelectorAll('.metric')).map(function (m) {
+        const kids = m.children;
+        return [kids[0] ? kids[0].textContent : '',
+                kids[1] ? kids[1].textContent : ''];
+      });
+    }),
     cardLinks: nodes.map(function (n) {
       return Array.from(n.querySelectorAll('a')).filter(function (a) {
         return String(a.href || '').indexOf('/neware/analysis') >= 0;
@@ -961,6 +979,9 @@ const COLLECT_LEGACY = `JSON.stringify((function () {
       .map(function (n) { return n.className; }),
     hint: document.getElementById('last-updated').textContent,
     totalStat: document.getElementById('total').textContent,
+    runningStat: document.getElementById('running').textContent,
+    warningStat: document.getElementById('warning').textContent,
+    errorStat: document.getElementById('error').textContent,
     intervals: __intervals(),
     urls: __urls()
   };
@@ -1069,7 +1090,7 @@ class GridConfigRenderTests(unittest.TestCase):
         self.assertEqual(first["chs"][:8],
                          [f"27-214-1-{i}" for i in range(1, 9)])
         self.assertEqual(first["chs"][-1], "27-214-10-8")
-        self.assertEqual(first["sums"], ["在跑 8 · 停止 0 · 保护 0"] * 10)
+        self.assertEqual(first["sums"], ["在跑 8 · 停 0 · 完成 0 · 保护 0"] * 10)
         self.assertEqual(first["totalStat"], "80")
         self.assertIn("80 路", first["hint"])
         # 折叠状态默认展开，键名带 instrument。
@@ -1114,7 +1135,7 @@ class GridConfigRenderTests(unittest.TestCase):
         self.assertEqual(got["directChildren"], ["channel sev-ok"] * 8)
         self.assertEqual(
             got["text0"],
-            "10-1运行中⋯282 · 恒流放电 · 已 1:01:01电压3.42容量1.5"
+            "10-1运行中⋯282 · 恒流放电 · 已 1:01:01电压3.42容量1500 mAh"
             "容量保持率—圈数7更新于 3 秒前分析 →")
         self.assertEqual(got["totalStat"], "8")
         self.assertEqual(got["hint"], "8 路 · 每 1 秒读取采集器快照 · 快照 3 秒前")
@@ -1123,6 +1144,89 @@ class GridConfigRenderTests(unittest.TestCase):
         self.assertEqual(got["intervals"], [1000, 1000])
         self.assertEqual([url for url in got["urls"] if "battery-list" in url],
                          ["/neware/grid/api/battery-list"])
+
+    def _legacy(self):
+        return [self._row(f"27-188-10-{i}") for i in range(1, 9)]
+
+    def test_device_status_protect_is_red_and_counted_as_error(self):
+        """保护不能被画成灰色“已停止”：红标记 + 设备原话 + 进 #error 桶。"""
+        rows = self._legacy()
+        rows[0].update(status="error", deviceStatus="protect")
+        got = self._run("legacy", rows)
+        self.assertEqual(got["pills"][0]["text"], "保护")
+        self.assertIn("bad", got["pills"][0]["cls"].split())
+        self.assertIn("sev-bad", got["classes"][0].split())
+        self.assertIn("设备触发了保护", got["titles"][0])
+        self.assertIn("设备触发了保护", got["texts"][0])
+        self.assertEqual(got["runningStat"], "7")
+        self.assertEqual(got["warningStat"], "0")
+        self.assertEqual(got["errorStat"], "1")
+
+    def test_device_status_finish_is_not_stop(self):
+        """完成必须说“已完成”，不能和停止共用一张灰色“已停止”。"""
+        rows = self._legacy()
+        rows[0].update(status="warn", deviceStatus="finish")
+        got = self._run("legacy", rows)
+        self.assertEqual(got["pills"][0]["text"], "已完成")
+        self.assertIn("已完成", got["texts"][0])
+        self.assertNotIn("已停止", got["texts"][0])
+        self.assertEqual(got["warningStat"], "1")
+        self.assertEqual(got["errorStat"], "0")
+
+    def test_device_status_stop_shows_stopped(self):
+        rows = self._legacy()
+        rows[0].update(status="warn", deviceStatus="stop")
+        got = self._run("legacy", rows)
+        self.assertEqual(got["pills"][0]["text"], "已停止")
+        self.assertEqual(got["warningStat"], "1")
+        self.assertEqual(got["errorStat"], "0")
+
+    def test_protect_finish_stop_have_distinct_text(self):
+        rows = self._legacy()
+        rows[0].update(status="error", deviceStatus="protect")
+        rows[1].update(status="warn", deviceStatus="finish")
+        rows[2].update(status="warn", deviceStatus="stop")
+        got = self._run("legacy", rows)
+        texts = [got["pills"][i]["text"] for i in range(3)]
+        self.assertEqual(texts, ["保护", "已完成", "已停止"])
+        self.assertEqual(len(set(texts)), 3, texts)
+        # 5 在跑 / 2 警告（停止+完成）/ 1 异常（保护）
+        self.assertEqual((got["runningStat"], got["warningStat"], got["errorStat"]),
+                         ("5", "2", "1"))
+
+    def test_capacity_tiny_shows_mah_not_zero(self):
+        """BTS 0.0044 mAh：以前按 Ah 保留 4 位被抹成 0。"""
+        rows = self._legacy()
+        rows[0]["cap"] = 0.0000044
+        got = self._run("legacy", rows)
+        self.assertEqual(got["metrics"][0][1], ["容量", "0.0044 mAh"])
+        self.assertIn("0.0044", got["texts"][0])
+        self.assertIn("mAh", got["texts"][0])
+        self.assertNotEqual(got["metrics"][0][1][1], "0")
+
+    def test_capacity_rounds_to_three_significant_digits(self):
+        """BTS 0.1489 mAh：按 3 位有效数字显示 0.149。"""
+        rows = self._legacy()
+        rows[0]["cap"] = 0.0001489
+        got = self._run("legacy", rows)
+        self.assertEqual(got["metrics"][0][1], ["容量", "0.149 mAh"])
+
+    def test_214_group_summary_four_buckets(self):
+        """组头按 deviceStatus 汇总：在跑 / 停 / 完成 / 保护 各算各的。"""
+        cfg = self._cfg214()
+        rows = [self._row(ch) for group in cfg["groups"] for ch in group["channels"]]
+        by_ch = {row["channel"]: row for row in rows}
+        mixed = ([("working", "running")] * 4
+                 + [("stop", "warn")] * 2
+                 + [("finish", "warn")]
+                 + [("protect", "error")])
+        for ch, (raw, view) in zip(cfg["groups"][0]["channels"], mixed):
+            by_ch[ch].update(deviceStatus=raw, status=view)
+        first = self._run("grouped", rows, rows2=rows, cfg=cfg)["first"]
+        self.assertEqual(first["sums"][0], "在跑 4 · 停 2 · 完成 1 · 保护 1")
+        self.assertEqual(first["sums"][1], "在跑 8 · 停 0 · 完成 0 · 保护 0")
+        self.assertEqual((first["runningStat"], first["warningStat"], first["errorStat"]),
+                         ("76", "3", "1"))
 
     def test_card_without_dataset_has_no_analysis_link(self):
         """hasDataset=false → 卡片不生成“分析 →”，改显示灰色“无数据集”。"""

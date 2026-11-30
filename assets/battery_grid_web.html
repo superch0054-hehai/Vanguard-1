@@ -77,7 +77,7 @@
     .gridpage .ch-foot .muted { color:#94a3b8 }
     .gridpage .foot { margin-top:24px; color:#64748b; font-size:12px; line-height:1.8 }
 
-    /* 214 分组：组头（单元名 + 在跑/停止/保护汇总 + 折叠开关）+ 该组的 8 卡。
+    /* 214 分组：组头（单元名 + 在跑/停/完成/保护汇总 + 折叠开关）+ 该组的 8 卡。
        #cards 在分组模式下改成块级容器，老页面（8 卡直挂）完全不受影响。 */
     .gridpage .channels.grid-groups { display:block }
     .gridpage .group { margin:0 0 26px }
@@ -184,7 +184,7 @@
     <div class="section-head"><h2>通道实时信息</h2><span class="hint" id="last-updated">正在读取采集器快照…</span></div>
     <div class="grid-mobile-note">控制请在桌面端操作：移动端不提供启动、停止和设备控制。</div>
     <section class="channels" id="cards" aria-label="电池通道列表"></section>
-    <div class="foot" id="foot">绿：运行中 · 黄：暂停/已停止 · 灰：空闲/离线。右键通道卡打开控制菜单。</div>
+    <div class="foot" id="foot">绿：运行中 · 黄：暂停/已停止 · 红：保护 · 灰：已完成/空闲/离线。右键通道卡打开控制菜单。</div>
   </main>
   <script>
     "use strict";
@@ -212,6 +212,33 @@
     const $ = id => document.getElementById(id);
     const txt = v => v === null || v === undefined || v === "" ? "—" : String(v);
     const value = v => typeof v === "number" ? Number(v.toFixed(4)).toString() : txt(v);
+    /* cap 在快照里是 Ah（后端数据口径不变）；这颗电芯在 0.1 mA 级，
+       显示时换算成 mAh，按 3 位有效数字：0.0044 / 0.149 / 82.0 / 0。 */
+    function sig3(n) {
+      if (n === 0) return "0";
+      let s = n.toPrecision(3);
+      const e = /^(-?)(\d)(?:\.(\d+))?[eE]([+-]?\d+)$/.exec(s);
+      if (e) {   // 展开指数，避免卡片上出现 1.50e+3
+        const sign = e[1], digits = e[2] + (e[3] || ""), point = 1 + Number(e[4]);
+        s = point <= 0 ? sign + "0." + "0".repeat(-point) + digits
+          : point >= digits.length ? sign + digits + "0".repeat(point - digits.length)
+          : sign + digits.slice(0, point) + "." + digits.slice(point);
+      }
+      if (s.indexOf(".") < 0) return s;
+      const intPart = s.split(".")[0];
+      if (intPart !== "0" && intPart !== "-0") {
+        // 整数部分非零：不足 3 位有效数字时保留尾零（82.0 / 1.50）
+        return intPart.replace("-", "").length >= 3 ? intPart : s;
+      }
+      // 纯小数：去掉多余尾零（0.00440 → 0.0044）
+      return s.replace(/0+$/, "").replace(/\.$/, "");
+    }
+    function capacityText(cap) {
+      if (cap === null || cap === undefined || cap === "") return "—";
+      const n = Number(cap);
+      if (!Number.isFinite(n)) return "—";
+      return sig3(n * 1000) + " mAh";
+    }
     const ctlShort = ch => ch.split("-").slice(2).join("-");
     const ctlBusy = new Set();
     const ctlText = new Map();
@@ -220,26 +247,43 @@
     let bindCardMenu = () => {};
     let reanchorControlMenu = () => {};
 
-    /* 设备状态 → 卡状态。运行中/已暂停/已停止/空闲/离线，颜色之外都有文字。 */
+    /* ★ 设备状态 → 卡片状态的唯一映射表：只看设备返回的原话 deviceStatus。
+       后端 grid_live.status_view 只负责把“快照过期/离线”写成 item.status="offline"；
+       其余状态都在这里查，不要再在别处写第二张表。
+       颜色之外都有文字：已完成 ≠ 已停止；保护必须红（bad/sev-bad）。 */
     const STATE_META = {
-      running: { text: "运行中", cls: "run", sev: "sev-ok" },
-      paused: { text: "已暂停", cls: "warn", sev: "sev-warn" },
-      stop: { text: "已停止", cls: "mute", sev: "sev-warn" },
-      idle: { text: "空闲", cls: "mute", sev: "sev-off" },
-      offline: { text: "离线", cls: "mute", sev: "sev-off" }
+      running: { text: "运行中", cls: "run", sev: "sev-ok", bucket: "running" },
+      paused: { text: "已暂停", cls: "warn", sev: "sev-warn", bucket: "warning" },
+      stop: { text: "已停止", cls: "mute", sev: "sev-warn", bucket: "warning" },
+      finish: { text: "已完成", cls: "mute", sev: "sev-off", bucket: "warning" },
+      protect: { text: "保护", cls: "bad", sev: "sev-bad", bucket: "error",
+                 note: "设备触发了保护" },
+      offline: { text: "离线", cls: "mute", sev: "sev-off", bucket: "offline" }
+    };
+    const DEVICE_STATE = {
+      working: "running", pause: "paused", stop: "stop",
+      finish: "finish", protect: "protect"
     };
     function ctlState(item) {
+      // 最高优先：后端只拿 item.status === "offline" 表示快照过期/离线。
       if (!item || item.status === "offline") return "offline";
-      const s = String(item.deviceStatus || "").toLowerCase();
-      if (s === "working") return "running";
-      if (s === "pause") return "paused";
-      if (s === "stop" || s === "finish" || s === "protect") {
-        return item.testId ? "stop" : "idle";
-      }
-      return "offline";
+      return DEVICE_STATE[String(item.deviceStatus || "").toLowerCase()] || "offline";
     }
     const stateMeta = st => STATE_META[st] || STATE_META.offline;
     const stateText = st => stateMeta(st).text;
+    const stateBucket = st => stateMeta(st).bucket || "offline";
+    function paintStats(states) {
+      let running = 0, warning = 0, error = 0;
+      states.forEach(function (st) {
+        const b = stateBucket(st);
+        if (b === "running") running += 1;
+        else if (b === "warning") warning += 1;
+        else error += 1;   // “异常 / 离线”：保护 + 离线
+      });
+      $("running").textContent = running;
+      $("warning").textContent = warning;
+      $("error").textContent = error;
+    }
 
     /* ---------------- 新鲜度：每秒自增的“X 秒前” ---------------- */
     function ageSeconds(iso) {
@@ -431,6 +475,7 @@
     function card(item) {
       const st = ctlState(item);
       const meta = stateMeta(st);
+      const stateLabel = meta.note ? meta.text + "（" + meta.note + "）" : meta.text;
       const short = ctlShort(item.channel);
       const wrapper = document.createElement("article");
       wrapper.className = "channel " + meta.sev + (st === "offline" ? " off" : "");
@@ -439,10 +484,14 @@
       wrapper.dataset.state = st;
       wrapper.dataset.test = item.testId || "";
       wrapper.tabIndex = 0;
+      if (meta.note) {
+        wrapper.setAttribute("title", meta.note + "（deviceStatus=" +
+                             String(item.deviceStatus || "") + "）");
+      }
       wrapper.setAttribute("aria-label",
         CFG.control
-          ? short + "，" + meta.text + "。按回车或右键打开控制菜单"
-          : short + "，" + meta.text);
+          ? short + "，" + stateLabel + "。按回车或右键打开控制菜单"
+          : short + "，" + stateLabel);
       if (ctlBusy.has(item.channel)) wrapper.setAttribute("aria-busy", "true");
 
       const head = addText(wrapper, "div", "", "ch-head");
@@ -475,6 +524,7 @@
       } else {
         testBits.push("还没有测试");
       }
+      if (meta.note) testBits.push(meta.note);
       addText(wrapper, "div", testBits.join(" · "), "ch-test");
 
       const metrics = addText(wrapper, "div", "", "ch-metrics");
@@ -485,7 +535,7 @@
         return cell;
       };
       metric("电压", value(item.volt));
-      metric("容量", value(item.cap));
+      metric("容量", capacityText(item.cap));
       metric("容量保持率", item.soh === null || item.soh === undefined
                           ? "—" : value(item.soh) + " %");
       metric("圈数", txt(item.cycleId));
@@ -544,10 +594,7 @@
       reanchorControlMenu();
       const states = LEGACY_CHANNELS.map(key => ctlState(state.entries.get(key)));
       $("total").textContent = LEGACY_CHANNELS.length;
-      $("running").textContent = states.filter(s => s === "running").length;
-      $("warning").textContent =
-        states.filter(s => s === "paused" || s === "stop").length;
-      $("error").textContent = states.filter(s => s === "offline").length;
+      paintStats(states);
     }
 
     /* ---------------- 分组渲染（214）：组头 + 增量更新 ----------------
@@ -613,23 +660,23 @@
     }
 
     function groupSummary(chs) {
-      let running = 0, stopped = 0, protect = 0;
+      let running = 0, stopped = 0, finished = 0, protect = 0;
       chs.forEach(function (key) {
-        const item = state.entries.get(key);
-        if (!item || item.status === "offline") return;
-        const s = String(item.deviceStatus || "").toLowerCase();
-        if (s === "working") running += 1;
-        else if (s === "protect") protect += 1;
-        else if (s === "stop" || s === "finish") stopped += 1;
+        const st = ctlState(state.entries.get(key));
+        if (st === "running") running += 1;
+        else if (st === "stop") stopped += 1;
+        else if (st === "finish") finished += 1;
+        else if (st === "protect") protect += 1;
       });
-      return "在跑 " + running + " · 停止 " + stopped + " · 保护 " + protect;
+      return "在跑 " + running + " · 停 " + stopped +
+        " · 完成 " + finished + " · 保护 " + protect;
     }
 
     /* 一张卡用到的字段全在这里；与上次相同就复用旧节点。 */
     function cardSig(item) {
       return JSON.stringify([
         ctlState(item), txt(item.testId), txt(item.stepType), txt(item.stepTimeS),
-        value(item.volt), value(item.cap), txt(item.soh), txt(item.cycleId),
+        value(item.volt), capacityText(item.cap), txt(item.soh), txt(item.cycleId),
         txt(item.message), Array.isArray(item.alerts) ? item.alerts : [],
         txt(item.valuesAt || item.updateAt), ctlText.get(item.channel) || "",
         ctlBusy.has(item.channel) ? 1 : 0
@@ -669,11 +716,7 @@
         return ctlState(state.entries.get(key));
       });
       $("total").textContent = TOTAL_CHANNELS;
-      $("running").textContent = states.filter(function (s) { return s === "running"; }).length;
-      $("warning").textContent = states.filter(function (s) {
-        return s === "paused" || s === "stop";
-      }).length;
-      $("error").textContent = states.filter(function (s) { return s === "offline"; }).length;
+      paintStats(states);
       reanchorControlMenu();
     }
 
@@ -829,7 +872,8 @@
         const analysisHref = test
           ? "/neware/analysis?ds=" + enc(ch + "|" + test) : "";
         const lightBlocked = st === "running";
-        const startable = st === "stop" || st === "idle";
+        const startable = st === "stop" || st === "finish" || st === "protect"
+          || st === "idle";
         const startReason = st === "running" ? "通道正在测试，不能再次启动"
           : st === "paused" ? "通道已暂停；先接续或停止"
           : "状态未知，先确认设备在线";
@@ -1245,8 +1289,8 @@
       const foot = $("foot");
       if (foot) {
         foot.textContent = CFG.control
-          ? "绿：运行中 · 黄：暂停/已停止 · 灰：空闲/离线。右键通道卡打开控制菜单。"
-          : "绿：运行中 · 黄：暂停/已停止 · 灰：空闲/离线。本页只读，不提供控制入口。";
+          ? "绿：运行中 · 黄：暂停/已停止 · 红：保护 · 灰：已完成/空闲/离线。右键通道卡打开控制菜单。"
+          : "绿：运行中 · 黄：暂停/已停止 · 红：保护 · 灰：已完成/空闲/离线。本页只读，不提供控制入口。";
       }
     }
 
