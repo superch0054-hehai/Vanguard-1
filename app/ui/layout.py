@@ -72,7 +72,7 @@ def topbar(active: str, root: Path) -> str:
     time_html = f'<span class="ui-data-time">数据 {c.esc(data_time)}</span>' if data_time else ""
     return f"""
 <header class="ui-topbar">
-  <a class="ui-brand" href="/" aria-label="回到平台首页">
+  <a class="ui-brand" href="/neware" aria-label="回到平台首页">
     <span class="ui-mark" aria-hidden="true">河</span>
     <b>{c.esc(BRAND)}</b>
   </a>

@@ -85,7 +85,7 @@ def main() -> int:
             return 1
 
         cases = [
-            ("/", "新威 · 循环与 SOH"),
+            ("/", "智能问答"),          # 旧门户口 302 → /neware
             ("/today", "需要你处理"),
             ("/today", "最近数据集"),
             ("/neware", "智能问答"),

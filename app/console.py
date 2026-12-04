@@ -1849,13 +1849,8 @@ class Handler(BaseHTTPRequestHandler):
                     q[k] = unquote(v)
 
         if path == "/":
-            dong = _donghua_json("/api/health")
-            cat = _donghua_json("/api/catalog") if dong else None
-            _sum = (cat or {}).get("summary") or {}
-            from ui.pages import portal as ui_portal
-            self._send(ui_portal.render(Path(self.data_dir), self.share_dir,
-                       {"online": bool(dong), "roots": _sum.get("roots") or 0,
-                        "scanned_at": _sum.get("scanned_at")}))
+            # 旧门户页已下线（入口合并到智能问答）；旧书签仍可用。
+            self._redirect("/neware")
         elif path == "/today":
             dong = _donghua_json("/api/health")
             cat = _donghua_json("/api/catalog") if dong else None
