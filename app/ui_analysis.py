@@ -91,7 +91,7 @@ def datasets(root: Path) -> list[dict]:
     为什么要筛 steps.csv：这一页的每一条曲线都来自工步层；没有 steps.csv 的桶
     点进来只会是一屏空图，不如不列（数据页仍然会列出它们，那是另一件事）。
     """
-    from console import find_dataset_dirs, load_manifest
+    from dataset_info import find_dataset_dirs, load_manifest
 
     out = []
     for rec in load_manifest(Path(root)):
@@ -111,7 +111,7 @@ def read_dataset(root: Path, rec: dict) -> dict:
     ★ 指标走 `console.resolve_soh()`（= `probe.soh_preview` 现算）：
       和数据页、详情页、报告是同一个函数，页面之间不会出现两个数。
     """
-    from console import find_dataset_dirs, resolve_soh
+    from dataset_info import find_dataset_dirs, resolve_soh
 
     root = Path(root)
     ddir = find_dataset_dirs(root, rec)

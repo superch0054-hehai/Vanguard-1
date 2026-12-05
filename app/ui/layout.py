@@ -43,9 +43,9 @@ def human_ts(value) -> str:
 def _service(root: Path) -> tuple[str, str, str]:
     """返回 (文案, 色调, 数据时间)。任何异常都显示未知，不让页面 500。"""
     try:
-        import console
-        st = console.load_status(root)
-        age, tone = console.latest_status_age(st)
+        import dataset_info
+        st = dataset_info.load_status(root)
+        age, tone = dataset_info.latest_status_age(st)
     except Exception:
         return ("服务状态未知", "muted", "")
     if not st.get("updated_at"):

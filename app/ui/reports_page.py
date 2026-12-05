@@ -7,12 +7,10 @@ from urllib.parse import quote
 
 from .css import REPORTS_CSS
 from .shell import _esc, shell
+from reports_service import REPORT_DIRS
 
 
 
-# 报告产物的两个落点（进行中那份 / 正式数据集那份）。
-# ★ 唯一出处：报告页列文件（render_reports）与 console.find_report() 都按它找。
-REPORT_DIRS = ("报告任务", "报告任务-正式数据集")
 
 
 # 历史归档名：SOH分析报告_<通道串>_<YYYYmmdd_HHMMSS>[~N][-正式数据集].html

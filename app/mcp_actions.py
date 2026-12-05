@@ -46,7 +46,7 @@ def tool_list_datasets(root: Path) -> str:
       实测踩过：agent 拿 17.01% 下结论"这批电池衰减快"）。基准改成第 4 圈之后那个坑
       不存在了，⚠ 也一并撤掉 —— 留着只会误导（**别把已经解掉的坑继续标着**）。
     """
-    import console                        # 只读地用控制台那套取数口径（唯一出处）
+    import dataset_info as console                        # 只读地用控制台那套取数口径（唯一出处）
     recs = console.load_manifest(root)
     if not recs:
         return "还没有采集到任何数据集。"
@@ -91,7 +91,7 @@ def _digest(channel: str, testid, soh: dict, caveat: str = "") -> str:
     def g(k, unit="", nd=1):
         v = soh.get(k)
         return "—" if v is None else (f"{float(v):.{nd}f}{unit}")
-    import console
+    import dataset_info as console
     out = (f"通道 {channel}（测试编号 {testid}）：共 {soh.get('cycle_count', '—')} 圈；"
            f"首圈放电容量 {g('first_discharge_cap_mah')} mAh，末圈 {g('last_discharge_cap_mah')} mAh；"
            f"容量保持率 {g('capacity_retention_pct', '%', 2)}"
@@ -123,7 +123,7 @@ def tool_cell_summary(root: Path, channel: str) -> str:
     ★ 真机现场：10-3 / 10-4 的最新 testid 是刚起的新测试，`latest_dataset` 会取到它、
       `soh_preview` 说不可用 ⇒ 一律回"没有数据"。**"最新"不等于"有数据"。**
     """
-    import console
+    import dataset_info as console
     ch = str(channel).strip()
     recs = [r for r in console.load_manifest(root)
             if _short_channel(str(r.get("channel") or "")) == ch]
@@ -264,7 +264,7 @@ def tool_request_report(root: Path, ch_a: str, ch_b: str,
     通道必须真存在（拿 manifest 校验）——不能让 agent 编一个通道名，
     让人在一个不存在的对比上点确认；四颗还不能重复。
     """
-    import console
+    import dataset_info as console
     vals = {"长循环·实验样": ch_a, "长循环·对比样": ch_b,
             "倍率·实验样": ch_c, "倍率·对比样": ch_d}
     vals = {k: str(v or "").strip() for k, v in vals.items()}

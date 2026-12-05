@@ -40,6 +40,7 @@ from _bootstrap import (ROOT, TEST_DIR, TMP, APP_DIR, SCRIPTS_DIR,
                         SCAFFOLD_DIR, MODEL_OPS_DIR, ASSETS_DIR, DONGHUA_DIR)  # noqa: E402
 
 import agent_health
+import chat_routes
 import console
 import ui_ai
 
@@ -50,8 +51,8 @@ BAR = "=" * 72
 
 _ORIG_HTTP_TIMEOUT = agent_health.HTTP_TIMEOUT
 _ORIG_PROBE_TIMEOUT = agent_health.PROBE_TIMEOUT
-_ORIG_BASE = console.AGENT_HEALTH_BASE
-_ORIG_MODEL_BASE = console.AGENT_HEALTH_MODEL_BASE
+_ORIG_BASE = chat_routes.AGENT_HEALTH_BASE
+_ORIG_MODEL_BASE = chat_routes.AGENT_HEALTH_MODEL_BASE
 
 
 # ---------------------------------------------------------------------------
@@ -181,8 +182,8 @@ class Checker:
 # 适配层快照（进程内调用，不走 HTTP）
 # ---------------------------------------------------------------------------
 def snapshot(base: str, deep: bool = False, model_base: str | None = None) -> dict:
-    console.AGENT_HEALTH_BASE = base
-    console.AGENT_HEALTH_MODEL_BASE = model_base or base
+    chat_routes.AGENT_HEALTH_BASE = base
+    chat_routes.AGENT_HEALTH_MODEL_BASE = model_base or base
     return console.agent_health_snapshot(deep=deep)
 
 
@@ -601,8 +602,8 @@ def main() -> int:
     finally:
         srv.shutdown()
         srv.server_close()
-        console.AGENT_HEALTH_BASE = _ORIG_BASE
-        console.AGENT_HEALTH_MODEL_BASE = _ORIG_MODEL_BASE
+        chat_routes.AGENT_HEALTH_BASE = _ORIG_BASE
+        chat_routes.AGENT_HEALTH_MODEL_BASE = _ORIG_MODEL_BASE
         agent_health.HTTP_TIMEOUT = _ORIG_HTTP_TIMEOUT
         agent_health.PROBE_TIMEOUT = _ORIG_PROBE_TIMEOUT
         shutil.rmtree(data_dir, ignore_errors=True)

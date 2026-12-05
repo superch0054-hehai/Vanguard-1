@@ -15,8 +15,13 @@ LIVE_CHANNELS = ("27-188-10-1", "27-188-10-2", "27-188-10-3", "27-188-10-4",
 
 
 def _console():
-    import console
-    return console
+    import dataset_info
+    return dataset_info
+
+
+def _reports():
+    import reports_service
+    return reports_service
 
 
 def _ui_ai():
@@ -296,7 +301,7 @@ def today(root: Path, share_dir=None, donghua=None) -> dict:
                 })
 
     try:
-        report_state = _console().report_state(Path(root))
+        report_state = _reports().report_state(Path(root))
     except Exception:
         report_state = {}
     if report_state.get("state") == "running":

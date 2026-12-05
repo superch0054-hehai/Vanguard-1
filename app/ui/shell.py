@@ -9,6 +9,7 @@ import html
 from pathlib import Path
 
 from .css import FAMILY_CSS, SHELL_CSS
+from dataset_info import human_ts
 
 
 
@@ -86,17 +87,6 @@ def top_bar(root: Path, active: str) -> str:
             f"<div class='aihint'><span class='dot{cls}'></span>"
             f"<span>{_esc(_svc)}</span>"
             f"<span>数据截至 {_esc(human_ts(st.get('updated_at')))}</span></div></div>")
-
-
-def human_ts(ts) -> str:
-    """把 ISO 时间戳（`2026-10-15T05:45:31`）写成 `2026-10-15 05:45`；认不出就原样返回。
-
-    ★ 页面上的时间一律走这里 —— ISO 那个 `T` 是给机器看的（用户 2026-10-15 指出的"机器味"）。
-    """
-    s = str(ts or "").strip()
-    if len(s) >= 16 and s[4] == "-" and s[10] in ("T", " "):
-        return f"{s[:10]} {s[11:16]}"
-    return s or "—"
 
 
 def shell(root: Path, title: str, active: str, body: str, extra_css: str = "",

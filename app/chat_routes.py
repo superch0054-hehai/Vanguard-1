@@ -1,0 +1,455 @@
+"""问答/会话/ASR 路由与助手健康探测（从 console.py 原样抽出，2026-12-05）。
+
+★ 原样搬迁：/ai/ask 事件、5 个会话接口、语音识别、AI 图与 /ai/agent/health。
+★ 方法转函数：第一个参数为 HTTP handler；逻辑与状态码未改。
+"""
+from __future__ import annotations
+
+import array
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import wave
+from datetime import datetime
+from pathlib import Path
+
+import paths
+import agent_client
+import agent_health
+import chat_sessions
+import ui_ai
+from dataset_info import page
+from ui.figures import figure_rel
+
+
+ASR_MAX_BYTES = 4_000_000       # 60 秒 16k/16bit 单声道约 1.9 MB，留双倍余量
+
+ASR_MAX_SECONDS = 60.0          # 与前端那个 60 秒上限一致（两处要一起改）
+
+ASR_LOCK = threading.Lock()
+
+ASR_WAIT_S = 10                 # 等锁上限：等不到就回 503「忙」，别让请求挂住
+
+CHAT_BODY_LIMIT = 64 * 1024    # 会话接口的 POST 体上限（64KB）
+
+_CHAT_SAVE_WARNED = False
+
+AGENT_HEALTH_BASE = (os.environ.get("AGENT_HEALTH_BASE", "").strip()
+                     or agent_health.DEFAULT_BASE)
+
+AGENT_HEALTH_MODEL_BASE = (os.environ.get("AGENT_HEALTH_MODEL_BASE", "").strip()
+                           or agent_health.DEFAULT_MODEL_BASE)
+
+AGENT_HEALTH_AGENT = os.environ.get("AGENT_HEALTH_AGENT", "").strip() or "default"
+
+HEALTH_HTTP_TIMEOUT = 0.8      # 每个配置接口最多 0.8 秒（本机/局域网，慢成这样已经算坏了）
+
+HEALTH_PROBE_TIMEOUT = 1.6     # ?deep=1 的探针：1.6 秒没回就当失败，不让页面挂住
+
+HEALTH_LOCK_WAIT = 1.0         # 上一次体检还没完就如实说"忙"，不让请求排在后面等
+
+HEALTH_LOCK = threading.Lock()
+
+def _asr_paths() -> tuple[Path, Path, Path]:
+    """识别用的三个路径（python / 脚本 / 模型），**全部可用环境变量覆盖**。
+
+    ★ 默认 python 就是本进程的 `sys.executable`：盒子上缺 python3-venv，
+      依赖装在 `~/batterylab/.asr_pkgs/`、由 asr_once.py 自己加 sys.path，
+      所以**没有 venv**，用系统 python3 直接跑（2026-10-20 实测）。
+    """
+    return (Path(os.environ.get("ASR_PYTHON") or sys.executable),
+            Path(os.environ.get("ASR_SCRIPT") or paths.APP_DIR / "asr_once.py"),
+            Path(os.environ.get("ASR_MODEL")
+                 or paths.VENDOR_DIR / "asr" / "whisper-small-int8-ov"))
+
+def _asr_check_wav(body: bytes) -> str:
+    """合法返回空串，不合法返回人话原因（用 `wave` 真解析，不靠 RIFF 魔数猜）。"""
+    import io
+    import wave
+    try:
+        with wave.open(io.BytesIO(body), "rb") as w:
+            if w.getnchannels() != 1:
+                return "只支持单声道录音"
+            if w.getsampwidth() != 2:
+                return "只支持 16 位 PCM 录音"
+            if w.getframerate() != 16000:
+                return "采样率必须是 16000"
+            if w.getnframes() / float(w.getframerate()) > ASR_MAX_SECONDS:
+                return "录音太长了（最多 60 秒）"
+    except Exception:
+        return "这不是一个能读的 WAV 文件"
+    return ""
+
+def _asr_debug(wav_path: str) -> None:
+    """调试留存：只有设了 `ASR_DEBUG_DIR` 才保存最近 5 段录音 + 音量统计。
+
+    ★ 默认关闭（不设环境变量就什么都不留）；调试完把变量去掉即可。
+      音频只落在盒子本地，供人工试听/对比模型，不写日志、不外发。
+    """
+    root = os.environ.get("ASR_DEBUG_DIR")
+    if not root:
+        return
+    try:
+        import array
+        import wave
+        d = Path(root).expanduser()
+        d.mkdir(parents=True, exist_ok=True)
+        stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+        dst = d / f"asr_{stamp}.wav"
+        shutil.copyfile(wav_path, dst)
+        with wave.open(str(dst), "rb") as w:
+            n, rate, ch, sw = w.getnframes(), w.getframerate(), w.getnchannels(), w.getsampwidth()
+            data = w.readframes(n)
+        stats = {"seconds": round(n / rate, 2), "rate": rate, "channels": ch, "width": sw}
+        if sw == 2 and data:
+            a = array.array("h")
+            a.frombytes(data)
+            peak = max(abs(x) for x in a) / 32768.0
+            rms = (sum(x * x for x in a) / len(a)) ** 0.5 / 32768.0
+            stats.update({"peak": round(peak, 3), "rms": round(rms, 4)})
+        (d / f"asr_{stamp}.json").write_text(
+            json.dumps(stats, ensure_ascii=False), encoding="utf-8")
+        # 只留最近 5 组（wav + json），避免越攒越多
+        wavs = sorted(d.glob("asr_*.wav"))
+        for old in wavs[:-5]:
+            old.unlink(missing_ok=True)
+            old.with_suffix(".json").unlink(missing_ok=True)
+    except Exception:
+        pass          # ★ 调试留存绝不影响识别本身
+
+def _asr_transcribe(body: bytes) -> dict:
+    """跑一次识别；成功返回 {"text","elapsed_s"}，失败抛 RuntimeError(消息, 状态码)。
+
+    ★ 子进程的输出契约（与 asr_once.py 约定）：stdout **最后一行**是一行 JSON。
+      前面多打几行日志不影响；读不出来就当失败（502），别猜。
+    """
+    py, script, model = _asr_paths()
+    for p, what in ((py, "ASR_PYTHON"), (script, "ASR_SCRIPT"), (model, "ASR_MODEL")):
+        if not p.exists():
+            raise RuntimeError(f"语音识别还没安装好（缺 {what}）", 503)
+    import tempfile
+    fd, path = tempfile.mkstemp(suffix=".wav")
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(body)
+        _asr_debug(path)
+        # ★ OMP_NUM_THREADS=2：别让一个识别把盒子的核全占了（采集/页面还要跑）
+        env = dict(os.environ, OMP_NUM_THREADS="2")
+        try:
+            cmd = [str(py), str(script), "--wav", path, "--model", str(model)]
+            # ★ 别和 35B 抢 CPU：Linux 上降优先级（Windows 没有 nice，跳过；
+            #   OMP_NUM_THREADS=2 已经限了线程数）。
+            if os.name != "nt":
+                _nice = shutil.which("nice")
+                if _nice:
+                    cmd = [_nice, "-n", "10"] + cmd
+            r = subprocess.run(cmd, capture_output=True, text=True,
+                               timeout=float(os.environ.get("ASR_TIMEOUT", "60")), env=env)
+        except subprocess.TimeoutExpired:
+            raise RuntimeError("语音识别超时，请重试", 504) from None
+        if r.returncode != 0:
+            tail = (r.stderr or "").strip().splitlines()[-1:] or ["识别进程失败"]
+            raise RuntimeError(f"没听清，请再说一遍（{tail[0][:120]}）", 502)
+        lines = [ln for ln in (r.stdout or "").splitlines() if ln.strip()]
+        try:
+            got = json.loads(lines[-1])
+            return {"text": str(got.get("text") or "").strip(),
+                    "elapsed_s": got.get("elapsed_s")}
+        except Exception:
+            raise RuntimeError("识别结果读不出来", 502) from None
+    finally:
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+
+def _warn_chat_save(exc: BaseException) -> None:
+    """会话落盘失败：每个进程只喊一次（每条消息都喊会把日志刷满）。"""
+    global _CHAT_SAVE_WARNED
+    if _CHAT_SAVE_WARNED:
+        return
+    _CHAT_SAVE_WARNED = True
+    print(f"[WARN] 会话历史落盘失败（这一轮不记历史，回答照常）："
+          f"{type(exc).__name__}: {exc}", file=sys.stderr)
+
+def ai_ask_events(text: str, session_id: str = "", store=None, device: str = "",
+                  on_session=None):
+    meta: dict | None = None
+    wanted = (session_id or "").strip()
+    kind = chat_sessions.classify_sid(wanted)
+    if kind == "invalid":
+        # 像平台号却形态不对 / 含 `/`、`..`：明确报错，**绝不**拼进文件名或静默换新会话
+        yield ("error", {"code": "bad_session", "message": "会话号不合法"})
+        return
+    # kind == "legacy"：旧前端的 `web-…` 号 —— 不落盘、不建平台会话，原样交给 agent
+    # （P1 先上后端、P2 才改页面；这段时间旧页面必须照常能问，行为一字不改）。
+    if store is not None and kind in ("empty", "platform"):
+        try:
+            meta = store.ensure(wanted, text, device)
+        except ValueError as exc:
+            # 非法 sid（路径穿越等）：明确报错，**绝不**静默换成新会话
+            yield ("error", {"code": "bad_session", "message": str(exc)})
+            return
+        except OSError as exc:
+            # 存储坏了不挡问答（这一轮不落盘，照常回答），但要说一次。
+            _warn_chat_save(exc)
+            meta = None
+        else:
+            if meta["sid"] != wanted:
+                payload = {"sid": meta["sid"], "title": meta["title"],
+                           "device": meta["device"]}
+                if on_session is not None:
+                    on_session(payload)
+                yield ("session", payload)
+
+    def _save(role: str, body: str) -> None:
+        if store is None or meta is None:
+            return
+        try:
+            store.append(meta["sid"], role, body)
+        except (OSError, ValueError) as exc:
+            # 落盘失败不该把正在看的回答掐断，但**不许静默**：每个进程只喊一次，
+            # 免得每条消息刷一行。
+            _warn_chat_save(exc)
+
+    # ★ 新会话把**平台发的 sid** 交给 agent：下一轮带同一个 sid 才接得上上下文
+    #   （agent_client 对空 sid 会自己生成 `web-…`，那和平台历史是两套号）。
+    agent_sid = meta["sid"] if meta else session_id
+    for ev in agent_client.frames(text, agent_sid):
+        if ev[0] == "delta":
+            yield ("delta", {"text": ev[1]})
+        elif ev[0] == "tool":
+            yield ("status", {"text": ev[1]})
+        elif ev[0] == "done":
+            # ★ 先落盘**原文**，再 yield 给前端（actions 是界面附加的，不属于回答正文）
+            _save("assistant", ev[1])
+            # ★ 指路按钮**只给回答里真提到的那几条**（`actions_for_text`）——
+            #   原来是"无条件给全部四条"，于是回答下面又冒出四个按钮、和页面上
+            #   "快捷操作"那四张卡重复（用户 2026-10-16 指出）。答完就没下文的那种
+            #   （"10-1 跑了 104 圈"）一条都不给。
+            yield ("done", {"text": ev[1], "actions": ui_ai.actions_for_text(ev[1])})
+        else:
+            # 失败也要留痕：历史里写清是哪一类错误，别让这一问凭空消失
+            _save("assistant", f"[回答失败] {ev[1]}: {ev[2]}")
+            yield ("error", {"code": ev[1], "message": ev[2]})
+
+def agent_health_snapshot(deep: bool = False) -> dict:
+    """一次只读健康快照（给 `/ai/agent/health` 用）。
+
+    `deep=False`（默认）只查 QwenPaw 的版本 / 生效模型 / 模型参数 / MCP 工具；
+    `deep=True` 才追加工具调用探针（会真请求模型）。**任何异常都不外抛**。
+    """
+    def _now() -> str:
+        # 页面上的时间一律这个形状（与 human_ts 一致，不带 ISO 的 T）
+        return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+    out = {"ok": False, "checks": [], "failed": [], "deep": bool(deep),
+           "unreachable": False, "generated_at": _now()}
+
+    if not HEALTH_LOCK.acquire(timeout=HEALTH_LOCK_WAIT):
+        # 上一次体检还没结束：如实说，不排队等（页面不能因此挂住）
+        out["checks"] = [{"name": "体检", "ok": False,
+                          "detail": "上一次体检还没结束（助手响应太慢）"}]
+        out["failed"] = ["体检"]
+        return out
+    try:
+        old_http, old_probe = agent_health.HTTP_TIMEOUT, agent_health.PROBE_TIMEOUT
+        agent_health.HTTP_TIMEOUT = HEALTH_HTTP_TIMEOUT
+        agent_health.PROBE_TIMEOUT = HEALTH_PROBE_TIMEOUT
+        try:
+            res = agent_health.run_checks(
+                base=AGENT_HEALTH_BASE, model_base=AGENT_HEALTH_MODEL_BASE,
+                agent=AGENT_HEALTH_AGENT, skip_probe=not deep)
+        finally:
+            # ★ 一定还原：CLI 与将来的其它调用者仍用它们自己的宽超时
+            agent_health.HTTP_TIMEOUT = old_http
+            agent_health.PROBE_TIMEOUT = old_probe
+    except Exception as exc:                                   # noqa: BLE001
+        # 体检函数自己承诺不抛；这里再兜一层，保证页面永远拿到一个 JSON
+        out["checks"] = [{"name": "体检", "ok": False,
+                          "detail": f"{type(exc).__name__}: {exc}"}]
+        out["failed"] = ["体检"]
+        return out
+    finally:
+        HEALTH_LOCK.release()
+
+    # `--skip-probe` 会留一条 `ok: None, skipped: true` —— 不是失败，也不是通过，
+    # 不放进 checks（否则页面/脚本会把它当成一项结果）。
+    checks = [c for c in (res.get("checks") or []) if c.get("ok") is not None]
+    if not checks:
+        # 体检没给任何一项 = 它的契约变了/坏了 —— 不能因为"没有失败项"就说正常
+        out["checks"] = [{"name": "体检", "ok": False,
+                          "detail": "体检没有返回任何检查项"}]
+        out["failed"] = ["体检"]
+        return out
+    out["checks"] = [{"name": c.get("name") or "?", "ok": bool(c.get("ok")),
+                      "detail": c.get("detail") or ""} for c in checks]
+    out["failed"] = [c["name"] for c in out["checks"] if not c["ok"]]
+    out["ok"] = not out["failed"]
+    # 「不可达」= 连 /api/version 都拿不到（QwenPaw 整个没起来/端口不通）。
+    # 页面据此说「助手不可达」，而不是把四项配置错误一口气列出来吓人。
+    ver = next((c for c in out["checks"]
+                if c["name"] == agent_health.T_VERSION), None)
+    out["unreachable"] = bool(ver and not ver["ok"]
+                              and "连不上" in (ver.get("detail") or ""))
+    out["generated_at"] = _now()
+    return out
+
+def serve_asr(h):
+    """POST /ai/asr：一段 WAV → 文字（**只读动作**：不写数据、不动设备）。
+
+    状态码是契约（前端只认这几种）：415 不是 audio/wav｜413 太长｜422 WAV 不合规｜
+    503 没安装/忙｜504 超时｜502 识别进程失败｜200 {"text","elapsed_s"}。
+    """
+    ctype = (h.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+    if ctype != "audio/wav":
+        h._json({"error": "只收 audio/wav"}, 415)
+        return
+    try:
+        n = int(h.headers.get("Content-Length") or 0)
+    except ValueError:
+        n = -1
+    # ★ 先看**声明的**长度再读 body：超限时一个字节都不读
+    #   （先读进来再拒绝，等于白扛一份几十 MB 的内存）
+    if n < 0 or n > ASR_MAX_BYTES:
+        h._json({"error": "录音太长了（最多约 60 秒）"}, 413)
+        return
+    body = h.rfile.read(n)
+    why = _asr_check_wav(body)
+    if why:
+        h._json({"error": why}, 422)
+        return
+    if not ASR_LOCK.acquire(timeout=ASR_WAIT_S):
+        h._json({"error": "语音识别忙，请稍后再试"}, 503)
+        return
+    try:
+        h._json(_asr_transcribe(body), 200)
+    except RuntimeError as exc:
+        # RuntimeError(消息, 状态码) —— 两个参数是我们自己的约定，缺了就按 502
+        msg, code = exc.args if len(exc.args) == 2 else (str(exc), 502)
+        h._json({"error": msg}, code)
+    finally:
+        ASR_LOCK.release()
+
+def chat_store(h) -> "chat_sessions.ChatStore":
+    """会话目录 = `runtime/chat_sessions/`（data_dir 是 `runtime/data`）。
+
+    单独一个目录，不写进 `data/` —— 那里是桶 + manifest + grid_live 的契约。
+    """
+    return chat_sessions.ChatStore(Path(h.data_dir).parent / "chat_sessions")
+
+def read_json_object(h, limit: int = CHAT_BODY_LIMIT) -> dict:
+    """读 POST 的 JSON 对象；坏 JSON / 空 body / 超限都抛 ValueError（路由回 400）。"""
+    try:
+        n = int(h.headers.get("Content-Length") or 0)
+    except ValueError:
+        n = 0
+    if n <= 0:
+        raise ValueError("请求体是空的")
+    # ★ 先看声明的长度再读：超限时一个字节都不读
+    if n > limit:
+        raise ValueError(f"请求体太大（最多 {limit // 1024}KB）")
+    try:
+        obj = json.loads(h.rfile.read(n).decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        raise ValueError("请求不是合法 JSON") from None
+    if not isinstance(obj, dict):
+        raise ValueError("请求体必须是 JSON 对象")
+    return obj
+
+def serve_sessions_create(h):
+    """POST /ai/sessions：建会话（sid 由服务端发，标题 = 首问截断）。"""
+    try:
+        body = read_json_object(h)
+        meta = chat_store(h).create(str(body.get("question") or ""),
+                                         str(body.get("device") or ""))
+    except ValueError as exc:
+        h._json({"ok": False, "error": str(exc)}, 400)
+        return
+    except OSError as exc:
+        h._json({"ok": False, "error": f"会话存不下来：{exc}"}, 500)
+        return
+    h._json({"ok": True, "sid": meta["sid"], "title": meta["title"],
+                "device": meta["device"], "created_at": meta["created_at"]})
+
+def serve_sessions_list(h):
+    """GET /ai/sessions：历史会话（updated_at 倒序）。"""
+    try:
+        sessions = chat_store(h).list()
+    except OSError as exc:
+        h._json({"ok": False, "error": f"读不了会话目录：{exc}"}, 500)
+        return
+    h._json({"ok": True, "sessions": sessions})
+
+def serve_sessions_rename(h):
+    """POST /ai/sessions/rename：改标题（只重写第一行）。"""
+    try:
+        body = read_json_object(h)
+        sess = chat_store(h).rename(str(body.get("sid") or ""),
+                                         str(body.get("title") or ""))
+    except ValueError as exc:
+        h._json({"ok": False, "error": str(exc)}, 400)
+        return
+    except OSError as exc:
+        h._json({"ok": False, "error": f"改名失败：{exc}"}, 500)
+        return
+    if sess is None:
+        h._json({"ok": False, "error": "没有这个会话"}, 404)
+        return
+    h._json({"ok": True, "session": sess})
+
+def serve_sessions_delete(h):
+    """POST /ai/sessions/delete：删会话（unlink）。"""
+    try:
+        body = read_json_object(h)
+        ok = chat_store(h).delete(str(body.get("sid") or ""))
+    except ValueError as exc:
+        h._json({"ok": False, "error": str(exc)}, 400)
+        return
+    except OSError as exc:
+        h._json({"ok": False, "error": f"删除失败：{exc}"}, 500)
+        return
+    h._json({"ok": bool(ok)})
+
+def serve_sessions_messages(h, q: dict):
+    """GET /ai/sessions/messages?sid=：该会话全部消息。"""
+    sid = (q.get("sid") or "").strip()
+    if not sid:
+        h._json({"ok": False, "error": "缺少 sid"}, 400)
+        return
+    try:
+        msgs = chat_store(h).messages(sid)
+    except ValueError as exc:
+        h._json({"ok": False, "error": str(exc)}, 400)
+        return
+    except OSError as exc:
+        h._json({"ok": False, "error": f"读不了会话：{exc}"}, 500)
+        return
+    h._json({"ok": True, "messages": msgs})
+
+def serve_ai_figure(h, name: str):
+    """只发图目录底下的 .svg（白名单 / 防穿越全在 figure_rel 里）。
+
+    ★ 越权名字一律 404 —— 这里**绝不**自己去拼路径，只认 figure_rel 解析出来的那个文件。
+    """
+    p = figure_rel(h.share_dir, name)
+    if p is None:
+        h._send(page("没找到", "<h1>没有这张图</h1>"), 404)
+        return
+    try:
+        data = p.read_bytes()
+    except OSError:
+        h._send(page("读不了", "<h1>读不了这张图</h1>"), 404)
+        return
+    # ★ 直接用浏览器导航到本路由时，SVG 会拿到**顶层上下文、且与控制台同源**。
+    #   今天这些 SVG 都是 figures.py 生成的（文本过了 esc），但共享目录可写 ——
+    #   nosniff + 关掉脚本/外链，让"将来某个生产者写了裸 SVG"没有立足点。
+    h._send(data, 200, "image/svg+xml; charset=utf-8",
+               {"X-Content-Type-Options": "nosniff",
+                "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'"})
+
+
