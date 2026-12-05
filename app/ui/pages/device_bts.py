@@ -6,6 +6,7 @@ import re
 from pathlib import Path
 
 from .. import layout
+from ..css import GRID_EMBED_CSS
 
 
 EMBED_CSS = """
@@ -20,13 +21,12 @@ EMBED_CSS = """
 
 def render(root: Path) -> bytes:
     import paths
-    import ui_ai
 
     source = (paths.ASSETS_DIR / "battery_grid_web.html").read_text(encoding="utf-8")
     style = re.search(r"<style>(.*?)</style>", source, re.S)
     body = re.search(r"<body[^>]*>(.*?)</body>", source, re.S)
     if style is None or body is None:
         raise ValueError("battery_grid_web.html 缺少 <style> 或 <body>")
-    css = style.group(1) + ui_ai.GRID_EMBED_CSS + EMBED_CSS
+    css = style.group(1) + GRID_EMBED_CSS + EMBED_CSS
     page = f"<div class='gridpage grid-embed'>{body.group(1)}</div>"
     return layout.page(root, "新威 · 运行台", page, "/neware/devices/bts", extra_css=css)

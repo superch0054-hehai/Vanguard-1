@@ -61,6 +61,13 @@ import ui_ai
 from ui import layout as ui_layout
 import ui_analysis       # 数据分析工作台（正式页 /neware/analysis，套 v2 外壳）
 import ui_start          # 启动实验任务页（/neware/grid/start，v2 外壳）
+from ui.css import DATA_CSS, DETAIL_CSS
+from ui.donghua_pages import (render_donghua, render_donghua_chat,
+                              render_donghua_reports, render_donghua_workbench)
+from ui.figures import fig_ordered, figure_rel
+from ui.reports_page import REPORT_DIRS
+from ui.run_page import render_ai_run
+from ui.shell import bind as ui_bind, human_ts
 VERSION = "1.0"
 UI_PREVIEW_ENABLED = False
 DEFAULT_PORT = 8090
@@ -423,7 +430,7 @@ def brand(title: str = "BatteryLab 数据控制台",
     """旧外壳的页头：校徽 + 标题。校徽走 CSS 变量 --seal（整个页面只内嵌一份），不发额外请求。
 
     ⚠ 2026-10-15 起**没有调用方了**：最后一个用它的页面（数据集详情）也搬到了
-      ui_ai.shell + ui_ai.DETAIL_CSS。留着是与 page()/CSS/PAGE 做一整套 ——
+      ui.shell + DETAIL_CSS。留着是与 page()/CSS/PAGE 做一整套 ——
       404 与出错页还在用那套旧外壳（要清就整套一起清，别只摘一个，否则旧外壳会半残）。
     """
     return ('<div class="brand">'
@@ -524,7 +531,7 @@ def render_home(root: Path, share_dir: Path | None, msg: str = "") -> bytes:
             f"<td>{ret_cell}</td>"
             f"<td>{esc(r.get('detail_count', 0))}</td>"
             f"<td>{'✅' if r.get('upload_complete') else '⚠️ 未传完'}</td>"
-            f"<td>{esc(ui_ai.human_ts(r.get('collected_at')))}</td>"
+            f"<td>{esc(human_ts(r.get('collected_at')))}</td>"
             f"<td><a href='/dataset?channel={chan}&testid={tid}'>查看</a></td>"
             "</tr>")
 
@@ -553,7 +560,7 @@ def render_home(root: Path, share_dir: Path | None, msg: str = "") -> bytes:
                 esc(r["channel"]), esc(r["testid"]),
                 esc(r["rows"] if r["rows"] is not None else "—"),
                 esc(r["total"] if r["total"] is not None else "—"),
-                esc(ui_ai.human_ts(r["updated_at"])))
+                esc(human_ts(r["updated_at"])))
             for r in live)
         live_html = (
             "<h2 id='live'>正在跑的测试（每天自动补一次）</h2>"
@@ -621,19 +628,19 @@ def render_home(root: Path, share_dir: Path | None, msg: str = "") -> bytes:
     # ★ 数据页套 v2 外壳：内容一字未动，只换页头/外壳。
     #   旧页头（brand()）与那张「生成报告」卡片都去掉了 —— 报告职责已交给 /ai → /ai/run。
     return ui_layout.page(root, "数据", body, "/neware/datasets/neware",
-                          extra_css=ui_ai.DATA_CSS)
+                          extra_css=DATA_CSS)
 
 
 def render_dataset(root: Path, rec: dict) -> bytes:
     """单颗电芯的详情页（从数据页那行的「查看」进来）。
 
-    ★ 已套新外壳（ui_ai.shell + DETAIL_CSS）：**内容与图表逻辑一字未动**，只换了
+    ★ 已套新外壳（ui.shell + DETAIL_CSS）：**内容与图表逻辑一字未动**，只换了
       页头/页脚/水印。改动面仅三处：
         ① 旧页头 brand() 那两行搬进正文（h1 + .sub）—— 外壳的页头只放平台名，
            不放本页名字（否则页面上就没有块地方写"这是哪一页"了）；
         ② 正文里两个"共享目录"、一个"数据完整性"改成了人话（"数据目录"/"数据是否传完"）
            —— 界面文案不许有计算机味的词，详情页也要过那一关（见 selftest_ui_ai ㉙）。
-        ③ 返回改 ui_ai.shell。
+        ③ 返回改 ui.shell。
       ⚠ 旧外壳 page()/CSS/PAGE 仍留着 —— 404 与出错页还在用（本页 404 也走那边）。
     """
     soh = resolve_soh(root, rec)
@@ -997,7 +1004,7 @@ def render_dataset(root: Path, rec: dict) -> bytes:
 <table>
   <tr><td>电池条码</td><td><code>{esc(rec.get('barcode') or '（空）')}</code></td></tr>
   <tr><td>设备</td><td>{esc(rec.get('devtype_name'))}（设备号 {esc(rec.get('devid'))}）</td></tr>
-  <tr><td>采集时间</td><td>{esc(ui_ai.human_ts(rec.get('collected_at')))}</td></tr>
+  <tr><td>采集时间</td><td>{esc(human_ts(rec.get('collected_at')))}</td></tr>
   <tr><td>数据是否传完</td><td>{"✅ 客户端确认已传完" if rec.get("upload_complete") else "⚠️ <b>未传完</b>，数据可能不完整"}
       （逐条数据 {esc(rec.get('detail_count', 0))} 行，工步 {esc(rec.get('step_count', 0))} 条）</td></tr>
   <tr><td>数据由哪个版本写入</td><td>{esc(rec.get('parser_version'))}</td></tr>
@@ -1028,7 +1035,7 @@ SVG 是矢量图，放大不失真，推荐嵌进 Word 报告；CSV 是本页那
     # ★ 套 v2 外壳：旧页头那两行原样搬进正文（h1 = 本页名字，.sub = 原来那句说明）。
     #   外壳页头只放平台名 —— 本页名字留在正文里，页面上才有"这是哪一页"。
     return ui_layout.page(root, "数据详情", body, "/neware/datasets/neware",
-                          extra_css=ui_ai.DETAIL_CSS)
+                          extra_css=DETAIL_CSS)
 
 
 # ---------------------------------------------------------------------------
@@ -1394,7 +1401,7 @@ class Handler(BaseHTTPRequestHandler):
     def _serve_donghua_workbench(self, job_id: str):
         ds = _donghua_json("/api/datasets")
         jobs = _donghua_json("/api/jobs")
-        self._send(ui_ai.render_donghua_workbench(
+        self._send(render_donghua_workbench(
             self.data_dir, ds, jobs, job_id=job_id))
 
     def _serve_donghua_start(self):
@@ -1419,7 +1426,7 @@ class Handler(BaseHTTPRequestHandler):
     def _serve_donghua_workbench_error(self, message: str):
         ds = _donghua_json("/api/datasets")
         jobs = _donghua_json("/api/jobs")
-        self._send(ui_ai.render_donghua_workbench(
+        self._send(render_donghua_workbench(
             self.data_dir, ds, jobs, error=message))
 
     def _serve_donghua_form(self, build: bool):
@@ -1450,7 +1457,7 @@ class Handler(BaseHTTPRequestHandler):
             preview, err = _donghua_post("/api/datasets/preview", payload)
         cat = _donghua_json("/api/catalog")
         ds = _donghua_json("/api/datasets")
-        self._send(ui_ai.render_donghua(self.data_dir, self.share_dir, cat, ds,
+        self._send(render_donghua(self.data_dir, self.share_dir, cat, ds,
                                         form=f, preview=preview, error=err or ""))
 
     def _redirect(self, loc: str):
@@ -1819,11 +1826,11 @@ class Handler(BaseHTTPRequestHandler):
         self._json({"ok": True, "messages": msgs})
 
     def _serve_ai_figure(self, name: str):
-        """只发图目录底下的 .svg（白名单 / 防穿越全在 ui_ai.figure_rel 里）。
+        """只发图目录底下的 .svg（白名单 / 防穿越全在 figure_rel 里）。
 
         ★ 越权名字一律 404 —— 这里**绝不**自己去拼路径，只认 figure_rel 解析出来的那个文件。
         """
-        p = ui_ai.figure_rel(self.share_dir, name)
+        p = figure_rel(self.share_dir, name)
         if p is None:
             self._send(page("没找到", "<h1>没有这张图</h1>"), 404)
             return
@@ -1947,7 +1954,7 @@ class Handler(BaseHTTPRequestHandler):
             from ui.pages import reports as ui_reports
             self._send(ui_reports.render(Path(self.data_dir), self.share_dir))
         elif path == "/donghua/chat":
-            self._send(ui_ai.render_donghua_chat(
+            self._send(render_donghua_chat(
                 Path(self.data_dir), _donghua_json("/api/datasets")))
         elif path in (DH_WORK_PREFIX, DH_WORK_PREFIX + "/"):
             self._serve_donghua_workbench(q.get("job", ""))
@@ -1959,7 +1966,7 @@ class Handler(BaseHTTPRequestHandler):
             self._proxy_donghua_api(u, "GET")
         elif path == "/donghua/reports":
             jobs = _donghua_json("/api/jobs")
-            self._send(ui_ai.render_donghua_reports(self.data_dir, self.share_dir, jobs))
+            self._send(render_donghua_reports(self.data_dir, self.share_dir, jobs))
         elif path == "/donghua":
             # 东华工作台已由 v2 设备页 iframe 承载；旧入口只做重定向。
             self._redirect("/neware/devices/dh")
@@ -2000,14 +2007,14 @@ class Handler(BaseHTTPRequestHandler):
                                     device=q.get("device", "")))
         elif path == "/ai/run":
             # ★ 只读页面：进度页骨架（Task 6 填内容）。**起任务**是 POST 那条。
-            self._send(ui_ai.render_ai_run(self.data_dir, self.share_dir, q))
+            self._send(render_ai_run(self.data_dir, self.share_dir, q))
         elif path == "/ai/fig":
-            # ★ 转发报告图（只读，白名单在 ui_ai.figure_rel：只能读 图/ 底下的 .svg）。
+            # ★ 转发报告图（只读，白名单在 figure_rel：只能读 图/ 底下的 .svg）。
             self._serve_ai_figure(q.get("name", ""))
         elif path == "/ai/figs":
             # ★ 当前有哪些图 + **中文图题**，而且按报告里的图序排好 ——
             #   原来只回文件名（页面用文件名当图注、还按字母序排，跟报告对不上）。
-            self._json({"figs": ui_ai.fig_ordered(self.share_dir)})
+            self._json({"figs": fig_ordered(self.share_dir)})
         elif path == "/ai/pending":
             # ★ 待确认的"生成报告"请求（agent 只能登记，见 mcp_actions.tool_request_report）。
             #   首页每几秒问一次；有就弹确认条。**这里只读**，什么都不启动。
@@ -2287,7 +2294,7 @@ def short_channel(key: str) -> str:
 # ---------------------------------------------------------------------------
 # ★ 这两个文件**不能放在 报告任务/ 里面** —— 报告程序第一步就是 rmtree 重建那个目录，
 #   会把它们清掉（实测：任务在跑、日志和状态却查不到）。放数据目录外面的 logs/。
-#   （产物目录名不在这里写死 —— 唯一出处是 ui_ai.REPORT_DIRS，见 report_dirs()。）
+#   （产物目录名不在这里写死 —— 唯一出处是 REPORT_DIRS，见 report_dirs()。）
 REPORT_LOG_NAME = "报告生成.log"
 REPORT_STATE_NAME = "报告生成.json"
 
@@ -2362,9 +2369,9 @@ def live_text(share_dir: Path | None) -> str:
 def report_dirs(share_dir: Path) -> list[Path]:
     """产物可能落在这两个目录里（进行中那份 / 正式数据集那份）。
 
-    ★ 目录名只有一份出处 = ui_ai.REPORT_DIRS（报告页也按它列文件）。
+    ★ 目录名只有一份出处 = REPORT_DIRS（报告页也按它列文件）。
     """
-    return [share_dir / d for d in ui_ai.REPORT_DIRS]
+    return [share_dir / d for d in REPORT_DIRS]
 
 
 def find_report(share_dir: Path | None, a: str, b: str, c: str = "", d: str = "") -> Path | None:
@@ -2402,7 +2409,7 @@ def find_report(share_dir: Path | None, a: str, b: str, c: str = "", d: str = ""
 #   （render.py 随后把新报告写回这里）。放进 `报告任务/` 的归档会在新任务启动后几秒内
 #   被删掉 —— 那样"历史"只剩正式数据集那半，而**从结果上还看不出来**（页面上一切正常）。
 #   所以归档统一落到另一个顶层报告目录（`报告任务-正式数据集/`）：它同样在
-#   ui_ai.REPORT_DIRS 里（报告库的 glob 扫得到），又不会被这条流水线重建。
+#   REPORT_DIRS 里（报告库的 glob 扫得到），又不会被这条流水线重建。
 # ---------------------------------------------------------------------------
 ARCHIVE_TS_FMT = "%Y%m%d_%H%M%S"
 
@@ -2750,7 +2757,7 @@ def report_start(data_dir: Path, share_dir: Path | None, ch_a: str, ch_b: str,
     st = report_state(data_dir)
     if st.get("state") == "running":
         return False, (f"已经有一个报告任务在跑（{st.get('ch_a')} vs {st.get('ch_b')}，"
-                       f"开始于 {ui_ai.human_ts(st.get('started_at'))}）—— 等它跑完再点。")
+                       f"开始于 {human_ts(st.get('started_at'))}）—— 等它跑完再点。")
     log_p, state_p = report_paths(data_dir)
     log_p.parent.mkdir(parents=True, exist_ok=True)
     # ★ 历史报告：新任务会覆盖同名 canonical，先把**现在这份**留成带时间戳的归档。
@@ -2974,7 +2981,7 @@ def agent_health_snapshot(deep: bool = False) -> dict:
     `deep=True` 才追加工具调用探针（会真请求模型）。**任何异常都不外抛**。
     """
     def _now() -> str:
-        # 页面上的时间一律这个形状（与 ui_ai.human_ts 一致，不带 ISO 的 T）
+        # 页面上的时间一律这个形状（与 human_ts 一致，不带 ISO 的 T）
         return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
     out = {"ok": False, "checks": [], "failed": [], "deep": bool(deep),
@@ -3115,7 +3122,7 @@ def seal_uri() -> str:
 # ★ ui_ai 不反向 import 本模块 —— 由这里把**当前模块对象**递给它。
 #   直接让 ui_ai `import console` 的话，在"以 __main__ 运行"时会把本文件当另一个模块再执行一遍
 #   （于是存在两份 REPORT_STAGES，进度条与自检各看一份）。
-ui_ai.bind(sys.modules[__name__])
+ui_bind(sys.modules[__name__])
 
 
 # ★ 入口守卫必须放在**文件最后**：main() 会一直阻塞在 HTTP 服务上，

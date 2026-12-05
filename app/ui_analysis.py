@@ -25,7 +25,7 @@ import html
 import json
 from pathlib import Path
 
-import ui_ai
+from ui.css import ANALYSIS_CSS
 from ui import layout as ui_layout
 from ui import view_models as vm
 from figures import cycles_of, load_steps
@@ -458,7 +458,7 @@ def render_analysis(data_dir: Path, ds: str = "", cmp: str = "") -> bytes:
         f'<script>{js}</script>'
     )
     return ui_layout.page(root, "数据分析工作台", body,
-                          "/neware/datasets/neware", extra_css=ui_ai.ANALYSIS_CSS)
+                          "/neware/datasets/neware", extra_css=ANALYSIS_CSS)
 
 
 def _empty_page(root: Path) -> bytes:
@@ -472,7 +472,7 @@ def _empty_page(root: Path) -> bytes:
         '</section></div>'
     )
     return ui_layout.page(root, "数据分析工作台", body,
-                          "/neware/datasets/neware", extra_css=ui_ai.ANALYSIS_CSS)
+                          "/neware/datasets/neware", extra_css=ANALYSIS_CSS)
 
 
 def _missing_dataset(root: Path, missing_key: str, recs: list[dict]) -> bytes:
@@ -507,7 +507,7 @@ def _missing_dataset(root: Path, missing_key: str, recs: list[dict]) -> bytes:
         '</section></div>'
     )
     return ui_layout.page(root, "数据分析工作台", body,
-                          "/neware/datasets/neware", extra_css=ui_ai.ANALYSIS_CSS)
+                          "/neware/datasets/neware", extra_css=ANALYSIS_CSS)
 
 
 # ---------------------------------------------------------------------------

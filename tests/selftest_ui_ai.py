@@ -238,14 +238,15 @@ def test_shell() -> int:
     c.ok('window.location.href = "/ai/run"' not in home,
          "★ 对话确认不再跳裸 /ai/run（那会丢掉四个通道）")
     # 没 bind() 时必须明确报错，而不是到渲染时才莫名其妙地崩
-    saved, ui_ai._C = ui_ai._C, None
+    import ui.shell as ui_shell
+    saved, ui_shell._C = ui_shell._C, None
     try:
         try:
             ui_ai.render_ai_home(DATA, None); c.ok(False, "没 bind 却没报错")
         except RuntimeError:
             c.ok(True, "★ 没 bind() → 当场 RuntimeError")
     finally:
-        ui_ai._C = saved
+        ui_shell._C = saved
     c.ok(ui_ai._esc("<b>&'") == "&lt;b&gt;&amp;&#x27;", "★ _esc 转义 < & '")
     # ★ extra_css 真的生效：页面专属 CSS 被拼到外壳样式之后带上
     _probe = ui_ai.shell(DATA, "t", "/ai", "<p>x</p>",
@@ -280,23 +281,10 @@ def test_modules() -> int:
     return c.report()
 
 
-def test_portal() -> int:
-    """㊴ 平台门户 / 双家族外壳：两张等权卡、切换、侧栏、8095 离线提示。"""
+def test_family_shell() -> int:
+    """㊴ 双家族外壳：切换、侧栏、8095 离线提示（门户页已下线）。"""
     c = Checker()
-    print(BAR); print("㊴ 平台门户 / 家族外壳"); print(BAR)
-    p = ui_ai.render_portal(DATA, SHARE, {"online": True, "roots": 34,
-                                          "scanned_at": "2026-10-22 19:00"}).decode("utf-8")
-    c.ok("新威 · 循环与 SOH" in p and "东华 · 电化学表征" in p,
-         "★ 门户两张等权卡都在")
-    c.ok("两块数据，各走各的路" not in p, "★ 门户不再写那句副标题")
-    c.ok("href='/neware'" in p and "href='/donghua'" in p,
-         "★ 两卡分别进 /neware 与 /donghua")
-    c.ok("class='famtabs'" in p and p.index(">东华<") < p.index(">新威<"),
-         "★ 顶部切换是分段控件（东华在左、新威在右）")
-    c.ok("服务在线" in p and "34 个实验目录" in p,
-         "★ 东华状态来自 8095（在线 + 实验目录数）")
-    c.ok("STD 与 1% PBSF" not in p and "CV / EIS / LSV 表征" in p,
-         "★ 门户不再写「STD 与 1% PBSF 对比」")
+    print(BAR); print("㊴ 家族外壳"); print(BAR)
     home = ui_ai.render_ai_home(DATA, SHARE).decode("utf-8")
     c.ok("famtab" in home and "famlink" in home, "★ 家族页有顶部切换与侧栏")
     c.ok("href='/neware/data'" in home, "★ 侧栏第一节指向数据集")
@@ -1959,12 +1947,13 @@ def test_aimods_escaping() -> int:
     """
     c = Checker()
     print(BAR); print("⑭ AIMODS 转义（嵌进 <script> 的唯一防线）"); print(BAR)
-    old = ui_ai.MODULE_BY_MARK
+    import ui.run_page as run_page
+    old = run_page.MODULE_BY_MARK
     danger = "危险 </script><script>alert(1)</script>"
     try:
         bad = dict(old)
         bad[next(iter(bad))] = danger
-        ui_ai.MODULE_BY_MARK = bad
+        run_page.MODULE_BY_MARK = bad
         out = ui_ai._aimods_json()
         c.ok("</script" not in out, "★ 输出里没有裸的 </script（不会把脚本截断）", out[:160])
         c.ok("<" not in out, "★ 输出里一个裸的 < 都没有", out[:160])
@@ -1972,7 +1961,7 @@ def test_aimods_escaping() -> int:
         # 语义还得对：转义后仍是合法 JSON、取回来还是那个名字
         c.ok(json.loads(out)[0]["name"] == danger, "★ 转义后 json.loads 拿回来的名字不变")
     finally:
-        ui_ai.MODULE_BY_MARK = old
+        run_page.MODULE_BY_MARK = old
     return c.report()
 
 
@@ -3535,7 +3524,7 @@ if __name__ == "__main__":
     #   会因为"一个数据集都没有"而假红（盒子上的 glob 顺序恰好排在 selftest_console 后面才没露馅）。
     make_fake_data()
     make_fake_share()
-    rc = (test_shell() | test_portal() | test_modules() | test_routes() | test_home()
+    rc = (test_shell() | test_family_shell() | test_modules() | test_routes() | test_home()
           | test_chat_contract() | test_actions_for_text() | test_chat_routing() | test_chat_wired()
           | test_pick_panel() | test_pick_panel_empty() | test_run_start()
           | test_run_page() | test_live_text() | test_no_jargon() | test_entries_and_links() | test_fig_titles_match_report() | test_mcp_actions() | test_mcp_sync() | test_agent_action_confirm() | test_agent_client() | test_ai_ask_route() | test_dataset_page()

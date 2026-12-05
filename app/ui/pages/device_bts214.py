@@ -15,6 +15,7 @@ from pathlib import Path
 
 from .. import layout
 from .device_bts import EMBED_CSS
+from ..css import GRID_EMBED_CSS
 
 INSTRUMENT_ID = "neware_bts_214"
 
@@ -39,7 +40,6 @@ def _grid_config() -> dict:
 
 def render(root: Path) -> bytes:
     import paths
-    import ui_ai
 
     source = (paths.ASSETS_DIR / "battery_grid_web.html").read_text(encoding="utf-8")
     style = re.search(r"<style>(.*?)</style>", source, re.S)
@@ -48,7 +48,7 @@ def render(root: Path) -> bytes:
         raise ValueError("battery_grid_web.html 缺少 <style> 或 <body>")
     cfg = json.dumps(_grid_config(), ensure_ascii=False).replace("<", "\\u003c")
     inject = f"<script>window.__GRID_CONFIG__ = {cfg};</script>"
-    css = style.group(1) + ui_ai.GRID_EMBED_CSS + EMBED_CSS
+    css = style.group(1) + GRID_EMBED_CSS + EMBED_CSS
     page = f"<div class='gridpage grid-embed'>{inject}{body.group(1)}</div>"
     return layout.page(root, "新威 214 · 运行台", page,
                        "/neware/devices/bts214", extra_css=css)
