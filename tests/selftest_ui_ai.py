@@ -3518,13 +3518,148 @@ def test_reports_count() -> int:
     return c.report()
 
 
+def test_data_contract() -> int:
+    """㊵ canonical 列 / dataset_id / 版本：契约唯一真相在 data_contract。
+
+    ★ 这条测试是**契约钉子**：以后改列名、改 ID 格式、改版本口径，先在这里红。
+    """
+    c = Checker()
+    print(BAR); print("㊵ 数据契约与 dataset_id 规则"); print(BAR)
+    import data_contract as DC
+
+    expected_columns = (
+        "seq", "step", "cycle", "kind", "t_step_ms", "t_abs",
+        "voltage_v", "current_a", "capacity_ah", "energy_wh", "dcir_mohm",
+    )
+    c.ok(tuple(DC.CANONICAL_COLUMNS) == expected_columns,
+         "★ canonical 11 列齐全且顺序固定", str(DC.CANONICAL_COLUMNS))
+
+    expected_map = {
+        "seqid": "seq", "stepid": "step", "cycleid": "cycle",
+        "steptype": "kind", "testtime": "t_step_ms", "atime": "t_abs",
+        "volt": "voltage_v", "curr": "current_a", "cap": "capacity_ah",
+        "eng": "energy_wh", "dcir": "dcir_mohm",
+    }
+    c.ok(DC.VENDOR_TO_CANONICAL == expected_map,
+         "★ 厂商列 → canonical 映射逐项正确", str(DC.VENDOR_TO_CANONICAL))
+    c.ok(set(DC.VENDOR_TO_CANONICAL.values()) == set(expected_columns),
+         "★ 映射值恰好覆盖 11 个 canonical 列（没有漏/多）")
+
+    ignored = {"startseqid", "endseqid", "stepindex", "startvolt",
+               "endvolt", "startcurr", "endcurr", "dbc"}
+    c.ok(set(DC.IGNORED_VENDOR_COLUMNS) == ignored,
+         "★ 忽略列集合完整（含 dbc）", str(sorted(DC.IGNORED_VENDOR_COLUMNS)))
+    c.ok(all(str(v).strip() for v in DC.IGNORED_VENDOR_COLUMNS.values()),
+         "★ 每个忽略列都写明了用途（不留空说明）")
+
+    # 静态扫描 probe.py：它读进去的厂商列必须都被契约覆盖。
+    probe_src = (APP_DIR / "probe.py").read_text(encoding="utf-8")
+    used = set(re.findall(r'''row\.get\(\s*["']([A-Za-z0-9_]+)["']''', probe_src))
+    covered = set(DC.VENDOR_TO_CANONICAL) | set(DC.IGNORED_VENDOR_COLUMNS)
+    c.ok(bool(used) and used <= covered,
+         "★ probe.py 里 row.get 的字面量都被映射表 ∪ 忽略集覆盖",
+         f"未覆盖={sorted(used - covered)}")
+
+    # ID：round-trip + 跨设备同 testid 不撞号。
+    for instrument, channel, testid in (
+            ("neware_bts_188", "27-188-10-1", "247"),
+            ("neware_bts_214", "27-214-1-1", "247")):
+        did = DC.make_dataset_id(instrument, channel, testid)
+        c.ok(did == f"{instrument}:{channel}:{testid}",
+             f"★ make_dataset_id 拼出 {instrument} 的 ID", did)
+        c.ok(DC.is_valid_dataset_id(did),
+             f"★ {instrument} 的 ID 通过校验", did)
+        c.ok(DC.parse_dataset_id(did) == {"instrument_id": instrument,
+                                          "channel": channel, "testid": testid},
+             f"★ {instrument} 的 ID round-trip", str(DC.parse_dataset_id(did)))
+    c.ok(DC.make_dataset_id("neware_bts_188", "27-188-10-1", 247)
+         == "neware_bts_188:27-188-10-1:247",
+         "★ testid 传数字也会变成字符串（不出现 247.0）")
+
+    rec_188 = {"channel": "27-188-10-1", "testid": "247",
+               "devtype": 27, "devid": 188}
+    rec_214 = {"channel": "27-214-1-1", "testid": "247",
+               "devtype": 27, "devid": 214}
+    id_188 = DC.dataset_id_for_record(rec_188)
+    id_214 = DC.dataset_id_for_record(rec_214)
+    c.ok(id_188 == "neware_bts_188:27-188-10-1:247",
+         "★ manifest 记录 → 188 的 dataset_id", id_188)
+    c.ok(id_214 == "neware_bts_214:27-214-1-1:247",
+         "★ manifest 记录 → 214 的 dataset_id", id_214)
+    c.ok(id_188 != id_214,
+         "★★ 跨设备同 testid=247 的两个 ID 不相等（不许撞号）", f"{id_188} / {id_214}")
+
+    # 缺 instrument / 多冒号 / 非法字符 / 空段：全部拒绝。
+    bad_ids = [
+        "", ":27-188-10-1:247", "neware_bts_188::247",
+        "neware_bts_188:27-188-10-1:",
+        "neware_bts_188:27-188-10-1:247:extra",
+        "neware_bts_188:27-188-10-1:24a",
+        "neware bts:27-188-10-1:247",
+        "neware_bts_188:27/188/10/1:247",
+        "neware_bts_188:10-1:247",       # 新威必须是完整四段通道
+    ]
+    for bad in bad_ids:
+        c.ok(DC.parse_dataset_id(bad) is None and not DC.is_valid_dataset_id(bad),
+             f"★ 非法 ID 一律拒绝：{bad!r}", repr(DC.parse_dataset_id(bad)))
+    c.ok(DC.parse_dataset_id(None) is None and not DC.is_valid_dataset_id(None),
+         "★ 非字符串 ID 一律拒绝")
+    c.ok(DC.is_valid_dataset_id("donghua_dcq:10-1:247"),
+         "★ 非新威通道允许短名（四段校验只对新威加严）")
+
+    # instrument 归属：188 按 channels → 214 按 (devtype,devid) → 回退 devid。
+    c.ok(DC.instrument_for_channel("27-188-10-1") == "neware_bts_188",
+         "★ 188 的通道按 devices[].channels 精确匹配",
+         DC.instrument_for_channel("27-188-10-1"))
+    c.ok(DC.instrument_for_channel("27-214-1-1", devtype=27, devid=214)
+         == "neware_bts_214",
+         "★ 214 按 (devtype, devid) 匹配",
+         DC.instrument_for_channel("27-214-1-1", devtype=27, devid=214))
+    c.ok(DC.instrument_for_channel("27-188-99-9", devid=188) == "neware_bts_188",
+         "★ 未知通道按 devid 回退 neware_bts_<devid>")
+    c.ok(DC.instrument_for_channel("27-188-99-9") == "",
+         "★ 没有 devid 时不瞎猜（返回空串）")
+    c.ok(DC.instrument_for_channel(
+        "c-1", devices=[{"instrument_id": "fake_1", "channels": ["c-1"]}])
+        == "fake_1",
+        "★ devices 可注入（测试不依赖真实配置文件）")
+
+    # 版本：collected_at 优先，没有就 step_count。
+    c.ok(DC.dataset_version({"collected_at": "2026-09-25T13:52:55",
+                             "step_count": 99}) == "2026-09-25T13:52:55",
+         "★ 有 collected_at 时版本用它")
+    c.ok(DC.dataset_version({"step_count": 99}) == "99",
+         "★ 没有 collected_at 时版本用 step_count")
+    c.ok(DC.dataset_version({"collected_at": "", "step_count": 0}) == "0",
+         "★ step_count=0 也是有效版本（不被当成空）")
+    c.ok(DC.dataset_version({}) == "", "★ 两个都没有时返回空串")
+
+    # 镜像文档：列名与三条语义都要在（代码常量仍是唯一真相）。
+    doc_path = (ROOT / "docs" / "superpowers" / "plans"
+                / "2026-12-08-Agent数据契约-v1.md")
+    c.ok(doc_path.exists(), "★ 契约镜像文档存在", str(doc_path))
+    doc = doc_path.read_text(encoding="utf-8") if doc_path.exists() else ""
+    c.ok(all(col in doc for col in DC.CANONICAL_COLUMNS),
+         "★ 文档包含 11 个 canonical 列名")
+    c.ok("A / Ah / Wh" in doc and "×1000" in doc and "mΩ" in doc,
+         "★ 文档写明原始单位与展示层 ×1000")
+    c.ok("group_cycles" in doc and "cycleid" in doc and "t_step_ms" in doc,
+         "★ 文档写明圈号与工步时间口径")
+    c.ok("放电容量" in doc and "finished=False" in doc
+         and "第 4 圈" in doc and "null" in doc,
+         "★ 文档写明可用圈 / 剔除末圈 / 基准第 4 圈")
+    c.ok("唯一真相" in doc and "data_contract.py" in doc,
+         "★ 文档声明代码常量是唯一真相")
+    return c.report()
+
+
 if __name__ == "__main__":
     # ★ 夹具由本文件自己造：selftest_console.py 的 make_fake_data / make_fake_share 会写
     #   _console_test_data 与 _console_test_share。不自己造的话，在干净检出上单独跑本文件
     #   会因为"一个数据集都没有"而假红（盒子上的 glob 顺序恰好排在 selftest_console 后面才没露馅）。
     make_fake_data()
     make_fake_share()
-    rc = (test_shell() | test_family_shell() | test_modules() | test_routes() | test_home()
+    rc = (test_data_contract() | test_shell() | test_family_shell() | test_modules() | test_routes() | test_home()
           | test_chat_contract() | test_actions_for_text() | test_chat_routing() | test_chat_wired()
           | test_pick_panel() | test_pick_panel_empty() | test_run_start()
           | test_run_page() | test_live_text() | test_no_jargon() | test_entries_and_links() | test_fig_titles_match_report() | test_mcp_actions() | test_mcp_sync() | test_agent_action_confirm() | test_agent_client() | test_ai_ask_route() | test_dataset_page()
