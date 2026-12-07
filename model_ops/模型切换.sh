@@ -16,13 +16,15 @@
 #
 # 为什么"同一时刻只跑一个"：卡是 32 GB，27B 权重就占 19 GB + KV 7.7 GB，两个放不下
 # （用户 2026-10-13 拍板：换成新模型常驻）。两个容器都不删 —— 切换就是 stop/run，随时可回退。
+# ★ 2026-12-04：OPS 由 `模型运维` 改为 `model_ops` —— 盒子上目录已是英文名，旧路径会让
+#   to-35b/to-27b 报"找不到启动脚本"（qwen36 容器的 Cmd 仍指着旧路径，重建时才暴露）。
 set -u
 
 IMG='harbor.iluvatar.com.cn:10443/saas/mr-bi150-4.4.0-x86-ubuntu20.04-py3.10-poc-vllm-omni:v1.1.1'
 PORT=12345
 JERRY=/home/admin/jerry
 LAB=/home/admin/batterylab
-OPS="$LAB/模型运维"                     # 本脚本与两个启动脚本的家（由 部署.sh 送上来）
+OPS="$LAB/model_ops"                    # 本脚本与两个启动脚本的家（由 部署.sh 送上来的英文目录名）
 D35="$JERRY/Qwen3.6-35B-A3B-W4A8"
 NAME35=qwen36
 NAME27=qwen38

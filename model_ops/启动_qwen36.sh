@@ -32,6 +32,11 @@
 #        后面的参数会变成独立命令（`--enable-auto-tool-choice: command not found`）。
 #        说明写在这里，参数行保持干净。
 #
+# ★ 2026-12-04 扩窗口（用户拍板）：--max-model-len 65536 → 131072。
+#   依据：/metrics 实测 KV 池 285,888 token（kv_cache_size_tokens），131072 只占 46%，
+#   不加显存；QwenPaw 账面 max_input_length=131072，压缩点 0.8×≈104,858，正好对齐。
+#   回滚：把下面参数改回 65536，再 `bash 模型切换.sh to-35b` 重建容器。
+#
 # 可选提速（未启用，要用先量）：文档说 W4A8 **支持 MTP 投机解码**，可加
 #   --speculative-config '{"method":"qwen3_5_mtp","num_speculative_tokens": 4}'
 #   用 `python3 模型自检.py bench` 对比前后 tok/s 再决定（35B-A3B-**AWQ** 不支持，别照抄）。
@@ -47,7 +52,7 @@ exec python3 -m vllm.entrypoints.openai.api_server \
   --served-model-name Qwen3.6-35B-A3B-W4A8 Qwen3.8-27B-AWQ-INT4 \
   --default-chat-template-kwargs '{"enable_thinking": false}' \
   --trust-remote-code \
-  --max-model-len 65536 \
+  --max-model-len 131072 \
   --max-num-seqs 1 \
   --gpu-memory-utilization 0.9 \
   --host 0.0.0.0 --port 12345 \
