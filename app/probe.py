@@ -463,19 +463,11 @@ def bucket_finished(ddir: Path | None) -> bool | None:
     return None                      # 老数据集没有这个标记 → 不知道（那就一圈都不剔，不猜）
 
 
-def soh_preview(steps: list[dict[str, Any]], finished: bool | None = None) -> dict[str, Any]:
-    """用工步层数据算 SOH 关键指标。
+def _aggregate_cycles(steps: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """把工步层聚成"一圈一个字典"（容量 / 能量 / DCIR）—— 口径的唯一出处。
 
-    口径说明：
-
-    1. 工步层的 `cap` / `eng` 是"**该工步内的累计值**"，所以同一圈内
-       各充电工步的 cap 求和 = 该圈总充电容量，放电同理。
-    2. **分圈不按 `cycleid`**（多段循环时它会重复），按"充电阶段"切 —— 见 `group_cycles`。
-    3. **圈号是顺序号**（1..N），和 BTSDA / 客户端显示的一致。
-    4. `cap` / `eng` 原始值是 **Ah / Wh**，这里 ×1000 输出成 **mAh / mWh**
-       （字段名 `_mah` / `_mwh` 才是名副其实的）。
-    5. ★ **进行中的数据集要剔除末圈**（`finished=False`）：那一圈还在写、容量必然偏小。
-       与报告同一口径；`finished=None` = 不知道（老数据集没标记）→ 一圈都不剔，**不猜**。
+    ★ `soh_preview` 与 `cycle_series` 都调用它，避免两套分圈/求和逻辑漂移：
+      口径说明见 `soh_preview` docstring 第 1~4 条。
     """
     blocks = group_cycles(steps)
     if blocks is None:
@@ -500,13 +492,24 @@ def soh_preview(steps: list[dict[str, Any]], finished: bool | None = None) -> di
                     dcir = d
         cycles.append({"charge_cap": chg_cap, "dis_cap": dis_cap,
                        "charge_eng": chg_eng, "dis_eng": dis_eng, "dcir": dcir})
+    return cycles
+
+
+def _usable_cycles(steps: list[dict[str, Any]],
+                   finished: bool | None = None
+                   ) -> tuple[list[tuple[int, dict[str, Any]]], int | None]:
+    """可用圈列表（圈号, 聚合字典）与被剔除的末圈号。
+
+    ★ 这是 `soh_preview` 原来内联的那两段逻辑，**逐字抽出来**：
+      1. 只保留"真的放出了电"的圈（`dis_cap > 0`，判据用原始量级 Ah）；
+      2. 进行中（`finished=False`）且至少两圈 → 剔除末圈（它还在写、容量必然偏小）；
+         `finished=None` = 不知道（老数据集没标记）→ 一圈都不剔，**不猜**。
+    """
+    cycles = _aggregate_cycles(steps)
 
     # 只保留"真的放出了电"的圈。判据用**原始量级**（Ah）—— 阈值也按原始量级给，
     # 乘了换算系数会让"零放电"的圈被算成有效。
     usable = [(i + 1, c) for i, c in enumerate(cycles) if c["dis_cap"] > 0]
-    if not usable:
-        return {"available": False,
-                "reason": "工步层数据中找不到有效的放电容量（cap），可能工步类型定义与预期不同"}
 
     # ★ 进行中（finished=False）→ **剔除末圈**：它还在写，容量必然偏小。
     #   与报告同一口径（`report_pack`：`done[:-1] if kind == "live"`）。
@@ -515,6 +518,72 @@ def soh_preview(steps: list[dict[str, Any]], finished: bool | None = None) -> di
     if finished is False and len(usable) >= 2:
         dropped = usable[-1][0]
         usable = usable[:-1]
+    return usable, dropped
+
+
+def cycle_series(steps: list[dict[str, Any]],
+                 finished: bool | None = None) -> dict[str, Any]:
+    """逐圈指标系列（`lab_cycle_metrics` 的机器可读部分）。
+
+    ★ 与 `soh_preview.retention_curve` **逐位一致**：
+      · 圈号 = 顺序号（`_usable_cycles`）；
+      · `dis_cap_mah` = 放电容量 ×1000 后按 `_sig` 取有效数字；
+      · 保持率基准 = 第 `RETENTION_BASELINE_CYCLE` 圈；基准前的圈 >100%，
+        数据没到基准圈 → 全部 `None`（**不许拿第 1 圈凑**）。
+    ★ CE = 充电 ÷ 放电 ×100（沿用 `ce_pct`，与 `soh_preview` 首末圈同源）；
+      DCIR 取该圈放电工步的 `dcir`（没有就是 `None`）。
+    ★ **不读 detail.csv**，也不给 `retention_curve` 增字段。
+    """
+    usable, dropped = _usable_cycles(steps, finished)
+    if not usable:
+        return {"available": False,
+                "cycles": [],
+                "total": 0,
+                "dropped_last_cycle": dropped,
+                "baseline_cycle": RETENTION_BASELINE_CYCLE,
+                "reason": "工步层数据中找不到有效的放电容量（cap），可能工步类型定义与预期不同"}
+
+    base = next((c for no, c in usable if no == RETENTION_BASELINE_CYCLE), None)
+    cycles: list[dict[str, Any]] = []
+    for no, c in usable:
+        ce = ce_pct(c["charge_cap"], c["dis_cap"])
+        cycles.append({
+            "cycle": no,
+            "dis_cap_mah": _sig(c["dis_cap"] * CAP_TO_MAH),
+            "retention_pct": (round(c["dis_cap"] / base["dis_cap"] * 100, 3)
+                              if base is not None else None),
+            "ce_pct": round(ce, 2) if ce is not None else None,
+            "dcir_mohm": c["dcir"],
+        })
+
+    return {"available": True,
+            "cycles": cycles,
+            "total": len(usable),
+            "dropped_last_cycle": dropped,
+            "baseline_cycle": RETENTION_BASELINE_CYCLE}
+
+
+def soh_preview(steps: list[dict[str, Any]], finished: bool | None = None) -> dict[str, Any]:
+    """用工步层数据算 SOH 关键指标。
+
+    口径说明：
+
+    1. 工步层的 `cap` / `eng` 是"**该工步内的累计值**"，所以同一圈内
+       各充电工步的 cap 求和 = 该圈总充电容量，放电同理。
+    2. **分圈不按 `cycleid`**（多段循环时它会重复），按"充电阶段"切 —— 见 `group_cycles`。
+    3. **圈号是顺序号**（1..N），和 BTSDA / 客户端显示的一致。
+    4. `cap` / `eng` 原始值是 **Ah / Wh**，这里 ×1000 输出成 **mAh / mWh**
+       （字段名 `_mah` / `_mwh` 才是名副其实的）。
+    5. ★ **进行中的数据集要剔除末圈**（`finished=False`）：那一圈还在写、容量必然偏小。
+       与报告同一口径；`finished=None` = 不知道（老数据集没标记）→ 一圈都不剔，**不猜**。
+
+    ★ 2026-12-08（Agent v3 批 4）：可用圈与末圈剔除抽到 `_usable_cycles`，
+      本函数的输出**一个字段都没变**（golden 断言见 `tests/selftest_ui_ai.py`）。
+    """
+    usable, dropped = _usable_cycles(steps, finished)
+    if not usable:
+        return {"available": False,
+                "reason": "工步层数据中找不到有效的放电容量（cap），可能工步类型定义与预期不同"}
 
     first_no, first = usable[0]
     last_no, last = usable[-1]

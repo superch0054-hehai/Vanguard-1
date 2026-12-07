@@ -3880,13 +3880,413 @@ def test_data_contract() -> int:
     return c.report()
 
 
+def _cycle_steps(cycles: int, *, start: float = 0.0010,
+                 step: float = 0.00002) -> str:
+    """造一份先放后充的工步层（与 Na‖HC 半电池同向）—— 测试逐圈工具用。"""
+    lines = ["startseqid,endseqid,stepindex,stepid,cycleid,steptype,steptime,"
+             "endatime,startvolt,endvolt,startcurr,endcurr,cap,eng,dcir,dbc"]
+    for i in range(1, cycles + 1):
+        dis = start - step * (i - 1)
+        chg = dis * 1.01
+        n = i * 2
+        lines.append(f"{n},{n},1,1,{i},dc,1000,2026-01-01 00:00:00,"
+                     f"1,0,0,0,{dis!r},{dis * 2!r},{1000 + i},[]")
+        lines.append(f"{n + 1},{n + 1},2,2,{i},cc,1000,2026-01-01 00:01:00,"
+                     f"0,1,0,0,{chg!r},{chg * 2!r},0,[]")
+    return "\n".join(lines) + "\n"
+
+
+def _write_cycle_root(root: Path, *, cycles: int = 8, step: float = 0.00002,
+                      finished: bool = True, steps_text: str | None = None,
+                      steps_bytes: bytes | None = None,
+                      no_steps: bool = False,
+                      testid: str = "900") -> Path:
+    """临时桶：channel=27-188-10-1/testid=900（manifest + progress + steps）。"""
+    channel = "27-188-10-1"
+    d = root / f"channel={channel}" / f"testid={testid}"
+    d.mkdir(parents=True, exist_ok=True)
+    if not no_steps:
+        if steps_bytes is not None:
+            (d / "steps.csv").write_bytes(steps_bytes)
+        else:
+            (d / "steps.csv").write_text(
+                steps_text if steps_text is not None else _cycle_steps(cycles, step=step),
+                encoding="utf-8")
+    (d / "progress.json").write_text(json.dumps({"finished": finished}),
+                                     encoding="utf-8")
+    rec = {"key": f"{channel}|{testid}", "channel": channel, "testid": testid,
+           "devtype": 27, "devid": 188, "subdevid": 10, "chlid": 1,
+           "collected_at": "2026-01-01T00:00:00", "upload_complete": finished,
+           "step_count": cycles * 2, "dir": f"channel={channel}/testid={testid}"}
+    (root / "manifest.jsonl").write_text(json.dumps(rec, ensure_ascii=False) + "\n",
+                                         encoding="utf-8")
+    return root
+
+
+def test_cycle_metrics() -> int:
+    """㊲ 批 4：soh_preview golden + probe.cycle_series + lab_cycle_metrics。
+
+    ★ golden 的数值在 **2026-12-08** 用当时 HEAD 的 `probe.soh_preview` 跑出来，
+      固化成常量：抽 `_usable_cycles` 之后只要输出有**一个字段**变化，这里当场红。
+    ★ 266 是仓库里的真夹具；244 在仓库里只有 `selftest_make_share` 造的那份 3 行
+      工步样例（真实 244 桶在盒子上，未随仓库分发），所以 244 的曲线只有 1 圈。
+    """
+    c = Checker()
+    print(BAR); print("㊲ 逐圈指标工具（lab_cycle_metrics / probe.cycle_series）"); print(BAR)
+    import figures
+    import probe
+    import mcp_actions as M
+    import agent_prompt as AP
+
+    # ---- golden 2026-12-08：soh_preview 的输出字段与值都不许变 -----------------
+    GOLDEN_KEYS = {
+        "available", "cycle_count", "cycle_range", "dropped_last_cycle",
+        "first_discharge_cap_mah", "last_discharge_cap_mah",
+        "retention_baseline_cycle", "retention_note", "capacity_retention_pct",
+        "coulomb_efficiency_first_pct", "coulomb_efficiency_last_pct",
+        "energy_efficiency_first_pct", "energy_efficiency_last_pct",
+        "dcir_first_mohm", "dcir_last_mohm", "dcir_growth_pct", "retention_curve",
+    }
+    GOLDEN_266 = {
+        "available": True, "cycle_count": 78, "cycle_range": [1, 78],
+        "dropped_last_cycle": None,
+        "first_discharge_cap_mah": 0.610812, "last_discharge_cap_mah": 0.554683,
+        "retention_baseline_cycle": 4, "retention_note": None,
+        "capacity_retention_pct": 99.53,
+        "coulomb_efficiency_first_pct": 88.47,
+        "coulomb_efficiency_last_pct": 99.68,
+        "energy_efficiency_first_pct": 89.54, "energy_efficiency_last_pct": 79.8,
+        "dcir_first_mohm": 816914.414534507,
+        "dcir_last_mohm": 44203.3421925785, "dcir_growth_pct": 5.41,
+    }
+    GOLDEN_266_CURVE3 = [
+        {"cycle": 1, "dis_cap": 0.610812, "retention_pct": 109.6},
+        {"cycle": 2, "dis_cap": 0.555803, "retention_pct": 99.729},
+        {"cycle": 3, "dis_cap": 0.556897, "retention_pct": 99.926},
+    ]
+    # 244：与 selftest_make_share 里那份 3 行工步样例同一组数（cc / rest / dc）。
+    ROWS_244 = [
+        {"cycleid": "1", "stepid": "2", "steptype": "cc",
+         "cap": "0.0000211", "eng": "0.0000405", "dcir": "1208500"},
+        {"cycleid": "1", "stepid": "3", "steptype": "rest",
+         "cap": "0", "eng": "0", "dcir": "4374836"},
+        {"cycleid": "1", "stepid": "4", "steptype": "dc",
+         "cap": "0.0000029", "eng": "0.0000026", "dcir": "2400277"},
+    ]
+    GOLDEN_244 = {
+        "available": True, "cycle_count": 1, "cycle_range": [1, 1],
+        "dropped_last_cycle": None,
+        "first_discharge_cap_mah": 0.0029, "last_discharge_cap_mah": 0.0029,
+        "retention_baseline_cycle": 4,
+        "retention_note": "还没跑到第 4 圈（基准圈），暂不计算容量保持率",
+        "capacity_retention_pct": None,
+        "coulomb_efficiency_first_pct": 727.59,
+        "coulomb_efficiency_last_pct": 727.59,
+        "energy_efficiency_first_pct": 6.42, "energy_efficiency_last_pct": 6.42,
+        "dcir_first_mohm": 2400277.0, "dcir_last_mohm": 2400277.0,
+        "dcir_growth_pct": 100.0,
+    }
+
+    fixture266 = (TEST_DIR / "fixtures" / "dev_data"
+                  / "channel=27-188-10-4" / "testid=266" / "steps.csv")
+    rows266 = None
+    if fixture266.exists():
+        rows266 = figures.load_steps(fixture266)
+        soh266 = probe.soh_preview(rows266, finished=True)
+        c.ok(set(soh266) == GOLDEN_KEYS,
+             "★★ golden 266：soh_preview 的字段集合一个不多一个不少",
+             str(sorted(set(soh266) ^ GOLDEN_KEYS)))
+        bad = [(k, soh266.get(k), v) for k, v in GOLDEN_266.items()
+               if soh266.get(k) != v]
+        c.ok(not bad, "★★ golden 266：关键字段逐位不变（golden 2026-12-08）", str(bad))
+        c.ok(soh266["retention_curve"][:3] == GOLDEN_266_CURVE3,
+             "★★ golden 266：retention_curve 前 3 圈逐位不变",
+             str(soh266["retention_curve"][:3]))
+        c.ok(len(soh266["retention_curve"]) == 78
+             and soh266["retention_curve"][-1]
+             == {"cycle": 78, "dis_cap": 0.554683, "retention_pct": 99.528},
+             "★ golden 266：曲线长度 78、末点不变", str(soh266["retention_curve"][-1:]))
+    else:
+        print(f"  SKIP  golden 266：真夹具不在（{fixture266}）")
+
+    soh244 = probe.soh_preview(ROWS_244, finished=True)
+    c.ok(set(soh244) == GOLDEN_KEYS,
+         "★★ golden 244：soh_preview 的字段集合不变",
+         str(sorted(set(soh244) ^ GOLDEN_KEYS)))
+    bad = [(k, soh244.get(k), v) for k, v in GOLDEN_244.items()
+           if soh244.get(k) != v]
+    c.ok(not bad, "★★ golden 244：关键字段逐位不变（golden 2026-12-08）", str(bad))
+    c.ok(soh244["retention_curve"] == [{"cycle": 1, "dis_cap": 0.0029,
+                                       "retention_pct": None}],
+         "★ golden 244：retention_curve 只有 1 圈且保持率为 None",
+         str(soh244["retention_curve"]))
+
+    # ---- cycle_series 与 retention_curve 同一套口径 ---------------------------
+    if rows266 is not None:
+        ser = probe.cycle_series(rows266, finished=True)
+        curve = soh266["retention_curve"]
+        c.ok(ser["available"] and ser["total"] == 78 and ser["baseline_cycle"] == 4
+             and ser["dropped_last_cycle"] is None,
+             "★ cycle_series：266 共 78 圈、基准第 4 圈、没剔末圈", str(ser)[:100])
+        c.ok(len(ser["cycles"]) == len(curve)
+             and all(a["cycle"] == b["cycle"]
+                     and a["dis_cap_mah"] == b["dis_cap"]
+                     and a["retention_pct"] == b["retention_pct"]
+                     for a, b in zip(ser["cycles"], curve)),
+             "★★ cycle_series 与 retention_curve 的 cycle/dis_cap/retention 逐项一致",
+             "")
+        c.ok(ser["cycles"][0]["ce_pct"] == soh266["coulomb_efficiency_first_pct"]
+             and ser["cycles"][-1]["ce_pct"] == soh266["coulomb_efficiency_last_pct"]
+             and ser["cycles"][0]["dcir_mohm"] == soh266["dcir_first_mohm"]
+             and ser["cycles"][-1]["dcir_mohm"] == soh266["dcir_last_mohm"],
+             "★ cycle_series 的首末 CE/DCIR 与 soh_preview 同源",
+             f"{ser['cycles'][0]} / {ser['cycles'][-1]}")
+        c.ok(all(set(p) == {"cycle", "dis_cap", "retention_pct"} for p in curve),
+             "★★ retention_curve 没有被塞进新字段（仍然只有 cycle/dis_cap/retention_pct）",
+             str([set(p) for p in curve[:2]]))
+        ser_live = probe.cycle_series(rows266, finished=False)
+        c.ok(ser_live["total"] == 77 and ser_live["dropped_last_cycle"] == 78
+             and ser_live["cycles"][-1]["cycle"] == 77,
+             "★★ finished=False：末圈（第 78 圈）被剔除，dropped_last_cycle=78",
+             str({k: ser_live.get(k) for k in ("total", "dropped_last_cycle")}))
+
+    # 244 的 1 圈也走一遍（盒子/干净检出都能跑）
+    ser244 = probe.cycle_series(ROWS_244, finished=True)
+    c.ok(ser244["available"] and ser244["total"] == 1
+         and ser244["cycles"][0]["ce_pct"] == 727.59
+         and ser244["cycles"][0]["dcir_mohm"] == 2400277.0
+         and ser244["cycles"][0]["retention_pct"] is None,
+         "★ cycle_series：244 样例 1 圈，CE/DCIR 有值、保持率 None（未到基准圈）",
+         str(ser244["cycles"]))
+
+    # 合成 8 圈：保持率基准前后的方向（>100 / =100 / <100）也要钉住
+    syn_rows = []
+    for i in range(1, 9):
+        dis_cap = 0.0010 - 0.00002 * (i - 1)
+        chg_cap = dis_cap * 1.01
+        syn_rows += [
+            {"cycleid": str(i), "stepid": "1", "steptype": "dc",
+             "cap": repr(dis_cap), "eng": repr(dis_cap * 2), "dcir": str(1000 + i)},
+            {"cycleid": str(i), "stepid": "2", "steptype": "cc",
+             "cap": repr(chg_cap), "eng": repr(chg_cap * 2), "dcir": "0"}]
+    syn_soh = probe.soh_preview(syn_rows)
+    syn_ser = probe.cycle_series(syn_rows)
+    c.ok(all(a["cycle"] == b["cycle"] and a["dis_cap_mah"] == b["dis_cap"]
+             and a["retention_pct"] == b["retention_pct"]
+             for a, b in zip(syn_ser["cycles"], syn_soh["retention_curve"])),
+         "★ 合成 8 圈：cycle_series 与 retention_curve 逐项一致", "")
+    c.ok(syn_ser["cycles"][0]["retention_pct"] > 100
+         and syn_ser["cycles"][3]["retention_pct"] == 100.0
+         and syn_ser["cycles"][-1]["retention_pct"] < 100,
+         "★ 基准前 >100、基准圈 =100、基准后 <100（第 4 圈为基准）",
+         str([x["retention_pct"] for x in syn_ser["cycles"]]))
+
+    # ---- 工具：350 圈 → ≤300 行、sampled、强制保留首/4/末 ---------------------
+    root350 = TMP / "cycle_metrics_350"
+    shutil.rmtree(root350, ignore_errors=True)
+    _write_cycle_root(root350, cycles=350, step=0.0)
+    res350 = M.tool_cycle_metrics(root350, {"dataset_id": "neware_bts_188:27-188-10-1:900"})
+    rows350 = (res350.data or {}).get("cycles") or []
+    cyc350 = [r["cycle"] for r in rows350]
+    c.ok(not res350.is_error and (res350.meta or {}).get("total_cycles") == 350,
+         "★ 350 圈：工具正常返回、total_cycles=350", str(res350.meta)[:150])
+    c.ok(len(rows350) <= 300 and (res350.meta or {}).get("sampled") is True,
+         "★★ 350 圈：返回 ≤300 行且 meta.sampled=true",
+         f"shown={len(rows350)} sampled={(res350.meta or {}).get('sampled')}")
+    c.ok(1 in cyc350 and 4 in cyc350 and 350 in cyc350,
+         "★★ 抽样强制保留首圈、基准第 4 圈、末圈", str((cyc350[:6], cyc350[-4:])))
+    c.ok(len(res350.text.encode("utf-8")) <= 24 * 1024
+         and len(json.dumps({"meta": res350.meta, "data": res350.data},
+                            ensure_ascii=False).encode("utf-8")) <= 48 * 1024,
+         "★ 正文 ≤24 KB、structuredContent ≤48 KB",
+         f"{len(res350.text.encode('utf-8'))} / "
+         f"{len(json.dumps({'meta': res350.meta, 'data': res350.data}, ensure_ascii=False).encode('utf-8'))}")
+
+    # ---- 正文：格式 / 无路径 / 版本 / 空值写法 --------------------------------
+    root8 = TMP / "cycle_metrics_8"
+    shutil.rmtree(root8, ignore_errors=True)
+    _write_cycle_root(root8, cycles=8)
+    r8 = M.tool_cycle_metrics(root8, {"dataset_id": "neware_bts_188:27-188-10-1:900"})
+    c.ok(r8.text.splitlines()[0] ==
+         "dataset_id=neware_bts_188:27-188-10-1:900 ｜ "
+         "数据集版本（临时：采集时间）=2026-01-01T00:00:00 ｜ 共 8 圈（基准第4圈）",
+         "★ 正文首行：dataset_id + 临时版本 + 共 N 圈（基准第4圈）",
+         r8.text.splitlines()[0])
+    _line1 = r8.text.splitlines()[1]
+    c.ok(re.fullmatch(r"第1圈：放电 .+ mAh，保持率 .+%，CE .+%，DCIR .+ mΩ", _line1) is not None,
+         "★ 每圈格式：第N圈：放电 x mAh，保持率 y%，CE z%，DCIR w mΩ", _line1)
+    c.ok(".csv" not in r8.text and "dir=" not in r8.text
+         and str(root8).lower() not in r8.text.lower()
+         and re.search(r"[A-Za-z]:[\\/]", r8.text) is None,
+         "★★ 正文不出现路径 / .csv / dir= / 盘符", r8.text[-80:])
+    c.ok((r8.meta or {}).get("dataset_version") == "2026-01-01T00:00:00"
+         and (r8.meta or {}).get("dataset_ids") == ["neware_bts_188:27-188-10-1:900"],
+         "★ meta：dataset_ids / dataset_version 指实际用的那份",
+         str({k: (r8.meta or {}).get(k) for k in ("dataset_ids", "dataset_version")}))
+
+    # 未到基准圈 + 空 CE/DCIR：正文必须写「保持率—（未到基准圈）」与 —，并给 warning
+    root_dash = TMP / "cycle_metrics_dash"
+    shutil.rmtree(root_dash, ignore_errors=True)
+    _write_cycle_root(
+        root_dash, no_steps=False,
+        steps_text=("startseqid,endseqid,stepindex,stepid,cycleid,steptype,steptime,"
+                    "endatime,startvolt,endvolt,startcurr,endcurr,cap,eng,dcir,dbc\n"
+                    "1,1,1,1,1,dc,1000,2026-01-01 00:00:00,1,0,0,0,0.0003,0.0006,,[]\n"))
+    r_dash = M.tool_cycle_metrics(root_dash, {"channel": "10-1", "testid": "900"})
+    c.ok(not r_dash.is_error and "保持率—（未到基准圈）" in r_dash.text
+         and "CE —" in r_dash.text and "DCIR — mΩ" in r_dash.text,
+         "★★ 未到基准圈 / 空 CE / 空 DCIR：正文写「保持率—（未到基准圈）」与 —",
+         r_dash.text.splitlines()[-1])
+    c.ok(any("below_baseline_cycle" in w
+             for w in ((r_dash.meta or {}).get("warnings") or [])),
+         "★ 未到基准圈 → warnings 里有 below_baseline_cycle",
+         str((r_dash.meta or {}).get("warnings")))
+
+    # finished=False：末圈剔除 + warning
+    root_live = TMP / "cycle_metrics_live"
+    shutil.rmtree(root_live, ignore_errors=True)
+    _write_cycle_root(root_live, cycles=8, finished=False)
+    r_live = M.tool_cycle_metrics(root_live, {"dataset_id": "neware_bts_188:27-188-10-1:900"})
+    c.ok(not r_live.is_error and (r_live.meta or {}).get("total_cycles") == 7
+         and (r_live.meta or {}).get("shown") == 7
+         and (r_live.data or {}).get("summary", {}).get("dropped_last_cycle") == 8
+         and (r_live.data or {}).get("cycles", [])[-1]["cycle"] == 7,
+         "★★ finished=False：末圈（第 8 圈）剔除，dropped_last_cycle=8",
+         str({k: (r_live.meta or {}).get(k) for k in ("total_cycles", "shown")}))
+    c.ok(any("in_progress_last_cycle_dropped" in w
+             for w in ((r_live.meta or {}).get("warnings") or [])),
+         "★ finished=False → warnings 里有 in_progress_last_cycle_dropped",
+         str((r_live.meta or {}).get("warnings")))
+
+    # ---- 指纹：同文件两次相同；改一个字节后不同 -------------------------------
+    fp = (r8.meta or {}).get("data_fingerprint") or ""
+    fp2 = (M.tool_cycle_metrics(root8, {"channel": "10-1", "testid": "900"}).meta or {}).get(
+        "data_fingerprint")
+    c.ok(len(fp) == 64 and fp == fp2,
+         "★★ 同一文件两次调用的 data_fingerprint 相同（sha256，64 位 hex）",
+         f"{fp[:12]} / {str(fp2)[:12]}")
+    root_copy = TMP / "cycle_metrics_8_copy"
+    shutil.rmtree(root_copy, ignore_errors=True)
+    shutil.copytree(root8, root_copy)
+    sp_copy = root_copy / "channel=27-188-10-1" / "testid=900" / "steps.csv"
+    raw = sp_copy.read_bytes()
+    sp_copy.write_bytes(raw.replace(b"0.001", b"0.002", 1))
+    fp3 = (M.tool_cycle_metrics(
+        root_copy, {"dataset_id": "neware_bts_188:27-188-10-1:900"}).meta or {}).get(
+            "data_fingerprint")
+    c.ok(fp3 and fp3 != fp,
+         "★★ 复制一份、改一个字节后 data_fingerprint 变化（数字能钉到字节）",
+         f"{fp[:12]} -> {str(fp3)[:12]}")
+
+    # ---- dataset_id 与 channel+testid 两条路径结果一致 ------------------------
+    r_by_id = M.tool_cycle_metrics(root8, {"dataset_id": "neware_bts_188:27-188-10-1:900"})
+    r_by_ch = M.tool_cycle_metrics(root8, {"channel": "10-1", "testid": 900})
+    c.ok(not r_by_id.is_error and not r_by_ch.is_error
+         and r_by_id.text == r_by_ch.text
+         and (r_by_id.data or {}).get("cycles") == (r_by_ch.data or {}).get("cycles")
+         and (r_by_id.meta or {}).get("data_fingerprint")
+         == (r_by_ch.meta or {}).get("data_fingerprint"),
+         "★★ dataset_id 与 channel+testid 两条路径结果一致（正文/逐圈/指纹）",
+         f"{len(r_by_ch.text)} bytes")
+
+    # ---- 非法参数 / 错误码 ----------------------------------------------------
+    did = "neware_bts_188:27-188-10-1:900"
+    bad_args = [
+        {},
+        {"channel": "10-1"},
+        {"testid": "900"},
+        {"dataset_id": did, "channel": "10-1", "testid": "900"},
+        {"dataset_id": did, "from_cycle": 5, "to_cycle": 2},
+        {"dataset_id": did, "limit": 0},
+        {"dataset_id": did, "limit": 301},
+        {"dataset_id": did, "foo": 1},
+        {"dataset_id": "不是 dataset_id"},
+    ]
+    for args in bad_args:
+        res = M.tool_cycle_metrics(root8, args)
+        c.ok(res.is_error and (res.meta or {}).get("status") == "invalid_argument",
+             f"★★ 非法参数 → invalid_argument（isError=true）：{args}",
+             str(res.meta)[:120])
+
+    r_nf = M.tool_cycle_metrics(root8, {"dataset_id": "neware_bts_188:27-188-10-1:999"})
+    c.ok(r_nf.is_error and (r_nf.meta or {}).get("status") == "dataset_not_found",
+         "★ 找不到的 dataset_id → dataset_not_found", str(r_nf.meta)[:120])
+
+    root_nosteps = TMP / "cycle_metrics_nosteps"
+    shutil.rmtree(root_nosteps, ignore_errors=True)
+    _write_cycle_root(root_nosteps, no_steps=True)
+    r_ns = M.tool_cycle_metrics(root_nosteps, {"dataset_id": did})
+    c.ok(r_ns.is_error and (r_ns.meta or {}).get("status") == "no_steps",
+         "★ 没有 steps.csv → no_steps", str(r_ns.meta)[:120])
+
+    root_bad = TMP / "cycle_metrics_bad"
+    shutil.rmtree(root_bad, ignore_errors=True)
+    _write_cycle_root(root_bad, steps_bytes=b"\xff\xfe\x00\x01")
+    r_bad = M.tool_cycle_metrics(root_bad, {"dataset_id": did})
+    c.ok(r_bad.is_error and (r_bad.meta or {}).get("status") == "data_corrupt",
+         "★ steps.csv 解不开 → data_corrupt", str(r_bad.meta)[:120])
+
+    root_nodis = TMP / "cycle_metrics_nodis"
+    shutil.rmtree(root_nodis, ignore_errors=True)
+    _write_cycle_root(
+        root_nodis,
+        steps_text=("startseqid,endseqid,stepindex,stepid,cycleid,steptype,steptime,"
+                    "endatime,startvolt,endvolt,startcurr,endcurr,cap,eng,dcir,dbc\n"
+                    "1,1,1,1,1,cc,1000,2026-01-01 00:00:00,0,1,0,0,0.0003,0.0006,0,[]\n"))
+    r_nd = M.tool_cycle_metrics(root_nodis, {"dataset_id": did})
+    c.ok(r_nd.is_error and (r_nd.meta or {}).get("status") == "no_usable_cycles",
+         "★ 没有放电圈 → no_usable_cycles", str(r_nd.meta)[:120])
+
+    # 214：只做实时状态 → 正常文本说明，**不置 isError**
+    r214 = M.tool_cycle_metrics(root8, {"dataset_id": "neware_bts_214:27-214-1-1:123"})
+    c.ok(not r214.is_error and (r214.meta or {}).get("status") == "instrument_not_collected"
+         and (r214.meta or {}).get("not_collected") is True
+         and "只做实时状态" in r214.text,
+         "★★ 214 → instrument_not_collected（正文说明，不置 isError）",
+         f"isError={r214.is_error} {r214.text[:70]}")
+
+    # ---- schema / 策略 / 话术 -------------------------------------------------
+    spec = next(t for t in M.TOOLS if t["name"] == "lab_cycle_metrics")
+    props = (spec.get("inputSchema") or {}).get("properties") or {}
+    c.ok(set(props) == {"dataset_id", "channel", "testid", "from_cycle",
+                        "to_cycle", "limit"}
+         and spec["inputSchema"].get("additionalProperties") is False,
+         "★★ lab_cycle_metrics schema：6 个参数、拒绝多余字段", str(set(props)))
+    c.ok(spec.get("annotations", {}).get("readOnlyHint") is True
+         and [x for x in M.policy_tool_defaults()
+              if x["tool_name"] == "lab_cycle_metrics"]
+         == [{"tool_name": "lab_cycle_metrics", "effect": "allow"}],
+         "★ 新工具标只读 → 策略自动 allow", str(spec.get("annotations")))
+    c.ok("lab_cycle_metrics" in AP.PREAMBLE
+         and AP.TOOL_SAY.get("lab_cycle_metrics") == "正在查逐圈数据…",
+         "★ 开场白点名第 5 个工具、界面话术已登记", AP.TOOL_SAY.get("lab_cycle_metrics"))
+
+    # ---- MCP 信封：structuredContent 可序列化、meta.tool 正确 -----------------
+    rpc = M.handle({"jsonrpc": "2.0", "id": 4,
+                    "method": "tools/call",
+                    "params": {"name": "lab_cycle_metrics",
+                               "arguments": {"dataset_id": did}}}, root8)
+    _res = rpc["result"]
+    _meta = (_res.get("structuredContent") or {}).get("meta") or {}
+    try:
+        _json = json.dumps(_res, ensure_ascii=False)
+    except (TypeError, ValueError):
+        _json = ""
+    c.ok(_res["isError"] is False and _meta.get("tool") == "lab_cycle_metrics"
+         and _meta.get("data_fingerprint") == fp and bool(_json),
+         "★ tools/call：structuredContent 可序列化、meta.tool/data_fingerprint 正确",
+         str(_meta)[:140])
+
+    return c.report()
+
+
 if __name__ == "__main__":
     # ★ 夹具由本文件自己造：selftest_console.py 的 make_fake_data / make_fake_share 会写
     #   _console_test_data 与 _console_test_share。不自己造的话，在干净检出上单独跑本文件
     #   会因为"一个数据集都没有"而假红（盒子上的 glob 顺序恰好排在 selftest_console 后面才没露馅）。
     make_fake_data()
     make_fake_share()
-    rc = (test_data_contract() | test_shell() | test_family_shell() | test_modules() | test_routes() | test_home()
+    rc = (test_data_contract() | test_cycle_metrics() | test_shell() | test_family_shell() | test_modules() | test_routes() | test_home()
           | test_chat_contract() | test_actions_for_text() | test_chat_routing() | test_chat_wired()
           | test_pick_panel() | test_pick_panel_empty() | test_run_start()
           | test_run_page() | test_live_text() | test_no_jargon() | test_entries_and_links() | test_fig_titles_match_report() | test_mcp_actions() | test_mcp_sync() | test_agent_action_confirm() | test_agent_client() | test_ai_ask_route() | test_dataset_page()
