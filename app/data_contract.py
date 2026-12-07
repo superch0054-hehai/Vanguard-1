@@ -137,6 +137,15 @@ def _load_devices() -> list[dict[str, Any]]:
     return [d for d in devices if isinstance(d, dict)]
 
 
+def load_devices() -> list[dict[str, Any]]:
+    """公开的只读设备清单（解析逻辑仍只有 `_load_devices` 一份）。
+
+    查询工具要区分「注册了但 collect=none」的设备（214）与「根本不认识」的设备，
+    所以需要读 devices.json；这里只做包装，**不复制第二份解析逻辑**。
+    """
+    return _load_devices()
+
+
 def instrument_for_channel(channel: Any, devices: Iterable[dict[str, Any]] | None = None,
                            devtype: Any = None, devid: Any = None) -> str:
     """由通道/设备号找 instrument_id。
@@ -223,6 +232,7 @@ __all__ = [
     "make_dataset_id",
     "parse_dataset_id",
     "is_valid_dataset_id",
+    "load_devices",
     "instrument_for_channel",
     "dataset_id_for_record",
     "dataset_version",

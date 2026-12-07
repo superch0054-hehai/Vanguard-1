@@ -1273,6 +1273,19 @@ def test_mcp_actions() -> int:
          "★ tools/list 只列出白名单里的工具", str([t["name"] for t in r2["result"]["tools"]]))
     c.ok(all(t.get("inputSchema") and t.get("description") for t in r2["result"]["tools"]),
          "每个工具都带说明与入参 schema（agent 靠它决定怎么调）", "")
+    # ★★ 批 3：新工具 schema 只收 6 个筛选参数，且 additionalProperties=false。
+    _qspec = next((t for t in r2["result"]["tools"] if t["name"] == "lab_query_datasets"), {})
+    _qschema = _qspec.get("inputSchema") or {}
+    c.ok(set(_qschema.get("properties") or {}) ==
+         {"instrument", "channel", "testid", "since", "until", "limit"}
+         and _qschema.get("additionalProperties") is False,
+         "★★ lab_query_datasets schema：6 个筛选参数、拒绝多余字段",
+         str(_qschema)[:120])
+    c.ok(_qspec.get("annotations", {}).get("readOnlyHint") is True
+         and [x for x in M.policy_tool_defaults()
+              if x["tool_name"] == "lab_query_datasets"]
+         == [{"tool_name": "lab_query_datasets", "effect": "allow"}],
+         "★ 新工具标只读 → 策略自动 allow", str(_qspec.get("annotations")))
 
     r3 = req("tools/call", 3, {"name": "lab_list_datasets", "arguments": {}})
     c.ok("10-1" in r3["result"]["content"][0]["text"] and r3["result"]["isError"] is False,
@@ -1340,6 +1353,150 @@ def test_mcp_actions() -> int:
     r8 = req("tools/call", 8, {"name": "lab_cell_summary", "arguments": {"channel": "10-9"}})
     t8 = r8["result"]["content"][0]["text"]
     c.ok("没有通道 10-9" in t8, "★ 通道名不存在 → 说得清楚（与「有数据集但没数据」区分开）", t8[:60])
+
+    # ------------------------------------------------------------------
+    # ★★ 批 3：按条件筛数据集（lab_query_datasets）—— 筛选/时间边界/上限/错误码
+    # ------------------------------------------------------------------
+    import dataset_info as DI
+
+    def q(mid, args):
+        return req("tools/call", mid, {"name": "lab_query_datasets", "arguments": args})
+
+    def q_meta(r):
+        return (r["result"].get("structuredContent") or {}).get("meta") or {}
+
+    def q_text(r):
+        return r["result"]["content"][0]["text"]
+
+    def q_cards(r):
+        return ((r["result"].get("structuredContent") or {}).get("data") or {}).get("cards") or []
+
+    rq0 = q(20, {})
+    tq0, mq0, cq0 = q_text(rq0), q_meta(rq0), q_cards(rq0)
+    c.ok(mq0.get("status") == "ok" and mq0.get("total") == 4
+         and mq0.get("shown") == 4 and mq0.get("truncated") is False
+         and len(cq0) == 4,
+         "★★ 空筛选命中夹具 4 份（total=shown=4、truncated=false）",
+         f"total={mq0.get('total')} shown={mq0.get('shown')} cards={len(cq0)}")
+    c.ok("命中 4 份（显示 4/4）" in tq0 and "dataset_id=neware_bts_188:" in tq0,
+         "★ 正文有命中数且每行带 dataset_id", tq0.splitlines()[0] if tq0 else "")
+    c.ok(bool(cq0) and all(set(x) == {
+        "dataset_id", "instrument", "channel", "testid", "collected_at",
+        "cycle_count", "retention_pct", "finished"} for x in cq0),
+         "★ structuredContent.data.cards 字段固定（dataset_id/instrument/channel/testid/"
+         "collected_at/cycle_count/retention_pct/finished）", str(cq0[:1])[:130])
+
+    rq_short = q(21, {"channel": "10-1"})
+    rq_full = q(22, {"channel": "27-188-10-1"})
+    c.ok(q_meta(rq_short).get("total") == 1 and q_meta(rq_full).get("total") == 1
+         and q_meta(rq_short).get("dataset_ids") == q_meta(rq_full).get("dataset_ids")
+         == ["neware_bts_188:27-188-10-1:247"],
+         "★★ channel 短名（10-1）与全名（27-188-10-1）等价", str(q_meta(rq_short).get("dataset_ids")))
+    rq_tid = q(23, {"testid": 247})
+    c.ok(q_meta(rq_tid).get("total") == 1
+         and (q_meta(rq_tid).get("dataset_ids") or [""])[0].endswith(":247"),
+         "★ testid=247（数字）筛出 1 份；testid 收 str/int", str(q_meta(rq_tid).get("dataset_ids")))
+
+    # 时间：date-only 含当日（闭区间）；since=until 当日；since>until 一律拒绝。
+    rq_day = q(24, {"since": "2026-09-25", "until": "2026-09-25"})
+    c.ok(q_meta(rq_day).get("total") == 4,
+         "★★ date-only 的 since/until 含当日（00:00:00~23:59:59，闭区间）",
+         str(q_meta(rq_day).get("total")))
+    rq_since = q(25, {"since": "2026-09-25T13:53:00"})
+    c.ok(q_meta(rq_since).get("total") == 3,
+         "★ ISO since 按时刻过滤（13:53 之后 3 份）", str(q_meta(rq_since).get("total")))
+    rq_empty_day = q(26, {"since": "2026-09-26", "until": "2026-09-26"})
+    c.ok(q_meta(rq_empty_day).get("total") == 0
+         and rq_empty_day["result"]["isError"] is False
+         and "当前筛选" in q_text(rq_empty_day),
+         "★★ 空命中 ok=true,total=0，并回显生效筛选", q_text(rq_empty_day)[:100])
+    rq_bad_order = q(27, {"since": "2026-09-26", "until": "2026-09-25"})
+    c.ok(rq_bad_order["result"]["isError"] is True
+         and q_meta(rq_bad_order).get("status") == "invalid_argument",
+         "★★ since > until → invalid_argument（isError=true）",
+         str(q_meta(rq_bad_order).get("status")))
+    rq_bad_fmt = q(28, {"since": "2026/09/25"})
+    c.ok(rq_bad_fmt["result"]["isError"] is True
+         and q_meta(rq_bad_fmt).get("status") == "invalid_argument",
+         "★ 坏时间格式 → invalid_argument", q_text(rq_bad_fmt)[:80])
+
+    rq_lim = q(29, {"limit": 1})
+    c.ok(q_meta(rq_lim).get("total") == 4 and q_meta(rq_lim).get("shown") == 1
+         and q_meta(rq_lim).get("truncated") is True and len(q_cards(rq_lim)) == 1
+         and "显示 1/4" in q_text(rq_lim),
+         "★★ limit=1 → shown=1、truncated=true、total 仍是 4（不分页）",
+         f"{q_meta(rq_lim).get('total')}/{q_meta(rq_lim).get('shown')}")
+    c.ok(bool(q_meta(rq_lim).get("hint")),
+         "★ 截断时 meta 带 hint（告诉调用方缩小筛选范围）", str(q_meta(rq_lim).get("hint")))
+    for _bad_limit in (0, 101):
+        _rb = q(30 + _bad_limit, {"limit": _bad_limit})
+        c.ok(_rb["result"]["isError"] is True
+             and q_meta(_rb).get("status") == "invalid_argument",
+             f"★★ limit={_bad_limit} → invalid_argument（默认 20、最大 100）",
+             str(q_meta(_rb).get("status")))
+
+    # 正文不出现路径：不许 `.csv` / `dir=` / 盘符。
+    _all_query_text = "\n".join(q_text(x) for x in
+                                (rq0, rq_short, rq_full, rq_tid, rq_day, rq_lim))
+    _pathish = (".csv" in _all_query_text or "dir=" in _all_query_text
+                or bool(re.search(r"[A-Za-z]:[\\/]", _all_query_text)))
+    c.ok(not _pathish,
+         "★★ 查询正文不出现 .csv / dir= / 盘符（不泄露文件路径）",
+         _all_query_text[:90].replace(chr(10), " "))
+
+    # 214（注册了但 collect=none）→ instrument_not_collected，不是「0 条数据」。
+    rq214 = q(214, {"instrument": "neware_bts_214"})
+    mq214 = q_meta(rq214)
+    c.ok(mq214.get("status") == "instrument_not_collected"
+         and rq214["result"]["isError"] is False
+         and "只做实时状态" in q_text(rq214)
+         and "没有它的历史数据集" in q_text(rq214),
+         "★★ 214 → instrument_not_collected（明确说只做实时状态，不置 isError）",
+         q_text(rq214)[:100])
+    rq_unknown = q(215, {"instrument": "neware_bts_999"})
+    c.ok(q_meta(rq_unknown).get("status") == "unknown_instrument"
+         and rq_unknown["result"]["isError"] is True,
+         "★ 未知 instrument → unknown_instrument（isError=true）",
+         q_text(rq_unknown)[:80])
+
+    # 跨设备同 testid：两个 ID 必须不同（188 / 214 不许串号）。
+    _xdev = Path(tempfile.mkdtemp(prefix="query_xdev_"))
+    try:
+        (_xdev / "manifest.jsonl").write_text(
+            json.dumps({"key": "a", "channel": "27-188-10-1", "devtype": 27,
+                        "devid": 188, "testid": "247",
+                        "collected_at": "2026-09-25T13:52:55",
+                        "upload_complete": True}, ensure_ascii=False) + "\n"
+            + json.dumps({"key": "b", "channel": "27-214-1-1", "devtype": 27,
+                          "devid": 214, "testid": "247",
+                          "collected_at": "2026-09-25T13:52:55",
+                          "upload_complete": True}, ensure_ascii=False) + "\n",
+            encoding="utf-8")
+        _rx = M.tool_query_datasets(_xdev, {"testid": "247"})
+        _xids = [c.get("dataset_id") for c in ((_rx.data or {}).get("cards") or [])]
+        c.ok(len(_xids) == 2 and len(set(_xids)) == 2
+             and any(x.startswith("neware_bts_188:") for x in _xids)
+             and any(x.startswith("neware_bts_214:") for x in _xids),
+             "★★ 跨设备同 testid=247 的两个 dataset_id 不相等（不串号）", str(_xids))
+    finally:
+        shutil.rmtree(_xdev, ignore_errors=True)
+
+    # lab_list_datasets：每行追加 dataset_id，旧文案（表头基准圈 / 未到基准圈）逐字保留。
+    c.ok("dataset_id=neware_bts_188:" in t3,
+         "★ lab_list_datasets 每行追加 dataset_id=…", t3.splitlines()[-2][:110])
+    c.ok("共 4 份数据集" in t3 and "基准：第 4 圈" in t3 and "未到基准圈" in t3,
+         "★★ lab_list_datasets 旧文案保留（共 N 份数据集…基准：第 4 圈 / 未到基准圈）",
+         t3[:80].replace(chr(10), " "))
+
+    # resolve_dataset：合法 id → (record, 目录)；非法/不存在 → (None, None)。
+    _rec, _ddir = DI.resolve_dataset(DATA, "neware_bts_188:27-188-10-1:247")
+    c.ok(_rec is not None and _ddir is not None and (_ddir / "steps.csv").exists(),
+         "★★ resolve_dataset：合法 id 找到 manifest 记录与数据集目录",
+         str(_ddir))
+    c.ok(DI.resolve_dataset(DATA, "不是 dataset_id") == (None, None)
+         and DI.resolve_dataset(DATA, "neware_bts_188:27-188-10-1:999") == (None, None)
+         and DI.resolve_dataset(DATA, "neware_bts_214:27-188-10-1:247") == (None, None),
+         "★★ resolve_dataset：非法 id / 不存在 / 设备对不上 → (None, None)", "")
 
     # ★★ 真动作（登记请求）：它**只登记**、绝不启动 —— 通道必须真存在，且两个不能相同
     import mcp_actions as M2

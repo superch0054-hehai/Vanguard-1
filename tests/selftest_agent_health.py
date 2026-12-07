@@ -54,8 +54,8 @@ def fresh_state() -> dict:
                                           "temperature": 0.2,
                                           "max_tokens": 1024}}]}],
         "tools": [{"name": n, "description": "", "input_schema": {}, "enabled": True}
-                  for n in ("lab_list_datasets", "lab_cell_summary",
-                            "lab_request_report")],
+                  for n in ("lab_list_datasets", "lab_query_datasets",
+                            "lab_cell_summary", "lab_request_report")],
         "tools_code": 200,
         # 35B 排在后面：默认应选它（按名字偏好），而不是第一个
         "model_ids": [OTHER_MODEL, MODEL],

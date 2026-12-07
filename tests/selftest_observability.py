@@ -73,8 +73,8 @@ def fresh_state() -> dict:
                                           "temperature": 0.2,
                                           "max_tokens": 1024}}]}],
         "tools": [{"name": n, "description": "", "input_schema": {}, "enabled": True}
-                  for n in ("lab_list_datasets", "lab_cell_summary",
-                            "lab_request_report")],
+                  for n in ("lab_list_datasets", "lab_query_datasets",
+                            "lab_cell_summary", "lab_request_report")],
         "tools_code": 200,
         "model_ids": [OTHER_MODEL, MODEL],
         "completion": {"choices": [{"finish_reason": "tool_calls",

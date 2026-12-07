@@ -41,6 +41,9 @@ class ToolResult:
     text: str
     meta: dict = field(default_factory=dict)
     data: dict | None = None
+    # ★ 参数非法等「调用方给错了」的情况置 true（MCP 的 isError）；
+    #   正常的业务解释（例如 214 没有历史数据集）**不置**。
+    is_error: bool = False
 
 
 # ---------------------------------------------------------------------------
@@ -93,8 +96,143 @@ def _dataset_meta_for_path(recs: list[dict], short: str, d: Path | None) -> dict
     return {"dataset_ids": [dataset_id]} if data_contract.is_valid_dataset_id(dataset_id) else {}
 
 
+def _retention_text(card: dict, baseline_cycle: int) -> str:
+    """容量保持率的人读写法：没到基准圈就明确说「未到基准圈」（缺数 ≠ 衰减）。"""
+    keep = card.get("retention_pct")
+    if keep is None:
+        return "未到基准圈"
+    try:
+        shown = f"{float(keep):g}"
+    except (TypeError, ValueError):
+        shown = str(keep)
+    return f"{shown}%（基准第{baseline_cycle}圈）"
+
+
+def _query_line(card: dict, baseline_cycle: int) -> str:
+    """筛选结果的一行（**不出现任何路径**）。"""
+    cycle = card.get("cycle_count")
+    cycle_text = "—" if cycle is None else str(cycle)
+    state = "已采完" if card.get("finished") else "采集中"
+    return ("- dataset_id={} ｜ {} ｜ 测试 {} ｜ {} ｜ {} 圈 ｜ {} ｜ {}".format(
+        card.get("dataset_id") or "—",
+        _short_channel(str(card.get("channel") or "")),
+        card.get("testid") or "—",
+        _human_query_time(card.get("collected_at")),
+        cycle_text,
+        _retention_text(card, baseline_cycle),
+        state,
+    ))
+
+
+def _human_query_time(value) -> str:
+    import dataset_info as console
+    return console.human_ts(value)
+
+
+_QUERY_TEXT_MAX_BYTES = 12 * 1024
+_QUERY_LIMIT_DEFAULT = 20
+_QUERY_LIMIT_MAX = 100
+_QUERY_ARGS = {"instrument", "channel", "testid", "since", "until", "limit"}
+
+
+def _query_error_result(res: dict) -> ToolResult:
+    """dataset_info.query_datasets 的错误标记 → ToolResult（含 meta/正文/is_error）。"""
+    status = str(res.get("status") or "invalid_argument")
+    filters = dict(res.get("filters") or {})
+    message = str(res.get("error") or res.get("message") or "查询失败")
+    filters.pop("limit", None)
+    echoed = "、".join(f"{k}={v}" for k, v in filters.items()) or "无"
+
+    if status == "instrument_not_collected":
+        instrument_id = str(res.get("instrument_id") or "")
+        text = (f"instrument={instrument_id}：该设备只做实时状态，"
+                f"平台没有它的历史数据集（不是「0 条数据」）。")
+        meta = {"ok": True, "status": status, "instrument_id": instrument_id,
+                "not_collected": True, "dataset_ids": [], "total": 0,
+                "shown": 0, "truncated": False, "filters": res.get("filters") or {}}
+        return ToolResult(text, meta=meta, data={"cards": []})
+
+    texts = {
+        "invalid_argument": f"参数不合法：{message}（当前筛选：{echoed}）。",
+        "unknown_instrument": f"查不了：{message}",
+        "data_corrupt": f"数据集清单读不出来：{message}",
+    }
+    text = texts.get(status, f"查询失败：{message}")
+    meta = {"ok": False, "status": status, "dataset_ids": [], "total": 0,
+            "shown": 0, "truncated": False,
+            "error": {"code": status.upper(), "message": message},
+            "filters": res.get("filters") or {}}
+    return ToolResult(text, meta=meta, data={"cards": []}, is_error=True)
+
+
+def tool_query_datasets(root: Path, args: dict | None = None) -> ToolResult:
+    """按 instrument / channel / testid / 时间筛数据集（只读，`lab_query_datasets`）。
+
+    ★ 正文自足：命中数 + 每行 `dataset_id=… ｜ 通道 ｜ 测试号 ｜ 时间 ｜ 圈数 ｜ 保持率`；
+      **不出现文件路径/盘符/`.csv`**。完整卡片放 structuredContent。
+    ★ 默认 20 行、最多 100 行、正文 ≤12 KB；超出就截断并给 hint，不分页。
+    """
+    import dataset_info as console
+    if args is None:
+        args = {}
+    if not isinstance(args, dict):
+        res = {"status": "invalid_argument", "error": "arguments 必须是对象",
+               "filters": {}}
+        return _query_error_result(res)
+    extra = sorted(set(args) - _QUERY_ARGS)
+    if extra:
+        res = {"status": "invalid_argument",
+               "error": "不认识的参数：" + "、".join(extra),
+               "filters": {k: v for k, v in args.items() if k in _QUERY_ARGS}}
+        return _query_error_result(res)
+
+    limit = args.get("limit", _QUERY_LIMIT_DEFAULT)
+    res = console.query_datasets(
+        root, instrument=args.get("instrument"), channel=args.get("channel"),
+        testid=args.get("testid"), since=args.get("since"),
+        until=args.get("until"), limit=limit)
+    if res.get("status") != "ok":
+        return _query_error_result(res)
+
+    total = int(res.get("total") or 0)
+    cards = list(res.get("records") or [])
+    baseline_cycle = console.RETENTION_BASELINE_CYCLE
+
+    if not cards:
+        filters = dict(res.get("filters") or {})
+        filters.pop("limit", None)
+        echoed = "、".join(f"{k}={v}" for k, v in filters.items()) or "无"
+        text = f"没有命中任何数据集（当前筛选：{echoed}）。"
+        meta = {"status": "ok", "dataset_ids": [], "total": 0, "shown": 0,
+                "truncated": False, "filters": res.get("filters") or {}}
+        return ToolResult(text, meta=meta, data={"cards": []})
+
+    shown_cards = cards
+    while True:
+        lines = [f"命中 {total} 份（显示 {len(shown_cards)}/{total}）："]
+        lines += [_query_line(c, baseline_cycle) for c in shown_cards]
+        truncated = total > len(shown_cards)
+        if truncated:
+            lines.append(f"（共 {total} 份命中，只显示前 {len(shown_cards)} 份；"
+                         f"请缩小筛选范围，不分页。）")
+        text = "\n".join(lines)
+        if len(text.encode("utf-8")) <= _QUERY_TEXT_MAX_BYTES or len(shown_cards) <= 1:
+            break
+        shown_cards = shown_cards[:-1]       # 正文 12 KB 硬上限
+
+    shown = len(shown_cards)
+    truncated = total > shown
+    ids = [c.get("dataset_id") for c in shown_cards if c.get("dataset_id")]
+    meta = {"status": "ok", "dataset_ids": ids, "total": total, "shown": shown,
+            "truncated": truncated, "filters": res.get("filters") or {}}
+    if truncated:
+        meta["hint"] = res.get("hint") or (
+            f"共 {total} 份命中，只显示前 {shown} 份；请缩小筛选范围（不分页）。")
+    return ToolResult(text, meta=meta, data={"cards": shown_cards})
+
+
 def tool_list_datasets(root: Path) -> ToolResult:
-    """列出已采集的数据集（通道 / 测试编号 / 圈数 / 容量保持率）。
+    """列出已采集的数据集（通道 / 测试编号 / 圈数 / 容量保持率 + dataset_id）。
 
     ★ 口径（2026-10-16 用户拍板）：容量保持率的**基准圈是第 4 圈**（化成 0.1C×3 圈之后的
       首个 1C 循环），与报告、页面一致。没跑到第 4 圈的**不给数**（写「未到基准圈」）——
@@ -102,31 +240,42 @@ def tool_list_datasets(root: Path) -> ToolResult:
     ★ 曾经这里给"首圈疑为化成"的行标过 ⚠（因为那时基准是第 1 圈、分母偏大、数字假低；
       实测踩过：agent 拿 17.01% 下结论"这批电池衰减快"）。基准改成第 4 圈之后那个坑
       不存在了，⚠ 也一并撤掉 —— 留着只会误导（**别把已经解掉的坑继续标着**）。
+    ★ 2026-12-08（Agent v3 批 3）：实现**委托**给 `tool_query_datasets`（limit 50），
+      每行追加 `dataset_id=…`；原有文案逐字保留（“共 N 份数据集…基准：第 4 圈”
+      “未到基准圈”那段不动）。
     """
-    import dataset_info as console                        # 只读地用控制台那套取数口径（唯一出处）
-    recs = console.load_manifest(root)
-    if not recs:
+    import dataset_info as console
+    res = tool_query_datasets(root, {"limit": 50})
+    if res.is_error:
+        return res
+    cards = (res.data or {}).get("cards") or []
+    if not cards:
         return ToolResult("还没有采集到任何数据集。", meta={"dataset_ids": []})
     base_cyc = console.RETENTION_BASELINE_CYCLE
-    lines = [f"共 {len(recs)} 份数据集"
+    total = int((res.meta or {}).get("total") or len(cards))
+    lines = [f"共 {total} 份数据集"
              f"（通道 ｜ 测试编号 ｜ 圈数 ｜ 容量保持率，基准：第 {base_cyc} 圈）："]
     n_short = 0
-    for r in recs:
-        soh = console.resolve_soh(root, r)
-        keep = soh.get("capacity_retention_pct")
+    for c in cards:
+        keep = c.get("retention_pct")
         if keep is None:
             n_short += 1
-        lines.append("- {} ｜ {} ｜ {} ｜ {}".format(
-            _short_channel(str(r.get("channel") or "")), r.get("testid"),
-            soh.get("cycle_count", "—"),
-            ("%s%%" % keep) if keep is not None else "未到基准圈"))
+        lines.append("- {} ｜ {} ｜ {} ｜ {} ｜ dataset_id={}".format(
+            _short_channel(str(c.get("channel") or "")), c.get("testid"),
+            c.get("cycle_count") if c.get("cycle_count") is not None else "—",
+            ("%s%%" % keep) if keep is not None else "未到基准圈",
+            c.get("dataset_id") or "—"))
     if n_short:
         lines.append(f"（有 {n_short} 份标着「未到基准圈」：它们还没跑到第 {base_cyc} 圈，"
                      f"所以不给保持率 —— 这是**数据还不够**，不是衰减。）")
     # ★ 列表是**多份**数据集：只给全量 id，不给唯一的 dataset_version。
-    dataset_ids = [data_contract.dataset_id_for_record(r) for r in recs]
+    dataset_ids = [c.get("dataset_id") for c in cards if c.get("dataset_id")]
     return ToolResult("\n".join(lines),
-                      meta={"dataset_ids": [x for x in dataset_ids if x]})
+                      meta={"dataset_ids": dataset_ids,
+                            "total": total,
+                            "shown": len(cards),
+                            "truncated": bool((res.meta or {}).get("truncated")),
+                            "status": "ok"})
 
 
 def _tid_int(v) -> int:
@@ -241,6 +390,34 @@ TOOLS = (
         "annotations": {"readOnlyHint": True, "destructiveHint": False,
                         "idempotentHint": True, "openWorldHint": False},
         "handler": lambda root, args: tool_list_datasets(root),
+    },
+    {
+        "name": "lab_query_datasets",
+        "description": ("按设备/通道/测试编号/采集时间筛选数据集（只读）。"
+                        "返回 dataset_id、采集时间、圈数、容量保持率；"
+                        "不返回文件路径。"),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "instrument": {"type": "string",
+                               "description": "设备 ID，例如 neware_bts_188"},
+                "channel": {"type": "string",
+                            "description": "通道短名（10-1）或全名（27-188-10-1）"},
+                "testid": {"type": ["string", "integer"],
+                           "description": "测试编号，例如 247"},
+                "since": {"type": "string",
+                          "description": "起始时间（含）：YYYY-MM-DD 或 ISO 时间"},
+                "until": {"type": "string",
+                          "description": "结束时间（含）：YYYY-MM-DD 或 ISO 时间"},
+                "limit": {"type": "integer", "minimum": 1,
+                          "maximum": _QUERY_LIMIT_MAX, "default": _QUERY_LIMIT_DEFAULT,
+                          "description": "最多返回条数（默认 20，最大 100）"},
+            },
+            "additionalProperties": False,
+        },
+        "annotations": {"readOnlyHint": True, "destructiveHint": False,
+                        "idempotentHint": True, "openWorldHint": False},
+        "handler": lambda root, args: tool_query_datasets(root, args),
     },
     {
         "name": "lab_cell_summary",
@@ -500,7 +677,8 @@ def handle(msg: dict, root: Path, client: str = "") -> dict | None:
         try:
             res = _as_tool_result(tool["handler"](root, args))
             _audit(f"允许\t{name}\t{json.dumps(args, ensure_ascii=False)[:200]}", client)
-            result = {"content": [{"type": "text", "text": res.text}], "isError": False}
+            result = {"content": [{"type": "text", "text": res.text}],
+                      "isError": bool(res.is_error)}
             if res.meta or res.data is not None:
                 result["structuredContent"] = {"meta": _meta_for(name, res.meta),
                                                "data": res.data}

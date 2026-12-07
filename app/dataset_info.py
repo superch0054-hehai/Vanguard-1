@@ -10,6 +10,7 @@ import json
 from datetime import datetime
 from pathlib import Path
 
+import data_contract
 from figures import load_steps
 from make_share import first_cycle_outlier_ratio
 from probe import RETENTION_BASELINE_CYCLE, bucket_finished, soh_preview
@@ -81,6 +82,275 @@ def find_dataset_dirs(root: Path, rec: dict) -> Path | None:
         if c and c.is_dir():
             return c
     return None
+
+# ---------------------------------------------------------------------------
+# Agent 数据集筛选查询（2026-12-08 Agent v3 批 3）
+# ---------------------------------------------------------------------------
+QUERY_LIMIT_DEFAULT = 20
+QUERY_LIMIT_MAX = 100
+
+
+def _testid_int(v) -> int:
+    """testid 转 int（脏数据→0；只用来排序，不许因此抛异常）。"""
+    try:
+        return int(str(v).strip())
+    except (TypeError, ValueError):
+        return 0
+
+
+def _parse_query_time(value, end_of_day: bool) -> tuple[datetime | None, str, bool]:
+    """解析 since/until。返回 (时间, 错误, 是否给了这个条件)。
+
+    · `YYYY-MM-DD`：since = 当天 00:00:00，until = 当天 23:59:59.999999（闭区间）；
+    · 也收 ISO（`2026-09-25T13:52:00` / 带时区）；坏格式返回错误字符串。
+    """
+    s = "" if value is None else str(value).strip()
+    if not s:
+        return None, "", False
+    try:
+        dt = datetime.fromisoformat(s)
+    except ValueError:
+        return None, f"时间格式不对：{s!r}（要 YYYY-MM-DD 或 ISO 时间）", True
+    if len(s) == 10 and s[4] == "-" and s[7] == "-":
+        dt = dt.replace(hour=23 if end_of_day else 0,
+                        minute=59 if end_of_day else 0,
+                        second=59 if end_of_day else 0,
+                        microsecond=999999 if end_of_day else 0)
+    if dt.tzinfo is not None:                 # aware/naive 不能直接比大小
+        dt = dt.astimezone().replace(tzinfo=None)
+    return dt, "", True
+
+
+def _parse_record_time(value) -> datetime | None:
+    s = str(value or "").strip()
+    if not s:
+        return None
+    try:
+        dt = datetime.fromisoformat(s)
+    except ValueError:
+        return None
+    if dt.tzinfo is not None:
+        dt = dt.astimezone().replace(tzinfo=None)
+    return dt
+
+
+def _channel_matches(rec_channel, want: str) -> bool:
+    """channel 收短名（10-1）或全名（27-188-10-1）。"""
+    full = str(rec_channel or "")
+    return full == want or short_channel(full) == want
+
+
+def _bucket_dir(root: Path, channel: str, testid: str) -> Path | None:
+    """桶目录：先 live 后正式（`channel=<全名>/testid=<编号>`）。"""
+    for base in (root / "live", root):
+        d = base / f"channel={channel}" / f"testid={testid}"
+        if d.is_dir():
+            return d
+    return None
+
+
+def _query_filters_echo(instrument, channel, testid, since, until, limit) -> dict:
+    """回显生效筛选（空命中时正文用；只放给了的条件）。"""
+    out: dict = {}
+    for key, value in (("instrument", instrument), ("channel", channel),
+                       ("testid", testid), ("since", since), ("until", until)):
+        s = "" if value is None else str(value).strip()
+        if s:
+            out[key] = s
+    out["limit"] = limit
+    return out
+
+
+def _query_error(status: str, message: str, filters: dict) -> dict:
+    return {"status": status, "records": [], "total": 0, "shown": 0,
+            "truncated": False, "filters": filters, "dataset_ids": [],
+            "error": message}
+
+
+def query_datasets(root: Path, *, instrument=None, channel=None, testid=None,
+                   since=None, until=None, limit=QUERY_LIMIT_DEFAULT) -> dict:
+    """按 instrument / channel / testid / 时间筛数据集（只读）。
+
+    ★ 返回 dict 而不是直接抛异常：工具层据此转成 `invalid_argument` 等
+      MCP 错误码；**坏格式不让整个工具 500**。
+    ★ `total` 是**过滤后**总数；`shown` 是受 limit 截断后实际返回的行数。
+    ★ 214 这类「注册了但 collect=none」的设备返回 `not_collected=True` +
+      `instrument_id` —— 不能当成「0 条数据」（那会让人以为平台真的没有历史数据）。
+    """
+    devices = data_contract.load_devices()
+    raw_filters = _query_filters_echo(instrument, channel, testid, since, until,
+                                      limit if isinstance(limit, int) else QUERY_LIMIT_DEFAULT)
+
+    inst_filter = "" if instrument is None else str(instrument).strip()
+    ch_filter = "" if channel is None else str(channel).strip()
+    tid_filter = None
+    if testid is not None and str(testid).strip():
+        s = str(testid).strip()
+        try:
+            tid_filter = str(int(s))
+        except ValueError:
+            return _query_error("invalid_argument",
+                                f"testid 必须是整数：{s!r}", raw_filters)
+
+    try:
+        limit_n = QUERY_LIMIT_DEFAULT if limit is None else int(limit)
+    except (TypeError, ValueError):
+        return _query_error("invalid_argument", f"limit 必须是整数：{limit!r}", raw_filters)
+    if isinstance(limit, bool) or limit_n < 1 or limit_n > QUERY_LIMIT_MAX:
+        return _query_error(
+            "invalid_argument",
+            f"limit 要在 1~{QUERY_LIMIT_MAX} 之间（收到 {limit!r}）", raw_filters)
+    raw_filters["limit"] = limit_n
+
+    since_dt, err, has_since = _parse_query_time(since, end_of_day=False)
+    if err:
+        return _query_error("invalid_argument", "since " + err, raw_filters)
+    until_dt, err, has_until = _parse_query_time(until, end_of_day=True)
+    if err:
+        return _query_error("invalid_argument", "until " + err, raw_filters)
+    if has_since and has_until and since_dt > until_dt:
+        return _query_error("invalid_argument", "since 不能晚于 until", raw_filters)
+
+    # manifest 读不出来 / 有内容却一行都解析不出来 → data_corrupt（不冒充空清单）
+    try:
+        manifest = root / "manifest.jsonl"
+        recs = load_manifest(root)
+        if not recs and manifest.exists() and manifest.stat().st_size > 0:
+            return _query_error("data_corrupt", "manifest.jsonl 读不出任何有效记录",
+                                raw_filters)
+    except OSError:
+        return _query_error("data_corrupt", "manifest.jsonl 读取失败", raw_filters)
+
+    def _instrument_of(rec: dict) -> str:
+        return data_contract.instrument_for_channel(
+            rec.get("channel"), devices=devices,
+            devtype=rec.get("devtype"), devid=rec.get("devid"))
+
+    config_instruments = {
+        str(d.get("instrument_id") or "").strip()
+        for d in devices if str(d.get("instrument_id") or "").strip()}
+    known_instruments = config_instruments | {
+        inst for inst in (_instrument_of(r) for r in recs) if inst}
+
+    if inst_filter and inst_filter not in known_instruments:
+        return _query_error(
+            "unknown_instrument",
+            f"不认识的 instrument：{inst_filter}（已知：{'、'.join(sorted(known_instruments)) or '无'}）",
+            raw_filters)
+
+    # 注册了但 collect=none（214）：明确说「只做实时状态」，不当成 0 条历史数据。
+    collect_mode = {
+        str(d.get("instrument_id") or "").strip(): str(d.get("collect") or "").strip().lower()
+        for d in devices}
+    if inst_filter and collect_mode.get(inst_filter) == "none":
+        return {
+            "status": "instrument_not_collected",
+            "instrument_id": inst_filter,
+            "not_collected": True,
+            "records": [], "total": 0, "shown": 0, "truncated": False,
+            "filters": raw_filters, "dataset_ids": [],
+            "message": "该设备只做实时状态，平台没有它的历史数据集。",
+        }
+
+    matched: list[tuple[dict, str]] = []
+    for rec in recs:
+        inst = _instrument_of(rec)
+        if inst_filter and inst != inst_filter:
+            continue
+        if ch_filter and not _channel_matches(rec.get("channel"), ch_filter):
+            continue
+        if tid_filter and str(rec.get("testid") or "").strip() != tid_filter:
+            continue
+        if has_since or has_until:
+            dt = _parse_record_time(rec.get("collected_at"))
+            if dt is None:                       # 没时间的记录无法证明落在区间内
+                continue
+            if has_since and dt < since_dt:
+                continue
+            if has_until and dt > until_dt:
+                continue
+        matched.append((rec, inst))
+
+    def _sort_key(item: tuple[dict, str]):
+        rec = item[0]
+        dt = _parse_record_time(rec.get("collected_at"))
+        return (dt is None,                          # 空值排最后
+                -(dt.timestamp() if dt is not None else 0.0),
+                -_testid_int(rec.get("testid")))     # 同时间按 testid 降序
+
+    matched.sort(key=_sort_key)
+    total = len(matched)
+    page = matched[:limit_n]
+
+    records = []
+    for rec, inst in page:
+        soh = resolve_soh(root, rec)
+        records.append({
+            "dataset_id": data_contract.dataset_id_for_record(rec, devices=devices),
+            "instrument": inst,
+            "channel": str(rec.get("channel") or ""),
+            "testid": str(rec.get("testid") or ""),
+            "collected_at": str(rec.get("collected_at") or ""),
+            "cycle_count": soh.get("cycle_count"),
+            "retention_pct": soh.get("capacity_retention_pct"),
+            "finished": bool(rec.get("upload_complete")),
+        })
+
+    shown = len(records)
+    truncated = total > shown
+    out = {
+        "status": "ok",
+        "records": records,
+        "total": total,
+        "shown": shown,
+        "truncated": truncated,
+        "filters": raw_filters,
+        "dataset_ids": [r["dataset_id"] for r in records if r["dataset_id"]],
+    }
+    if truncated:
+        out["hint"] = (f"共 {total} 份命中，只显示前 {shown} 份；"
+                       f"请缩小筛选范围（不分页）。")
+    return out
+
+
+def resolve_dataset(root: Path, dataset_id) -> tuple[dict | None, Path | None]:
+    """dataset_id → (manifest 记录, 数据集目录)。非法/不存在返回 (None, None)。
+
+    ★ 先按 manifest 的 `(channel, testid)` 找同名记录，并要求**记录派生出的
+      instrument 与 ID 里的一致** —— 否则 188 和 214 上同号 testid 会串号。
+    ★ 目录依次走 `find_dataset_dirs(rec)`、`live/channel=…/testid=…`、
+      `channel=…/testid=…`（live 里刚起的测试还没有 manifest 记录）。
+    """
+    parsed = data_contract.parse_dataset_id(dataset_id)
+    if not parsed:
+        return None, None
+    channel = parsed["channel"]
+    testid = parsed["testid"]
+    instrument = parsed["instrument_id"]
+    devices = data_contract.load_devices()
+    try:
+        recs = load_manifest(root)
+    except OSError:
+        recs = []
+
+    rec = next((r for r in recs
+                if str(r.get("channel") or "") == channel
+                and str(r.get("testid") or "").strip() == testid), None)
+
+    if rec is not None:
+        derived = data_contract.dataset_id_for_record(rec, devices=devices)
+        derived_parsed = data_contract.parse_dataset_id(derived) or {}
+        if derived_parsed.get("instrument_id") != instrument:
+            return None, None                    # 跨设备同 testid：不许串
+        ddir = find_dataset_dirs(root, rec) or _bucket_dir(root, channel, testid)
+        return rec, ddir
+
+    # manifest 里没有：只接受「通道能派生出同一个 instrument」的 live/正式目录。
+    known = data_contract.instrument_for_channel(channel, devices=devices)
+    if not known or known != instrument:
+        return None, None
+    return None, _bucket_dir(root, channel, testid)
+
 
 def steps_preview(ddir: Path, n: int = STEPS_PREVIEW_ROWS) -> list[dict]:
     """工步层前 n 条（读成 dict，好按字段取名）。"""
