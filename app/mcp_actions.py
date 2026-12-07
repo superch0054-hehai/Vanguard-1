@@ -18,7 +18,10 @@
 """
 import json
 import time
+from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
+import data_contract
 import paths
 
 PROTOCOL_VERSION = "2025-06-18"      # MCP 协议版本（initialize 时回给客户端）
@@ -26,6 +29,18 @@ SERVER_NAME = "hhu-batterylab-actions"
 SERVER_VERSION = "0.1"
 
 AUDIT_LOG = paths.LOGS_DIR / "mcp_actions.log"
+
+
+@dataclass
+class ToolResult:
+    """工具的返回值：人读正文 + 机器可读 meta/data。
+
+    ★ **正文仍然是给人读的那段话**（与改造前逐字一致）；meta/data 只进
+      MCP 的 `structuredContent`，**绝不拼进正文**（模型会连 JSON 尾巴一起转述）。
+    """
+    text: str
+    meta: dict = field(default_factory=dict)
+    data: dict | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -36,7 +51,49 @@ def _short_channel(full: str) -> str:
     return "-".join(parts[2:]) if len(parts) == 4 else str(full or "")
 
 
-def tool_list_datasets(root: Path) -> str:
+def _dataset_meta_for_record(rec: dict) -> dict:
+    """一份 manifest 记录 → `dataset_ids`（单份）与 `dataset_version`（能算才给）。"""
+    if not isinstance(rec, dict):
+        return {}
+    meta: dict = {}
+    dataset_id = data_contract.dataset_id_for_record(rec)
+    meta["dataset_ids"] = [dataset_id] if dataset_id else []
+    version = data_contract.dataset_version(rec)
+    if version:
+        meta["dataset_version"] = version
+    return meta
+
+
+def _manifest_rec_for(recs: list[dict], short: str, testid) -> dict | None:
+    """在该通道的 manifest 记录里找 testid 对应的那条（live 新测试可能还没有记录）。"""
+    tid = str(testid)
+    return next((r for r in recs
+                 if _short_channel(str(r.get("channel") or "")) == short
+                 and str(r.get("testid")) == tid), None)
+
+
+def _dataset_meta_for_path(recs: list[dict], short: str, d: Path | None) -> dict:
+    """当前数据集目录 → meta。
+
+    manifest 有记录就照记录拼；刚起、只落在 live 的新测试没有 manifest 记录，
+    仍用完整通道名 + instrument 拼出 id（版本未知，就不给 `dataset_version`）。
+    """
+    if d is None:
+        return {}
+    tid = _testid_of(d)
+    rec = _manifest_rec_for(recs, short, tid)
+    if rec is not None:
+        return _dataset_meta_for_record(rec)
+    full = next((str(r.get("channel") or "") for r in recs
+                 if _short_channel(str(r.get("channel") or "")) == short), "")
+    if not full:
+        return {}
+    dataset_id = data_contract.make_dataset_id(
+        data_contract.instrument_for_channel(full), full, tid)
+    return {"dataset_ids": [dataset_id]} if data_contract.is_valid_dataset_id(dataset_id) else {}
+
+
+def tool_list_datasets(root: Path) -> ToolResult:
     """列出已采集的数据集（通道 / 测试编号 / 圈数 / 容量保持率）。
 
     ★ 口径（2026-10-16 用户拍板）：容量保持率的**基准圈是第 4 圈**（化成 0.1C×3 圈之后的
@@ -49,7 +106,7 @@ def tool_list_datasets(root: Path) -> str:
     import dataset_info as console                        # 只读地用控制台那套取数口径（唯一出处）
     recs = console.load_manifest(root)
     if not recs:
-        return "还没有采集到任何数据集。"
+        return ToolResult("还没有采集到任何数据集。", meta={"dataset_ids": []})
     base_cyc = console.RETENTION_BASELINE_CYCLE
     lines = [f"共 {len(recs)} 份数据集"
              f"（通道 ｜ 测试编号 ｜ 圈数 ｜ 容量保持率，基准：第 {base_cyc} 圈）："]
@@ -66,7 +123,10 @@ def tool_list_datasets(root: Path) -> str:
     if n_short:
         lines.append(f"（有 {n_short} 份标着「未到基准圈」：它们还没跑到第 {base_cyc} 圈，"
                      f"所以不给保持率 —— 这是**数据还不够**，不是衰减。）")
-    return "\n".join(lines)
+    # ★ 列表是**多份**数据集：只给全量 id，不给唯一的 dataset_version。
+    dataset_ids = [data_contract.dataset_id_for_record(r) for r in recs]
+    return ToolResult("\n".join(lines),
+                      meta={"dataset_ids": [x for x in dataset_ids if x]})
 
 
 def _tid_int(v) -> int:
@@ -113,7 +173,7 @@ def _digest(channel: str, testid, soh: dict, caveat: str = "") -> str:
     return out
 
 
-def tool_cell_summary(root: Path, channel: str) -> str:
+def tool_cell_summary(root: Path, channel: str) -> ToolResult:
     """某颗电芯的摘要（按短名，如 "10-1"）：圈数 / 首末圈容量 / 保持率 / 首效 / 内阻。
 
     ★ 规则（2026-10-16 修）：先取该通道**当前**数据集（与页面、报告同一口径）；
@@ -122,6 +182,8 @@ def tool_cell_summary(root: Path, channel: str) -> str:
       真机上被 agent 如实转述成"这两颗电芯我查不到数据"，等于答错。
     ★ 真机现场：10-3 / 10-4 的最新 testid 是刚起的新测试，`latest_dataset` 会取到它、
       `soh_preview` 说不可用 ⇒ 一律回"没有数据"。**"最新"不等于"有数据"。**
+    ★ meta 里的 `dataset_ids/dataset_version` 必须指**这条摘要实际用的那份**；
+      退档到上一份时在 `warnings` 里点明（正文已有原话，这里只给短句）。
     """
     import dataset_info as console
     ch = str(channel).strip()
@@ -134,7 +196,8 @@ def tool_cell_summary(root: Path, channel: str) -> str:
         #   还到不了基准圈。那时回"未到基准圈"虽然老实，但对"这颗电芯保持率多少"没用，
         #   还会让人以为这颗电芯没数据）。算不出就往下退到最近一份算得出的。
         if soh and soh.get("capacity_retention_pct") is not None:
-            return _digest(ch, _testid_of(cur), soh)
+            return ToolResult(_digest(ch, _testid_of(cur), soh),
+                              meta=_dataset_meta_for_path(recs, ch, cur))
         if soh and soh.get("cycle_count"):
             # 当前那份有数据但算不出保持率（没到基准圈）—— 退档时**把原因说清**
             for r in sorted(recs, key=lambda x: _tid_int(x.get("testid")), reverse=True):
@@ -143,17 +206,28 @@ def tool_cell_summary(root: Path, channel: str) -> str:
                     _caveat = (f"这是**上一份**测试（编号 {r.get('testid')}）的数；"
                                f"最新那份（编号 {_testid_of(cur)}）只跑了 {soh.get('cycle_count')} 圈、"
                                f"还没到第 {soh.get('retention_baseline_cycle')} 圈（基准圈）")
-                    return _digest(ch, r.get("testid"), s2, caveat=_caveat)
-            return _digest(ch, _testid_of(cur), soh)     # 只有这一份 → 如实说它算不出
+                    meta = _dataset_meta_for_record(r)
+                    meta["warnings"] = [
+                        f"退档：最新 testid={_testid_of(cur)} 未到基准圈，使用 testid={r.get('testid')}"]
+                    return ToolResult(_digest(ch, r.get("testid"), s2, caveat=_caveat),
+                                      meta=meta)
+            return ToolResult(_digest(ch, _testid_of(cur), soh),     # 只有这一份 → 如实说它算不出
+                              meta=_dataset_meta_for_path(recs, ch, cur))
     if not recs:
-        return f"没有通道 {ch} 的数据（可用的通道名形如 10-1、10-2）。"
+        return ToolResult(f"没有通道 {ch} 的数据（可用的通道名形如 10-1、10-2）。",
+                          meta={"dataset_ids": []})
     for r in sorted(recs, key=lambda x: _tid_int(x.get("testid")), reverse=True):
         soh = console.resolve_soh(root, r)
         if soh.get("cycle_count"):
             _note = (f"这是**上一份**测试（编号 {r.get('testid')}）的数；"
                      f"该通道最新那份（编号 {_testid_of(cur)}）还没采到充放电数据") if cur else ""
-            return _digest(ch, r.get("testid"), soh, caveat=_note)
-    return f"通道 {ch} 有数据集，但都还没有可用的充放电数据。"
+            meta = _dataset_meta_for_record(r)
+            if cur is not None:
+                meta["warnings"] = [
+                    f"退档：最新 testid={_testid_of(cur)} 没有可用数据，使用 testid={r.get('testid')}"]
+            return ToolResult(_digest(ch, r.get("testid"), soh, caveat=_note), meta=meta)
+    return ToolResult(f"通道 {ch} 有数据集，但都还没有可用的充放电数据。",
+                      meta={"dataset_ids": []})
 
 
 # 工具登记表：名字 / 说明 / 入参 schema / 实现
@@ -251,7 +325,7 @@ def clear_pending(root: Path) -> None:
 
 
 def tool_request_report(root: Path, ch_a: str, ch_b: str,
-                        ch_c: str = "", ch_d: str = "") -> str:
+                        ch_c: str = "", ch_d: str = "") -> ToolResult:
     """登记一条"请平台生成报告"的请求（**不启动任何东西**），等人在页面上确认。
 
     ★ **一份报告要四颗通道**（两条对）——与首页那个"确认这次对比的四个通道"浮层一致：
@@ -263,6 +337,9 @@ def tool_request_report(root: Path, ch_a: str, ch_b: str,
 
     通道必须真存在（拿 manifest 校验）——不能让 agent 编一个通道名，
     让人在一个不存在的对比上点确认；四颗还不能重复。
+
+    ★ 校验失败**仍是正常文本返回**（`isError=false`），只是 meta 里 `ok=false` +
+      短 error；正文与改造前逐字一致。
     """
     import dataset_info as console
     vals = {"长循环·实验样": ch_a, "长循环·对比样": ch_b,
@@ -270,25 +347,42 @@ def tool_request_report(root: Path, ch_a: str, ch_b: str,
     vals = {k: str(v or "").strip() for k, v in vals.items()}
     miss = [k for k, v in vals.items() if not v]
     if miss:
-        return (f"报告要**四颗**通道（两条对）：{'、'.join(miss)} 还没给。"
+        text = (f"报告要**四颗**通道（两条对）：{'、'.join(miss)} 还没给。"
                 f"长循环那对是 a/b、倍率那对是 c/d，比如 10-1 / 10-2 / 10-3 / 10-4。")
+        return ToolResult(text, meta={"ok": False,
+                                      "error": {"code": "INVALID_ARGUMENT",
+                                                "message": "缺少通道：" + "、".join(miss)}})
     given = list(vals.values())
     dup = sorted({x for x in given if given.count(x) > 1})
     if dup:
-        return f"四颗通道里 {'、'.join(dup)} 重复了 —— 每条对的实验样与对比样要是**不同的**电芯。"
-    known = sorted({console.short_channel(str(r.get("channel") or ""))
-                    for r in console.load_manifest(root)})
+        text = f"四颗通道里 {'、'.join(dup)} 重复了 —— 每条对的实验样与对比样要是**不同的**电芯。"
+        return ToolResult(text, meta={"ok": False,
+                                      "error": {"code": "INVALID_ARGUMENT",
+                                                "message": "通道重复：" + "、".join(dup)}})
+    recs = console.load_manifest(root)
+    known = sorted({console.short_channel(str(r.get("channel") or "")) for r in recs})
     bad = [x for x in given if x not in known]
     if bad:
-        return (f"没有通道 {'、'.join(bad)}。本实验室目前在用的通道是："
+        text = (f"没有通道 {'、'.join(bad)}。本实验室目前在用的通道是："
                 f"{'、'.join(known) if known else '（一份数据都还没有）'}。")
+        return ToolResult(text, meta={"ok": False,
+                                      "error": {"code": "UNKNOWN_CHANNEL",
+                                                "message": "没有通道：" + "、".join(bad)}})
+    # 四颗通道各自**当前最新**数据集的 id（找不到就跳过 —— 按计划不因此让请求失败）。
+    dataset_ids = []
+    for short in given:
+        ids = _dataset_meta_for_path(recs, short, console.latest_dataset(root, short)).get(
+            "dataset_ids") or []
+        if ids:
+            dataset_ids.append(ids[0])
     write_pending(root, {"ch_a": vals["长循环·实验样"], "ch_b": vals["长循环·对比样"],
                          "ch_c": vals["倍率·实验样"], "ch_d": vals["倍率·对比样"],
                          "requested_at": time.strftime("%Y-%m-%d %H:%M:%S"), "source": "agent"})
-    return (f"已把请求交给平台：{vals['长循环·实验样']} vs {vals['长循环·对比样']}（长循环）"
+    text = (f"已把请求交给平台：{vals['长循环·实验样']} vs {vals['长循环·对比样']}（长循环）"
             f"＋ {vals['倍率·实验样']} vs {vals['倍率·对比样']}（倍率），共四颗。"
             f"**这还没有开始跑** —— 请让使用者在页面上点「开始生成」来确认；"
             f"在确认之前不要说报告已经开始或已经生成。")
+    return ToolResult(text, meta={"dataset_ids": dataset_ids})
 
 
 def tool_names() -> list[str]:
@@ -347,12 +441,40 @@ def _err(mid, code, message) -> dict:
     return {"jsonrpc": "2.0", "id": mid, "error": {"code": code, "message": message}}
 
 
+def _as_tool_result(value) -> ToolResult:
+    """把 handler 的返回值归一化；旧的纯字符串实现也照收（正文不变）。"""
+    if isinstance(value, ToolResult):
+        return value
+    return ToolResult(str(value))
+
+
+def _meta_for(name: str, extra: dict | None = None) -> dict:
+    """拼统一的 meta 信封：契约字段由服务端补，handler 只给自己知道的。"""
+    meta = {
+        "contract_version": data_contract.CONTRACT_VERSION,
+        "tool": name,
+        "ok": True,
+        "dataset_ids": [],
+        "generated_at": datetime.now().isoformat(timespec="seconds"),
+        "warnings": [],
+    }
+    for key, value in (extra or {}).items():
+        meta[key] = value
+    meta["dataset_ids"] = list(meta.get("dataset_ids") or [])
+    meta["warnings"] = list(meta.get("warnings") or [])
+    return meta
+
+
 def handle(msg: dict, root: Path, client: str = "") -> dict | None:
     """处理一条 JSON-RPC 消息；**通知**（没有 id）返回 None（按协议不回包）。
 
     只实现 MCP 里真正用得上的四个方法：
       initialize / notifications/initialized / tools/list / tools/call
     `client` 只用于审计（User-Agent 之类的"哪个客户端在调"），**不参与任何判断**。
+
+    ★ `tools/call` 成功时，`content` 仍是改造前那段人读正文（逐字不变）；
+      `meta/data` 装在 MCP 原生字段 `structuredContent` 里（2025-06-18），
+      **不往正文塞 JSON 尾巴**。`structuredContent` 只在 handler 给了 meta/data 时附加。
     """
     if not isinstance(msg, dict):
         return _err(None, -32600, "不是合法的 JSON-RPC 消息")
@@ -376,12 +498,19 @@ def handle(msg: dict, root: Path, client: str = "") -> dict | None:
             _audit(f"拒绝\t{name}\t（不在白名单里）", client)
             return _err(mid, -32602, f"没有这个工具：{name}")
         try:
-            text = tool["handler"](root, args)
+            res = _as_tool_result(tool["handler"](root, args))
             _audit(f"允许\t{name}\t{json.dumps(args, ensure_ascii=False)[:200]}", client)
-            return _ok(mid, {"content": [{"type": "text", "text": text}], "isError": False})
+            result = {"content": [{"type": "text", "text": res.text}], "isError": False}
+            if res.meta or res.data is not None:
+                result["structuredContent"] = {"meta": _meta_for(name, res.meta),
+                                               "data": res.data}
+            return _ok(mid, result)
         except Exception as exc:                       # noqa: BLE001
             _audit(f"异常\t{name}\t{type(exc).__name__}: {str(exc)[:160]}", client)
+            meta = _meta_for(name, {"ok": False,
+                                    "error": {"code": "INTERNAL", "message": str(exc)}})
             return _ok(mid, {"content": [{"type": "text",
                                           "text": f"工具执行失败：{type(exc).__name__}: {exc}"}],
-                             "isError": True})
+                             "isError": True,
+                             "structuredContent": {"meta": meta, "data": None}})
     return _err(mid, -32601, f"不支持的方法：{method}")

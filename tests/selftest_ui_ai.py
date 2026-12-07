@@ -1254,6 +1254,7 @@ def test_mcp_actions() -> int:
     """
     c = Checker()
     print(BAR); print("㉞ MCP 动作服务（只读工具 + 白名单）"); print(BAR)
+    import data_contract as DC
     import mcp_actions as M
 
     def req(method, mid=1, params=None):
@@ -1289,12 +1290,40 @@ def test_mcp_actions() -> int:
     c.ok(_short and _why,
          "★★ 没跑到第 4 圈的**不给数**、并说清「这是数据还不够」（不许拿第 1 圈凑）",
          t3[-110:].replace(chr(10), " "))
+    # ★★ 批 2：正文逐字不变，机器可读信息只进 structuredContent（不塞 JSON 尾巴）。
+    sc3 = r3["result"].get("structuredContent") or {}
+    m3 = sc3.get("meta") or {}
+    try:
+        _sc3_json = json.dumps(r3["result"], ensure_ascii=False)
+    except (TypeError, ValueError):
+        _sc3_json = ""
+    c.ok(bool(_sc3_json) and m3.get("tool") == "lab_list_datasets"
+         and m3.get("contract_version") == DC.CONTRACT_VERSION,
+         "★ 成功返回带 structuredContent（可 JSON 序列化；meta.tool/契约版本正确）",
+         str(m3)[:110])
+    _ids3 = m3.get("dataset_ids") or []
+    c.ok(isinstance(_ids3, list) and _ids3
+         and all(str(x).startswith("neware_bts_188:") for x in _ids3),
+         "★ 列表的 meta.dataset_ids 覆盖全部记录（带 instrument 前缀）", str(_ids3))
+    c.ok("structuredContent" not in t3 and '"meta"' not in t3 and '{"' not in t3,
+         "★★ 列表正文里不许出现 JSON 键/尾巴（只留人读文本）",
+         t3[-80:].replace(chr(10), " "))
     r4 = req("tools/call", 4, {"name": "lab_cell_summary", "arguments": {"channel": "10-1"}})
-    c.ok("通道 10-1" in r4["result"]["content"][0]["text"], "★ 带参数的工具也能调",
-         r4["result"]["content"][0]["text"][:50])
-    c.ok("测试编号" in r4["result"]["content"][0]["text"],
+    t4 = r4["result"]["content"][0]["text"]
+    c.ok("通道 10-1" in t4, "★ 带参数的工具也能调",
+         t4[:50])
+    c.ok("测试编号" in t4,
          "★ 摘要里带测试编号（数字要能对上是哪一份数据集）",
-         r4["result"]["content"][0]["text"][:60])
+         t4[:60])
+    m4 = (r4["result"].get("structuredContent") or {}).get("meta") or {}
+    c.ok(m4.get("tool") == "lab_cell_summary"
+         and m4.get("contract_version") == DC.CONTRACT_VERSION,
+         "★ 摘要的 meta.tool/契约版本正确", str(m4)[:100])
+    c.ok(bool(m4.get("dataset_version"))
+         and (m4.get("dataset_ids") or []) == ["neware_bts_188:27-188-10-1:247"],
+         "★ 摘要的 meta 指向**实际用的那份**数据集（id + 版本）", str(m4)[:120])
+    c.ok("structuredContent" not in t4 and '"meta"' not in t4,
+         "★★ 摘要正文同样没有 JSON 尾巴", t4[-70:].replace(chr(10), " "))
     # ★★ 真机踩到的那条（2026-10-16）：「该通道**最新**的那份还没采到数据」时，
     #    原来一律回"没有可用数据（检查通道名）"—— 而"列数据集"里明明列着这颗电芯的数字，
     #    agent 只好如实转述"我查不到数据"，等于答错。
@@ -1304,6 +1333,10 @@ def test_mcp_actions() -> int:
     c.ok("没有可用数据" not in t7 and "244" in t7,
          "★★ 最新那份没数据 → 退到该通道最近一份**有数的**（不许说「查不到」）", t7[:90])
     c.ok("上一份" in t7, "★ 退档时说明这是上一份（不许让人以为是当前那份）", t7[-60:])
+    m7 = (r7["result"].get("structuredContent") or {}).get("meta") or {}
+    c.ok((m7.get("dataset_ids") or []) == ["neware_bts_188:27-188-10-2:244"]
+         and bool(m7.get("warnings")),
+         "★ 退档摘要的 meta 指向上一份，并在 warnings 里说明", str(m7)[:120])
     r8 = req("tools/call", 8, {"name": "lab_cell_summary", "arguments": {"channel": "10-9"}})
     t8 = r8["result"]["content"][0]["text"]
     c.ok("没有通道 10-9" in t8, "★ 通道名不存在 → 说得清楚（与「有数据集但没数据」区分开）", t8[:60])
@@ -1317,6 +1350,9 @@ def test_mcp_actions() -> int:
     t9 = r9["result"]["content"][0]["text"]
     c.ok("没有通道 不存在" in t9 and "10-1" in t9 and not M2.read_pending(DATA),
          "★★ 通道不存在 → 当场拒绝、**不落请求**（不许让人在一个假的对比上点确认）", t9[:80])
+    m9 = (r9["result"].get("structuredContent") or {}).get("meta") or {}
+    c.ok(m9.get("ok") is False and r9["result"].get("isError") is False,
+         "★ 校验失败仍走正常文本返回（isError=false），但 meta.ok=false", str(m9)[:110])
     r10 = req("tools/call", 10, {"name": "lab_request_report",
                                 "arguments": {"ch_a": "10-1", "ch_b": "10-1",
                                               "ch_c": "10-3", "ch_d": "10-4"}})
@@ -1340,6 +1376,13 @@ def test_mcp_actions() -> int:
          "★ 合法请求 → 落一条待确认，四颗都在（谁都没开始跑）", str(_pd)[:110])
     c.ok("还没有开始跑" in t11 and "点「开始生成」" in t11,
          "★★ 文案说清「还没开始」并指向页面上那一下（不许说已开始）", t11[:110])
+    m11 = (r11["result"].get("structuredContent") or {}).get("meta") or {}
+    _ids11 = m11.get("dataset_ids") or []
+    c.ok(m11.get("tool") == "lab_request_report" and bool(_ids11)
+         and all(str(x).startswith("neware_bts_188:") for x in _ids11),
+         "★ 报告请求的 meta.dataset_ids 给各通道当前最新数据集（找不到跳过）", str(_ids11))
+    c.ok("structuredContent" not in t11 and '"meta"' not in t11,
+         "★★ 报告请求正文同样没有 JSON 尾巴", t11[-70:].replace(chr(10), " "))
     c.ok("lab_request_report" in M.tool_names() and
          [x for x in M.policy_tool_defaults() if x["tool_name"] == "lab_request_report"]
          == [{"tool_name": "lab_request_report", "effect": "allow"}],
@@ -1350,8 +1393,35 @@ def test_mcp_actions() -> int:
          "★ 它**不标只读**（会写一条请求）—— 标注不许骗客户端", "")
     M2.clear_pending(DATA)
     r5 = req("tools/call", 5, {"name": "execute_shell_command", "arguments": {"command": "rm -rf /"}})
-    c.ok("error" in r5 and "没有这个工具" in r5["error"]["message"],
-         "★★ 白名单外的工具（shell）**根本调不到**", str(r5)[:100])
+    c.ok("error" in r5 and r5["error"]["code"] == -32602
+         and "没有这个工具" in r5["error"]["message"]
+         and "structuredContent" not in r5 and "result" not in r5,
+         "★★ 白名单外的工具（shell）**根本调不到**；工具名错误仍是 JSON-RPC error，不包信封",
+         str(r5)[:110])
+    # ★ 信封是**纯附加字段**：handler 只回纯文本时，不许凭空多出 structuredContent。
+    _orig_handler = M.TOOLS[0]["handler"]
+    try:
+        M.TOOLS[0]["handler"] = lambda root, args: "纯文本（没有 meta）"
+        r_plain = req("tools/call", 13, {"name": M.TOOLS[0]["name"], "arguments": {}})
+    finally:
+        M.TOOLS[0]["handler"] = _orig_handler
+    c.ok(r_plain["result"]["content"][0]["text"] == "纯文本（没有 meta）"
+         and "structuredContent" not in r_plain["result"]
+         and r_plain["result"]["isError"] is False,
+         "★ 没有 meta/data 时不附加 structuredContent（纯附加字段）",
+         str(r_plain["result"])[:110])
+    # ★ 异常路径：正文与 isError 照旧，meta 里能带就带 ok=false + INTERNAL。
+    try:
+        M.TOOLS[0]["handler"] = lambda root, args: 1 / 0
+        r_exc = req("tools/call", 14, {"name": M.TOOLS[0]["name"], "arguments": {}})
+    finally:
+        M.TOOLS[0]["handler"] = _orig_handler
+    m_exc = (r_exc["result"].get("structuredContent") or {}).get("meta") or {}
+    c.ok(r_exc["result"]["isError"] is True
+         and "工具执行失败" in r_exc["result"]["content"][0]["text"]
+         and m_exc.get("ok") is False
+         and (m_exc.get("error") or {}).get("code") == "INTERNAL",
+         "★ 异常路径：正文/isError 照旧，meta 带 ok=false + INTERNAL", str(m_exc)[:110])
     r6 = req("nope", 6)
     c.ok("error" in r6 and r6["error"]["code"] == -32601, "不认识的方法 → 明确报错", str(r6)[:80])
     c.ok(M.handle("不是 dict", DATA)["error"]["code"] == -32600,
