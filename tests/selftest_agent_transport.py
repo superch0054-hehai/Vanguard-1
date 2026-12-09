@@ -17,17 +17,24 @@ from _bootstrap import (ROOT, TEST_DIR, TMP, APP_DIR, SCRIPTS_DIR,
     ① `parse_sse_line`：正常 data / 非 data / 坏 JSON / 非 dict / bytes 与 str
     ② `tool_name_from_frame` / `strip_prefix_name`：真机形状、顶层 data.name、无名字
     ③ `output_text_from_frame`：assistant 多段、混入非 text/非 assistant、空
-    ④ `agent_client` 门面：重新导出的名字都还在、且与源模块**同一个对象**
-    ⑤ `response.output` 端到端：只有汇总 / 汇总+增量不重复 / 汇总为空 / 汇总退化
+    ④ `tool_call_from_frame`：completed/in_progress/输出帧、参数合法与非法
+    ⑤ `tool_output_from_frame`：str/dict/list 三形态、取不到回空串
+    ⑥ `agent_trace`：canonical 指纹 16 位、trace 字段齐全、不落完整 args/output
+    ⑦ `agent_client` 门面：重新导出的名字都还在、且与源模块**同一个对象**
+    ⑧ `response.output` 端到端：只有汇总 / 汇总+增量不重复 / 汇总为空 / 汇总退化
 用法：python selftest_agent_transport.py      （rc=0 全过）
 """
 import json
+import tempfile
 import threading
+from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 
 import agent_client as A
 import agent_guard
 import agent_prompt
+import agent_trace as TR
 import agent_transport as T
 
 BAR = "=" * 72
@@ -172,10 +179,179 @@ def test_output_text(c: Checker) -> None:
 
 
 # ---------------------------------------------------------------------------
-# ④ 门面：重新导出的名字与源模块是同一个对象
+# ④ plugin_call 帧 → 一次工具调用
+# ---------------------------------------------------------------------------
+def test_tool_call_frame(c: Checker) -> None:
+    print("\n④ tool_call_from_frame（plugin_call 帧 → {tool, args, args_raw}）")
+    real = {"object": "message", "type": "plugin_call", "role": "assistant",
+            "status": "completed",
+            "content": [{"type": "data",
+                         "data": {"name": "lab-actions__lab_cell_summary",
+                                  "arguments": "{\"channel\": \"10-2\"}"}}]}
+    c.eq(T.tool_call_from_frame(real),
+         {"tool": "lab_cell_summary", "args": {"channel": "10-2"},
+          "args_raw": "{\"channel\": \"10-2\"}"},
+         "★ 真机 completed 帧 → 剥前缀的工具名 + 解析后的 dict + 原始字符串")
+    c.eq(T.tool_call_from_frame({"object": "message", "type": "plugin_call",
+                                 "status": "in_progress", "content": []}), None,
+         "★★ in_progress（content=[]）→ None（只发「开始了」那句话，不产生调用）")
+    c.eq(T.tool_call_from_frame({"object": "message", "type": "plugin_call_output",
+                                 "content": [{"type": "data",
+                                              "data": {"output": "x"}}]}), None,
+         "plugin_call_output 帧 → None（返回不是调用）")
+    c.eq(T.tool_call_from_frame({"object": "message", "type": "plugin_call",
+                                 "status": "completed", "content": []}), None,
+         "completed 但没有名字 → None（没法归属，不猜）")
+    bad = {"type": "plugin_call", "status": "completed",
+           "content": [{"type": "data",
+                        "data": {"name": "lab-actions__x", "arguments": "{坏掉的"}}]}
+    c.eq(T.tool_call_from_frame(bad),
+         {"tool": "x", "args": None, "args_raw": "{坏掉的"},
+         "★ arguments 不是合法 JSON → args=None，args_raw 原样保留（不丢证据）")
+    arr = {"type": "plugin_call", "status": "completed",
+           "content": [{"type": "data",
+                        "data": {"name": "lab__y", "arguments": "[1, 2]"}}]}
+    c.eq(T.tool_call_from_frame(arr),
+         {"tool": "y", "args": None, "args_raw": "[1, 2]"},
+         "★ JSON 合法但不是对象（数组）→ args=None（调用参数必须是对象）")
+    for raw, label in (("", "空字符串"), ("   ", "只有空白")):
+        frame = {"type": "plugin_call", "status": "completed",
+                 "content": [{"type": "data",
+                              "data": {"name": "z", "arguments": raw}}]}
+        c.eq(T.tool_call_from_frame(frame),
+             {"tool": "z", "args": None, "args_raw": raw},
+             f"arguments 是{label} → args=None，原文照留")
+    noargs = {"type": "plugin_call", "status": "completed",
+              "content": [{"type": "data", "data": {"name": "z"}}]}
+    c.eq(T.tool_call_from_frame(noargs),
+         {"tool": "z", "args": None, "args_raw": ""},
+         "没有 arguments 字段 → args=None、args_raw 空串")
+    top = {"type": "plugin_call", "status": "completed",
+           "data": {"name": "lab-actions__top_tool", "arguments": "{\"a\": 1}"}}
+    c.eq(T.tool_call_from_frame(top),
+         {"tool": "top_tool", "args": {"a": 1}, "args_raw": "{\"a\": 1}"},
+         "顶层 data.name/arguments 的老形状也认（名字和参数同源）")
+    c.eq(T.tool_call_from_frame(None), None, "None 帧 → None（不炸）")
+    c.eq(T.tool_call_from_frame({"type": "plugin_call", "status": "completed"}),
+         None, "没有 content/data → None")
+
+
+# ---------------------------------------------------------------------------
+# ⑤ plugin_call_output 帧 → 文本
+# ---------------------------------------------------------------------------
+def test_tool_output_frame(c: Checker) -> None:
+    print("\n⑤ tool_output_from_frame（plugin_call_output → 文本）")
+
+    def out_frame(output, *, with_output=True):
+        data = {"name": "lab-actions__x"}
+        if with_output:
+            data["output"] = output
+        return {"object": "message", "type": "plugin_call_output", "role": "tool",
+                "status": "completed", "content": [{"type": "data", "data": data}]}
+
+    c.eq(T.tool_output_from_frame(out_frame("容量保持率 83.32%")),
+         "容量保持率 83.32%", "★ str：原样返回")
+    d = {"dataset_version": "v3", "note": "中文"}
+    got = T.tool_output_from_frame(out_frame(d))
+    c.eq(json.loads(got), d, "★ dict → JSON 字符串（可还原）")
+    c.ok("中文" in got, "dict 序列化保留中文（ensure_ascii=False）", got)
+    lst = [{"a": 1}, "中文", 2]
+    got_l = T.tool_output_from_frame(out_frame(lst))
+    c.eq(json.loads(got_l), lst, "★ list → JSON 字符串（可还原）")
+    c.eq(T.tool_output_from_frame(out_frame(12)), "12", "数字 → str")
+    c.eq(T.tool_output_from_frame(out_frame(None)), "",
+         "output=None → 空串（由调用方记 ok）")
+    c.eq(T.tool_output_from_frame(out_frame("", with_output=False)), "",
+         "没有 output 字段 → 空串")
+    c.eq(T.tool_output_from_frame({"content": []}), "", "content 空 → 空串")
+    c.eq(T.tool_output_from_frame({"content": "不是列表"}), "", "content 不是列表 → 空串")
+    c.eq(T.tool_output_from_frame({"content": ["不是字典"]}), "", "content[0] 不是字典 → 空串")
+    c.eq(T.tool_output_from_frame({"content": [{"data": "不是字典"}]}), "",
+         "data 不是字典 → 空串")
+    c.eq(T.tool_output_from_frame({"type": "plugin_call", "status": "completed",
+                                   "content": [{"data": {"name": "x"}}]}), "",
+         "调用帧没有 output → 空串")
+    c.eq(T.tool_output_from_frame(None), "", "None 帧 → 空串")
+
+
+# ---------------------------------------------------------------------------
+# ⑥ trace：指纹与脱敏落盘
+# ---------------------------------------------------------------------------
+def test_trace(c: Checker) -> None:
+    print("\n⑥ agent_trace（canonical 指纹 + 按天 JSONL + 不存原文）")
+    c.eq(TR.digest_args({"b": 1, "a": "中"}), TR.digest_args({"a": "中", "b": 1}),
+         "★ 键顺序不同、语义相同 → 同一个指纹（canonical JSON）")
+    c.eq(len(TR.digest_args({"b": 1, "a": "中"})), 16,
+         "★ args_digest 固定 16 位")
+    c.ok(TR.digest_args({"a": 1}) != TR.digest_args({"a": 2}),
+         "参数不同 → 指纹不同")
+    c.eq(len(TR.digest_args(None)), 16, "args=None 也有稳定指纹（不抛）")
+
+    with tempfile.TemporaryDirectory(prefix="agent_trace_") as tmp:
+        info = {"tool": "lab_cell_summary",
+                "args": {"channel": "SECRET-CH-10-2"},
+                "args_raw": "{\"channel\": \"SECRET-CH-10-2\"}",
+                "output": "容量保持率 83.32% dataset_id=ds-2026 "
+                          "dataset_id=ds-2026 dataset_id=ds-b",
+                "ok": True, "dataset_version": "v7",
+                "data_fingerprint": "fp-123"}
+        TR.write_tool(tmp, "sess-1", "turn-9", info)
+        files = sorted(Path(tmp).glob("*.jsonl"))
+        c.eq(len(files), 1, "写出了一个按天 JSONL 文件")
+        if not files:
+            return
+        c.eq(files[0].name, datetime.now().strftime("%Y-%m-%d") + ".jsonl",
+             "文件名是 YYYY-MM-DD.jsonl（按天）")
+        raw = files[0].read_text(encoding="utf-8")
+        rows = [json.loads(line) for line in raw.splitlines() if line.strip()]
+        c.eq(len(rows), 1, "一次调用恰好一行")
+        row = rows[0]
+        c.eq(set(row), {"ts", "session_id", "turn_id", "kind", "tool", "args_digest",
+                        "ok", "dataset_ids", "dataset_version", "data_fingerprint"},
+             "★ 字段齐全且没有多余字段")
+        c.eq((row["session_id"], row["turn_id"], row["kind"], row["tool"], row["ok"]),
+             ("sess-1", "turn-9", "tool", "lab_cell_summary", True),
+             "身份/种类/工具/结果正确")
+        c.eq(row["args_digest"], TR.digest_args(info["args"]),
+             "args_digest 就是参数 dict 的 canonical 指纹")
+        c.eq(row["dataset_ids"], ["ds-2026", "ds-b"],
+             "★ dataset_ids 从 output 文本提取（去重保序）")
+        c.eq(row["dataset_version"], "v7", "dataset_version 有就原样记")
+        c.eq(row["data_fingerprint"], "fp-123", "data_fingerprint 有就原样记")
+        c.ok("SECRET-CH-10-2" not in raw and "容量保持率" not in raw
+             and "dataset_id=" not in raw,
+             "★★ 文件里没有完整 args/output（只有指纹与 dataset_ids）", raw[:160])
+
+        TR.write_tool(tmp, "sess-2", "turn-10",
+                      {"tool": "lab_list_datasets", "args": {}, "args_raw": "{}",
+                       "output": "没有数据集", "ok": False})
+        TR.write_turn(tmp, "sess-1", "turn-9", tools_used=2,
+                      guard_result={"checked": True, "violations": []})
+        rows = [json.loads(line) for line in
+                files[0].read_text(encoding="utf-8").splitlines() if line.strip()]
+        c.eq(len(rows), 3, "追加写：工具行 + 工具行 + 回答行")
+        miss = rows[1]
+        c.ok(miss["dataset_ids"] == [] and miss["dataset_version"] is None
+             and miss["data_fingerprint"] is None,
+             "★ 取不到 dataset_* → [] / null（不编）", str(miss))
+        turn = rows[2]
+        c.eq((turn["kind"], turn["tools_used"]), ("answer", 2),
+             "write_turn：kind=answer + tools_used")
+        c.eq(turn["guard_result"], {"checked": True, "violations": []},
+             "write_turn：guard_result 原样落盘（批 3 接 Guard）")
+
+        # best-effort：log_dir 指向一个普通文件 → 建目录失败，但绝不外抛。
+        blocker = Path(tmp) / "blocked"
+        blocker.write_text("x", encoding="utf-8")
+        TR.write_tool(blocker, "s", "t", {"tool": "x"})
+        c.ok(True, "★ 目录创建/写入失败被吞掉（best-effort，不打断回答）")
+
+
+# ---------------------------------------------------------------------------
+# ⑦ 门面：重新导出的名字与源模块是同一个对象
 # ---------------------------------------------------------------------------
 def test_reexport(c: Checker, fake: "FakeQwenPaw") -> None:
-    print("\n④ agent_client 门面（重新导出的名字都还在）")
+    print("\n⑦ agent_client 门面（重新导出的名字都还在）")
     c.ok(A.PREAMBLE is agent_prompt.PREAMBLE,
          "★ agent_client.PREAMBLE 就是 agent_prompt.PREAMBLE（同一个对象，不是副本）")
     c.ok(A.TOOL_SAY is agent_prompt.TOOL_SAY
@@ -191,6 +367,9 @@ def test_reexport(c: Checker, fake: "FakeQwenPaw") -> None:
     frame = {"content": [{"type": "data", "data": {"name": "lab-actions__x"}}]}
     c.eq(A._tool_name(frame), T.tool_name_from_frame(frame),
          "★ agent_client._tool_name 仍是对外那个名字，且与纯函数同口径")
+    c.ok(A.tool_call_from_frame is T.tool_call_from_frame
+         and A.tool_output_from_frame is T.tool_output_from_frame,
+         "★ tool_call_from_frame / tool_output_from_frame 也是同一对象（事件层用的就是它们）")
     c.ok(all(callable(getattr(A, n, None))
              for n in ("frames", "_frames_once", "_stop_chat", "_new_session_id")),
          "★ frames / _frames_once / _stop_chat / _new_session_id 都还在 agent_client"
@@ -208,7 +387,7 @@ def test_reexport(c: Checker, fake: "FakeQwenPaw") -> None:
 
 
 # ---------------------------------------------------------------------------
-# ⑤ 端到端：走真的 HTTP，验证 response.output 路径
+# ⑧ 端到端：走真的 HTTP，验证 response.output 路径
 # ---------------------------------------------------------------------------
 class FakeQwenPaw:
     """假 QwenPaw 的剧本：这一轮发哪些帧、收到过哪些请求。"""
@@ -282,7 +461,7 @@ def _output_frame(*texts: str, role: str = "assistant") -> dict:
 
 
 def test_response_output_e2e(c: Checker, fake: FakeQwenPaw) -> None:
-    print("\n⑤ response.output 端到端（假 QwenPaw 走真 HTTP）")
+    print("\n⑧ response.output 端到端（假 QwenPaw 走真 HTTP）")
 
     # ① 一条 content 增量都没有，正文只在 output[] 里 → 必须给 done
     fake.reset()
@@ -369,6 +548,9 @@ def main() -> int:
         test_parse_sse_line(c)
         test_tool_name(c)
         test_output_text(c)
+        test_tool_call_frame(c)
+        test_tool_output_frame(c)
+        test_trace(c)
         test_reexport(c, fake)
         test_response_output_e2e(c, fake)
     finally:

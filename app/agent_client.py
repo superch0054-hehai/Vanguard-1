@@ -80,7 +80,9 @@ from agent_prompt import PREAMBLE, TOOL_SAY, TOOL_SAY_FALLBACK              # no
 from agent_transport import (
     output_text_from_frame,
     parse_sse_line,
+    tool_call_from_frame,
     tool_name_from_frame,
+    tool_output_from_frame,
 )
 
 AGENT_BASE = os.environ.get("AGENT_BASE", "http://127.0.0.1:8088").rstrip("/")
@@ -166,6 +168,19 @@ def _frames_once(text: str, session_id: str, user_id: str, state: dict):
     full = ""            # 服务端在最后还会发一帧"完整值"（delta=false），这里接住它备用
     head = ""            # 还没确认正常的开头：只在这一小段里挡退化输出
     head_done = False
+    # ★ 已完成的工具调用先挂在这里，等 `plugin_call_output` 到了再配对发出（先进先出）。
+    #   参数/返回只在内存里过一道；既有 `("tool", 话术)` 的形状与顺序一个字不动。
+    pending: list[dict] = []
+
+    def _drain_pending() -> list[tuple]:
+        """把**没等到返回**的调用补成 `ok=False`（任何提前收尾的路径都要先发它们）。"""
+        events: list[tuple] = []
+        while pending:
+            info = pending.pop(0)
+            info["output"] = ""
+            info["ok"] = False
+            events.append(("tool_call", info))
+        return events
     with urllib.request.urlopen(req, timeout=ASK_TIMEOUT) as r:
         state["opened"] = True
         for raw in r:
@@ -188,6 +203,8 @@ def _frames_once(text: str, session_id: str, user_id: str, state: dict):
                         #   字符全是标点/符号 → 直接报错，**一个字符都不往外吐**。
                         if _degenerate_prefix(head):
                             state["outcome"] = "degenerated"
+                            for ev in _drain_pending():
+                                yield ev
                             yield ("error", "AGENT_DEGENERATED",
                                    "分析助手这一轮输出异常（重复字符），已停止展示")
                             return
@@ -208,12 +225,27 @@ def _frames_once(text: str, session_id: str, user_id: str, state: dict):
                 #     不剥就永远匹配不上登记表，界面只会说通用那句（真机踩过）。
                 nm = _tool_name(d)
                 yield ("tool", TOOL_SAY.get(nm, TOOL_SAY_FALLBACK))
+                # ★ `in_progress`（content=[]）只发上面那句"开始了"；`completed` 才是确定的一次调用，
+                #   先挂起来，等 `plugin_call_output` 到了再配对发 `tool_call`。
+                info = tool_call_from_frame(d)
+                if info is not None:
+                    pending.append(info)
+            elif obj == "message" and d.get("type") == "plugin_call_output":
+                # ★ 与 pending 按**先进先出**配对：每次返回对应最早一次还没配上的调用。
+                #   没有 pending 时（流从中间开始/重复帧）无法归属，宁可不发也不乱认。
+                if pending:
+                    info = pending.pop(0)
+                    info["output"] = tool_output_from_frame(d)
+                    info["ok"] = True
+                    yield ("tool_call", info)
             elif obj == "response":
                 st = d.get("status")
                 if st == "failed":
                     # ★ agent 自己失败 = 这一轮已经结束（不是"客户端走开"）→ 外层不 stop。
                     state["outcome"] = "agent_failed"
                     err = d.get("error") or {}
+                    for ev in _drain_pending():
+                        yield ev
                     yield ("error", str(err.get("code") or "AGENT_FAILED"),
                            str(err.get("message") or "分析助手这一轮执行失败"))
                     return
@@ -232,6 +264,8 @@ def _frames_once(text: str, session_id: str, user_id: str, state: dict):
                     # 只有"完整值"这一帧时也要挡退化（没有逐字片段可判）
                     if not head_done and out and _degenerate_prefix(out):
                         state["outcome"] = "degenerated"
+                        for ev in _drain_pending():
+                            yield ev
                         yield ("error", "AGENT_DEGENERATED",
                                "分析助手这一轮输出异常（重复字符），已停止展示")
                         return
@@ -239,6 +273,9 @@ def _frames_once(text: str, session_id: str, user_id: str, state: dict):
                     if not head_done and head:
                         head_done = True
                         yield ("delta", head)
+                    # ★ 收尾前把没等到返回的调用补成 ok=False（在 done/error 之前）。
+                    for ev in _drain_pending():
+                        yield ev
                     if out:
                         state["outcome"] = "done"
                         yield ("done", out)
@@ -254,26 +291,35 @@ def _frames_once(text: str, session_id: str, user_id: str, state: dict):
         out = "".join(got) or full
         if not head_done and _degenerate_prefix(out):
             state["outcome"] = "degenerated"
+            for ev in _drain_pending():
+                yield ev
             yield ("error", "AGENT_DEGENERATED",
                    "分析助手这一轮输出异常（重复字符），已停止展示")
             return
         if not head_done and head:
             yield ("delta", head)
+        for ev in _drain_pending():
+            yield ev
         yield ("done", out)
     else:
+        for ev in _drain_pending():
+            yield ev
         yield ("error", "AGENT_EMPTY", "分析助手没有返回内容（流可能断了）")
 
 
 def frames(text: str, session_id: str = "", user_id: str = "lab"):
-    """把一个问题转给 Agent，逐个 yield 我们自己的事件（四选一）：
+    """把一个问题转给 Agent，逐个 yield 我们自己的事件：
 
         ("delta", "片段")                ← 逐字正文，边收边发
         ("tool",  "正在查这颗电芯的数据…") ← 它去查数据了（阶段说明，给人看的一句话）
+        ("tool_call", {tool,args,args_raw,output,ok})
+                                         ← 一次工具调用的**结构化**记账（旁路/trace 用；
+                                           不发给界面；没等到返回的收尾时 ok=False）
         ("done",  "整段回答")             ← 这一轮结束（把片段拼起来就是全文）
         ("error", code, "给人看的原因")    ← 连不上 / agent 自己失败 / 流断在半路
 
-    ★ 工具只发"在做哪件事"，**不转发参数与返回值**：那是它自己的中间过程，
-      界面上也用不着；而参数里可能带通道名之类的现场信息，没必要流出去。
+    ★ 工具仍只对界面发"在做哪件事"，**参数与返回值不往界面事件里塞**；`tool_call` 是
+      给内部旁路/trace 的独立事件，界面层应忽略它（批 2 接旁路）。
     ★ 连不上、超时、agent 报错都变成 ("error", …) 而不是抛异常 —— 上层要能**降级**（退回规则后端）。
     ★ 外层管三件事（内层 `_frames_once` 只管解析一条流）：
       ① 会话号：空 → 生成唯一的 `web-<uuid4hex>`，这一次调用（含 stop）全程用它；

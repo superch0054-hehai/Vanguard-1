@@ -53,6 +53,29 @@ def parse_sse_line(line) -> dict | None:
     return d
 
 
+def _call_data_from_frame(frame: dict) -> dict | None:
+    """找出工具调用帧里**带 name/arguments 的那个 data 字典**；没有就回 `None`。
+
+    顺序与 `tool_name_from_frame` 的历史口径一致：**顶层 data.name 优先**，
+    其次 `content[]` 里第一个有 name 的 `data`。名字和参数必须从**同一个**字典取，
+    否则遇到两种形状混用的帧会把 A 的名字配上 B 的参数。
+    """
+    if not isinstance(frame, dict):
+        return None
+    top = frame.get("data")
+    if isinstance(top, dict) and top.get("name"):
+        return top
+    content = frame.get("content")
+    if isinstance(content, list):
+        for c in content:
+            if not isinstance(c, dict):
+                continue
+            cdata = c.get("data")
+            if isinstance(cdata, dict) and cdata.get("name"):
+                return cdata
+    return None
+
+
 def tool_name_from_frame(frame: dict) -> str:
     """从工具调用帧里取**工具名**（已剥客户端前缀）；取不到回空串。
 
@@ -62,23 +85,80 @@ def tool_name_from_frame(frame: dict) -> str:
     ★ 顺序保持原实现：**顶层优先**，其次 `content[]` 里第一个有 name 的。
     ★ 取不到回空串 —— 由调用方退回通用措辞，**不许因此不发事件**（界面会像卡住）。
     """
+    data = _call_data_from_frame(frame)
+    if data is None:
+        return ""
+    return strip_prefix_name(str(data.get("name") or ""))
+
+
+def tool_call_from_frame(frame: dict) -> dict | None:
+    """从 `plugin_call` 帧取出**一次工具调用**（不含返回）：`{tool, args, args_raw}`。
+
+    · `tool`     —— 已剥客户端前缀的裸工具名；
+    · `args`     —— `arguments` 是合法 JSON **且是对象**时给 dict，否则 `None`（不猜）；
+    · `args_raw` —— 服务端给的原始字符串（解析失败也原样留着，便于排障/留指纹）。
+    ★ `in_progress`（实测 `content=[]`、没有 data）或没有名字的帧 → `None`：
+      此时还不知道调了什么，不能算一次调用。
+    ★ 名字和参数从**同一个 data 字典**取（见 `_call_data_from_frame`），不跨形状拼。
+    """
+    if not isinstance(frame, dict):
+        return None
+    ftype = frame.get("type")
+    if ftype is not None and ftype != "plugin_call":
+        return None
+    # 明确排除"开始了"那一帧：即便将来它带上半截 data，也不是一次确定的调用。
+    if frame.get("status") == "in_progress":
+        return None
+    data = _call_data_from_frame(frame)
+    if data is None:
+        return None
+    tool = strip_prefix_name(str(data.get("name") or ""))
+    if not tool:
+        return None
+    raw = data.get("arguments")
+    if isinstance(raw, str):
+        args_raw = raw
+        try:
+            parsed = json.loads(raw)
+        except ValueError:
+            parsed = None
+        args = parsed if isinstance(parsed, dict) else None
+    else:
+        # 形状少见（比如已给成 dict）：不伪造原文；dict 可直接用，其它一律不猜。
+        args_raw = ""
+        args = raw if isinstance(raw, dict) else None
+    return {"tool": tool, "args": args, "args_raw": args_raw}
+
+
+def tool_output_from_frame(frame: dict) -> str:
+    """从 `plugin_call_output` 帧的 `content[0].data.output` 取**文本**。
+
+    output 实测是字符串；也兼容 dict / list（用 `json.dumps(ensure_ascii=False)`
+    统一成字符串，保留中文）和数字/布尔（`str`）。取不到（没有 content/data/output、
+    或 output 是 `None`）一律回空串 —— 不抛异常，由调用方决定 `ok`。
+    """
     if not isinstance(frame, dict):
         return ""
-    cands: list[str] = []
-    top = frame.get("data")
-    if isinstance(top, dict) and top.get("name"):
-        cands.append(str(top["name"]))
     content = frame.get("content")
-    if isinstance(content, list):
-        for c in content:
-            if not isinstance(c, dict):
-                continue
-            cdata = c.get("data")
-            if isinstance(cdata, dict) and cdata.get("name"):
-                cands.append(str(cdata["name"]))
-    if not cands:
+    if not isinstance(content, list) or not content:
         return ""
-    return strip_prefix_name(cands[0])
+    first = content[0]
+    if not isinstance(first, dict):
+        return ""
+    data = first.get("data")
+    if not isinstance(data, dict):
+        return ""
+    out = data.get("output")
+    if isinstance(out, str):
+        return out
+    if isinstance(out, (dict, list)):
+        try:
+            return json.dumps(out, ensure_ascii=False)
+        except (TypeError, ValueError):
+            return ""
+    if out is None:
+        return ""
+    return str(out)
 
 
 def output_text_from_frame(frame: dict) -> str:

@@ -200,6 +200,99 @@ def test_normal(c: Checker, fake: FakeQwenPaw) -> None:
     c.eq(len(fake.stops), 0, "正常完成 → 不 stop")
 
 
+def test_tool_call_events(c: Checker, fake: FakeQwenPaw) -> None:
+    """工具调用：既有 `tool` 话术不变；有/无返回各一条 `tool_call`（后者在 done 前）。
+
+    ★ 这是批 1 的事件契约：参数与返回只进 `tool_call`（旁路/trace 用），**不改**界面
+      看到的 `("tool", 话术)`；没等到 `plugin_call_output` 的调用必须在收尾（done/error）
+      之前补一条 `ok=False`，否则"调了但没返回"会被静默吞掉。
+    """
+    fake.reset()
+    fake.frames = [
+        {"object": "message", "type": "plugin_call", "role": "assistant",
+         "status": "in_progress", "content": []},
+        # 没有对应调用的返回帧：无法归属 → 不发事件（宁可不发，不乱认）
+        {"object": "message", "type": "plugin_call_output", "role": "tool",
+         "status": "completed",
+         "content": [{"type": "data", "data": {"name": "lab-actions__orphan",
+                                               "output": "孤儿输出"}}]},
+        {"object": "message", "type": "plugin_call", "role": "assistant",
+         "status": "completed",
+         "content": [{"type": "data",
+                      "data": {"name": "lab-actions__lab_cell_summary",
+                               "arguments": "{\"channel\": \"10-2\"}"}}]},
+        {"object": "message", "type": "plugin_call_output", "role": "tool",
+         "status": "completed",
+         "content": [{"type": "data",
+                      "data": {"name": "lab-actions__lab_cell_summary",
+                               "output": "容量保持率 83.32% dataset_id=ds-1"}}]},
+        {"object": "message", "type": "plugin_call", "role": "assistant",
+         "status": "completed",
+         "content": [{"type": "data",
+                      "data": {"name": "lab-actions__lab_list_datasets",
+                               "arguments": "{坏掉的"}}]},
+        {"object": "content", "type": "text", "delta": True, "text": "保持率 "},
+        {"object": "content", "type": "text", "delta": True, "text": "83.32%"},
+        {"object": "response", "status": "completed"},
+    ]
+    ev = list(A.frames("问题", "s-toolcall"))
+    c.eq([x[0] for x in ev],
+         ["tool", "tool", "tool_call", "tool", "delta", "delta", "tool_call", "done"],
+         "★ 事件种类与顺序：有返回的立刻发；没返回的收尾补在 done 前（孤儿返回不发）")
+    c.eq([x for x in ev if x[0] == "tool"],
+         [("tool", A.TOOL_SAY_FALLBACK), ("tool", "正在查这颗电芯的数据…"),
+          ("tool", "正在查已采集的数据集…")],
+         "★★ 既有 tool 话术与顺序一个字不变（in_progress 仍只说通用那句）")
+    calls = [x[1] for x in ev if x[0] == "tool_call"]
+    c.eq(len(calls), 2, "两次 completed 调用 → 恰好两条 tool_call", )
+    if len(calls) == 2:
+        c.eq(calls[0], {"tool": "lab_cell_summary", "args": {"channel": "10-2"},
+                        "args_raw": "{\"channel\": \"10-2\"}",
+                        "output": "容量保持率 83.32% dataset_id=ds-1", "ok": True},
+             "★ 有返回：args 是 dict、output 原文、ok=True")
+        c.eq(calls[1], {"tool": "lab_list_datasets", "args": None,
+                        "args_raw": "{坏掉的", "output": "", "ok": False},
+             "★ 没等到返回：收尾补 ok=False、output 空串（args 非法 → None）")
+    c.eq([x for x in ev if x[0] in ("delta", "done")],
+         [("delta", "保持率 "), ("delta", "83.32%"), ("done", "保持率 83.32%")],
+         "★ delta/done 的顺序与内容不变")
+    idx_false = next((i for i, x in enumerate(ev)
+                      if x[0] == "tool_call" and x[1].get("ok") is False), -1)
+    idx_done = next((i for i, x in enumerate(ev) if x[0] == "done"), -1)
+    c.ok(0 <= idx_false < idx_done,
+         "★★ 未返回的 tool_call 在 done **之前**补发", f"{idx_false} vs {idx_done}")
+
+    # ★ 所有"提前收尾"的路径也必须在 done/error 之前补 ok=False（不许静默丢调用）。
+    base_call = {"object": "message", "type": "plugin_call", "role": "assistant",
+                 "status": "completed",
+                 "content": [{"type": "data",
+                              "data": {"name": "lab-actions__lab_cell_summary",
+                                       "arguments": "{\"channel\": \"10-2\"}"}}]}
+    scenarios = [
+        ("completed-empty", [base_call, {"object": "response", "status": "completed"}],
+         "AGENT_EMPTY"),
+        ("failed", [base_call, {"object": "response", "status": "failed",
+                                "error": {"code": "MODEL_EXECUTION_ERROR",
+                                          "message": "x"}}],
+         "MODEL_EXECUTION_ERROR"),
+        ("degenerate", [base_call] + [{"object": "content", "type": "text",
+                                       "delta": True, "text": "！！！！"}] * 4,
+         "AGENT_DEGENERATED"),
+        ("truncated", [base_call], "AGENT_EMPTY"),
+    ]
+    for label, frames, code in scenarios:
+        fake.reset()
+        fake.frames = frames
+        got = list(A.frames("问题", "s-" + label))
+        tail_calls = [x[1] for x in got if x[0] == "tool_call"]
+        c.ok(len(tail_calls) == 1 and tail_calls[0]["ok"] is False
+             and tail_calls[0]["output"] == "",
+             f"★ {label}：未返回的调用补成 ok=False", str(got))
+        c.ok(bool(got) and got[-1][0] == "error" and got[-1][1] == code
+             and any(x[0] == "tool_call" for x in got[:-1]),
+             f"★★ {label}：tool_call 在 error 之前（收尾不吞调用）", str(got))
+
+
 def test_409_retry(c: Checker, fake: FakeQwenPaw) -> None:
     """首次 409：先 stop，再用**同一个会话、同一个问题**重试一次 → done。"""
     fake.reset()
@@ -371,6 +464,7 @@ def main() -> int:
     print(BAR)
     try:
         test_normal(c, fake)
+        test_tool_call_events(c, fake)
         test_409_retry(c, fake)
         test_409_twice(c, fake)
         test_client_close(c, fake)
