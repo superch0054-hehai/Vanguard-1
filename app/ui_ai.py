@@ -457,7 +457,7 @@ function aiNewChat(){
   if (m) m.innerHTML = "";
   aiQuick(true);                       /* 回到空状态：卡片回来 */
   var el = document.getElementById('aigq');
-  if (el){ el.value = ''; try { el.focus(); } catch (e) {} }
+  if (el){ el.value = ''; el.style.height = ''; try { el.focus(); } catch (e) {} }
   aiStateSet('new');
   aiSessMark();                        /* 列表高亮清掉（不发任何请求） */
 }
@@ -598,6 +598,7 @@ function aiClearQ(){
   var el = document.getElementById('aigq');
   if (!el) return;
   el.value = "";
+  el.style.height = "";                /* 发出后高度复位（多行草稿不把输入框撑住） */
   try { el.focus(); } catch (e) {}
 }
 /* 回车=发送（Shift+回车不拦）—— ★ 放在这里而不是内联 script：
@@ -608,8 +609,24 @@ function aiBindEnter(){
   var el = document.getElementById('aigq');
   if (!el || !el.addEventListener) return;
   el.addEventListener('keydown', function(e){
-    if (e && e.key === 'Enter' && !e.shiftKey){ e.preventDefault(); aiAsk(); }
+    if (e && e.key === 'Enter' && !e.shiftKey){
+      /* ★ 中文输入法正在组词/候选确认（isComposing 或 keyCode 229）→ 这次回车只选词，不发送 */
+      if (e.isComposing || e.keyCode === 229) return;
+      e.preventDefault(); aiAsk();
+    }
   });
+  el.addEventListener('input', function(){
+    /* 三行以内不滚：先归零再按内容长，最高 160px（再高就滚动） */
+    el.style.height = 'auto';
+    el.style.height = Math.min(el.scrollHeight || 0, 160) + 'px';
+  });
+  if (document.addEventListener){
+    document.addEventListener('keydown', function(e){
+      if ((e.ctrlKey || e.metaKey) && String(e.key || '').toLowerCase() === 'n'){
+        e.preventDefault(); aiNewChat();
+      }
+    });
+  }
 }
 /* ── P2 批 2：每轮一个 .aiturn ─────────────────────────────────────────────
    ★ 追问**追加**到 #aimsg 末尾，不重置已有内容（打开历史会话后再提问，旧消息不再被冲掉）；
@@ -725,6 +742,8 @@ function aiAsk(){
   aiQuick(false);                      /* 开始对话 → 收起快捷卡（回答就落在输入框正下方） */
   var t = aiTurnNew(q);                /* ★ 追加一轮，不重置 #aimsg */
   if (!t) return;
+  var send = document.getElementById('aisend');
+  if (send) send.disabled = true;      /* 流式期间不许重复发送 */
   var box = t.ans, got = "", fin = false;
   var url = '/ai/ask?q=' + encodeURIComponent(q)
           + (AI_SID ? ('&sid=' + encodeURIComponent(AI_SID)) : '');
@@ -737,6 +756,7 @@ function aiAsk(){
           if (res.done){
             if (!fin) aiFallback(q, got, "", box, t.why);
             aiScrollEnd(t.turn);
+            if (send) send.disabled = false;   /* 流结束（含 done/断流）恢复发送 */
             return;
           }
           buf += dec.decode(res.value, {stream: true});
@@ -776,6 +796,7 @@ function aiAsk(){
               fin = true;
               aiFallback(q, got, d.message || d.code || "分析助手这一轮没成功", box, t.why);
               aiScrollEnd(t.turn);
+              if (send) send.disabled = false;
             }
           }
           return pump();
@@ -786,6 +807,7 @@ function aiAsk(){
     .catch(function(e){
       aiFallback(q, got, "连不上分析助手（" + e + "）", box, t.why);
       aiScrollEnd(t.turn);
+      if (send) send.disabled = false;
     });
 }
 /* target 缺省时回退到旧的全局 #aido（向后兼容；新代码一律传本轮的动作格） */

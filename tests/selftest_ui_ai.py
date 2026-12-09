@@ -3244,6 +3244,7 @@ function boot(frames, opts) {
   const els = {};
   const marks = [];          /* 每喂一块之前，先记下框里当时的样子 */
   const qmarks = [];         /* 同上，记的是**输入框**里的值 */
+  const smarks = [];         /* 同上，记的是发送按钮是否禁用（流中应当为 true） */
   /* 极简选择器：只认 .class / #id（aiSessMark 用 #rail-list .rail-task 与 .rail-task-main） */
   function selMatches(node, sel) {
     sel = String(sel || '');
@@ -3254,6 +3255,7 @@ function boot(frames, opts) {
   function makeEl(id) {
     const el = {
       id: id || '', tagName: 'DIV', children: [], className: '', style: {},
+      scrollHeight: 0,                    /* 输入框自适应高度用（真 DOM 由排版算） */
       appendChild: (c) => { try { c.parentNode = el; } catch (e) {}
                             el.children.push(c); return c; },
       _attrs: {},
@@ -3338,6 +3340,8 @@ function boot(frames, opts) {
   const nav = { mediaDevices: { getUserMedia: () => thenable({}) } };
   const doc = { getElementById: (id) => els[id] || null, body: {},
                 createElement: (t) => makeEl('', t),
+                _handlers: {},
+                addEventListener: (t, fn) => { (doc._handlers[t] = doc._handlers[t] || []).push(fn); },
                 querySelectorAll: (sel) => {
                   const m = String(sel || '').match(/^#([^\s]+)\s+(.+)$/);
                   const root = m ? els[m[1]] : null;
@@ -3358,6 +3362,7 @@ function boot(frames, opts) {
       return thenable({ ok: true, status: 200, body: { getReader: () => ({ read: () => {
         marks.push(ansText(els));
         qmarks.push(els.aigq ? els.aigq.value : null);   /* 输入框在每一块之前长什么样 */
+        smarks.push(!!(els.aisend && els.aisend.disabled));  /* 流中发送按钮应当禁用 */
         if (!q.length) return thenable({ done: true });
         return thenable({ done: false, value: Buffer.from(q.shift(), 'utf8') });
       } }) } });
@@ -3399,8 +3404,8 @@ function boot(frames, opts) {
   const ctx = vm.createContext(sandbox);
   vm.runInContext(SRC, ctx, { filename: 'home_js_under_test.js' });
   /* ctx 也交出去：桩里要能直接调页面上的函数（如 aiNewChat） */
-  return { els: els, marks: marks, qmarks: qmarks, ctx: ctx, asks: asks, posts: posts,
-           timers: timers, session_urls: session_urls,
+  return { els: els, marks: marks, qmarks: qmarks, smarks: smarks, ctx: ctx, asks: asks,
+           posts: posts, timers: timers, session_urls: session_urls, doc: doc,
            ask: () => ctx.aiAsk() };
 }
 
@@ -3418,6 +3423,8 @@ const out = {};
   out.tool_then_text = { at_status: h.marks[1], at_first_delta: h.marks[2],
                          final: ansText(h.els), actions: actsHtml(h.els),
                          q_at_start: h.qmarks[0], q_mid: h.qmarks[2], q_after: h.els.aigq.value };
+  /* 任务列表改版 3/5：流式期间发送按钮禁用，done/流结束恢复 */
+  out.send_disabled = { during: h.smarks[0], after: !!h.els.aisend.disabled };
 }
 { /* ② 半句话吐到一半又来一条 status：**不许盖掉**（这一组就是钉这个 bug 的）
      ⚠ 末尾必须补一个 done：没有 done 就会走"退回规则后端"那条路，而它会把 got **重写回框里** ——
@@ -3448,14 +3455,66 @@ const out = {};
   out.quick_after_new = String(h.els.aiquick.style.display || '');
   out.msg_after_new = h.els.aimsg.innerHTML;
 }
-{ /* ④' 回车=发送：绑上了没？调它会不会真发出去？ */
+{ /* ④' 回车=发送：绑上了没？调它会不会真发出去？Shift/输入法不发送 */
   const h = boot([ev('delta', { text: '好' }), ev('done', { text: '好', actions: [] })]);
-  out.enter_bound = !!((h.els.aigq._handlers || {}).keydown || []).length;
+  const kd = (h.els.aigq._handlers || {}).keydown || [];
+  out.enter_bound = !!kd.length;
   h.els.aigq.value = '回车发一句';
   /* 真键盘事件送不进自动化，但桩里可以直接叫那个回调 —— 等价于按了回车 */
   const e = { key: 'Enter', shiftKey: false, preventDefault: () => { out.enter_prevented = true; } };
-  ((h.els.aigq._handlers || {}).keydown || []).forEach((fn) => fn(e));
+  const n0 = h.asks.length;
+  kd.forEach((fn) => fn(e));
+  out.enter_calls = h.asks.length - n0;
+  out.enter_url = h.asks[h.asks.length - 1] || '';
   out.enter_q_after = h.els.aigq.value;      /* 发出即清空 */
+  /* Shift+Enter：默认换行 —— 不发送、也不拦默认行为 */
+  h.els.aigq.value = '换行第一行';
+  const es = { key: 'Enter', shiftKey: true, preventDefault: () => { out.shift_prevented = true; } };
+  const n1 = h.asks.length;
+  kd.forEach((fn) => fn(es));
+  out.shift_calls = h.asks.length - n1;
+  out.shift_q = h.els.aigq.value;
+  /* 中文输入法候选确认（isComposing / keyCode 229）：不发送 */
+  const ei = { key: 'Enter', shiftKey: false, isComposing: true,
+               preventDefault: () => { out.ime_prevented = true; } };
+  const n2 = h.asks.length;
+  kd.forEach((fn) => fn(ei));
+  const ej = { key: 'Enter', shiftKey: false, keyCode: 229,
+               preventDefault: () => { out.ime229_prevented = true; } };
+  kd.forEach((fn) => fn(ej));
+  out.ime = { calls: h.asks.length - n2, prevented: !!out.ime_prevented,
+              prevented229: !!out.ime229_prevented, q: h.els.aigq.value };
+}
+{ /* ④'' 流里报错：发送按钮恢复可点（不能一直灰着） */
+  const h = boot([ev('error', { message: '分析助手这一轮没成功' })]);
+  h.els.aigq.value = '会出错的问题';
+  h.ask();
+  out.send_after_error = { disabled: !!h.els.aisend.disabled, asked: h.asks.length };
+}
+{ /* ④''' 输入框自适应高度 / Ctrl+N 新建 / 清空后高度复位 */
+  const h = boot([], {});
+  const ins = ((h.els.aigq._handlers || {}).input || [])[0];
+  h.els.aigq.scrollHeight = 96;
+  if (ins) ins();
+  const h1 = h.els.aigq.style.height;
+  h.els.aigq.scrollHeight = 300;      /* 超过 160 → 封顶 160px */
+  if (ins) ins();
+  const h2 = h.els.aigq.style.height;
+  /* document 上的 Ctrl+N → 新建任务 */
+  const before = h.els['qa-page'].className;
+  ((h.doc._handlers || {}).keydown || []).forEach((fn) =>
+    fn({ ctrlKey: true, metaKey: false, key: 'n',
+         preventDefault: () => { out.ctrl_n_prevented = true; } }));
+  out.autosize = { bound: typeof ins === 'function', height: h1, cap: h2 };
+  out.ctrl_n = { before: before, after: h.els['qa-page'].className,
+                 prevented: !!out.ctrl_n_prevented };
+  /* 高度复位：aiClearQ / aiNewChat 都不许把多行高度留在框上 */
+  h.els.aigq.style.height = '77px';
+  h.ctx.aiClearQ();
+  const hc = h.els.aigq.style.height;
+  h.els.aigq.style.height = '77px';
+  h.ctx.aiNewChat();
+  out.height_reset = { clear: hc, new: h.els.aigq.style.height };
 }
 { /* ⑨ 任务列表改版 2/5：启动自动打开最近会话 → 两态 / 标题 / 回放 / 列表 / 高亮 */
   const h = boot([], {});
@@ -3797,6 +3856,43 @@ def test_home_js_ask_behaviour() -> int:
     c.ok(o["enter_bound"] and o["enter_q_after"] == "" and o.get("enter_prevented") is True,
          "★★ 回车能发送（绑在输入框上，且发出即清空）",
          f"bound={o['enter_bound']} 回车后输入框={o['enter_q_after']!r}")
+
+    # ---- 任务列表改版 3/5：composer 键盘与发送状态 ----
+    c.ok(o.get("enter_calls") == 1 and o.get("enter_url", "").startswith("/ai/ask?q="),
+         "★★ Enter（无 Shift）→ 真调 /ai/ask 发送",
+         json.dumps({"calls": o.get("enter_calls"), "url": o.get("enter_url", "")[:160]},
+                    ensure_ascii=False))
+    c.ok(o.get("shift_calls") == 0 and o.get("shift_prevented") is not True
+         and o.get("shift_q") == "换行第一行",
+         "★★ Shift+Enter → 不发送、不拦默认换行（输入框内容保留）",
+         json.dumps({"calls": o.get("shift_calls"), "prevented": o.get("shift_prevented"),
+                     "q": o.get("shift_q")}, ensure_ascii=False))
+    _ime = o.get("ime", {})
+    c.ok(_ime.get("calls") == 0 and _ime.get("prevented") is False
+         and _ime.get("prevented229") is False,
+         "★★ 输入法候选确认（isComposing / keyCode 229）→ 不发送、不拦",
+         json.dumps(_ime, ensure_ascii=False))
+    _sd = o.get("send_disabled", {})
+    c.ok(_sd.get("during") is True and _sd.get("after") is False,
+         "★★ 流式请求期间发送按钮禁用，done 后恢复可点",
+         json.dumps(_sd, ensure_ascii=False))
+    c.ok(o.get("send_after_error", {}).get("disabled") is False,
+         "★ 流里报错（走 aiFallback）后发送按钮也恢复",
+         json.dumps(o.get("send_after_error"), ensure_ascii=False))
+    _cn = o.get("ctrl_n", {})
+    c.ok(_cn.get("before") == "qa-page chat" and _cn.get("after") == "qa-page new"
+         and _cn.get("prevented") is True,
+         "★★ Ctrl+N → 新建任务（回 new 态、拦掉浏览器默认）",
+         json.dumps(_cn, ensure_ascii=False))
+    _as = o.get("autosize", {})
+    c.ok(_as.get("bound") is True and _as.get("height") == "96px"
+         and _as.get("cap") == "160px",
+         "★ textarea input → 按 scrollHeight 自适应，最高 160px",
+         json.dumps(_as, ensure_ascii=False))
+    _hr = o.get("height_reset", {})
+    c.ok(_hr.get("clear") == "" and _hr.get("new") == "",
+         "★ aiClearQ / aiNewChat 后输入框高度复位",
+         json.dumps(_hr, ensure_ascii=False))
     # ★★ 待确认条（助手"想请你出报告" → 人点头才跑）。文案说人话、两个按钮都在。
     c.ok(o["confirm_shown"]["hidden"] is False and "10-1 vs 10-2" in o["confirm_shown"]["html"]
          and "10-3 vs 10-4" in o["confirm_shown"]["html"] and "长循环" in o["confirm_shown"]["html"]
