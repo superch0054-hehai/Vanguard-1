@@ -72,8 +72,9 @@ APP_PY="$(ls app/*.py 2>/dev/null)"
 # 否则盒子上 import 失败，而 --check 还会报“两边一致”。
 APP_ADAPTERS="$(find app/adapters -name '*.py' 2>/dev/null | sort)"
 TESTS="$(ls tests/_bootstrap.py tests/selftest*.py 2>/dev/null)"
-# 夹具除 .xml 外还有 .json（grid_live v1 冻结基线），盒子上的自检要读它。
-TEST_FIXTURES="$(ls tests/fixtures/*.xml tests/fixtures/*.json 2>/dev/null)"
+# 夹具除 .xml 外还有 .json（grid_live v1 冻结基线）与 .csv（真实 244 golden），
+# 盒子上的自检要读它们。
+TEST_FIXTURES="$(ls tests/fixtures/*.xml tests/fixtures/*.json tests/fixtures/*.csv 2>/dev/null)"
 # 按设备分目录的夹具放子目录：同名文件将来会有多台设备，不能平铺到 fixtures/ 根。
 TEST_FIXTURES_214="$(find tests/fixtures/neware214 -type f 2>/dev/null | sort)"
 # config/ 以前从不部署。devices.json 不含密钥，但盒子没有它就只能看到老 8 路。
