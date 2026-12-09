@@ -75,7 +75,7 @@ def fresh_state() -> dict:
         "tools": [{"name": n, "description": "", "input_schema": {}, "enabled": True}
                   for n in ("lab_list_datasets", "lab_query_datasets",
                             "lab_cycle_metrics", "lab_cell_summary",
-                            "lab_request_report")],
+                            "lab_request_report", "lab_facts_lookup")],
         "tools_code": 200,
         "model_ids": [OTHER_MODEL, MODEL],
         "completion": {"choices": [{"finish_reason": "tool_calls",

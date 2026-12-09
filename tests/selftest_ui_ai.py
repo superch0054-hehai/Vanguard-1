@@ -4450,13 +4450,270 @@ def test_cycle_metrics() -> int:
     return c.report()
 
 
+def test_agent_facts() -> int:
+    """人工事实库（agent_facts + lab_facts_lookup）：四 kind / scope / limit / retire / 只读。
+
+    ★ 用**临时目录**（monkeypatch `agent_facts.paths.LOGS_DIR`），不碰 runtime 真文件；
+      CLI 用例用子进程 + `BATTERYLAB_LOGS_DIR` 指向同一个 tmp，验证真能落盘/退役。
+    """
+    c = Checker()
+    print(BAR); print("㊳ 人工事实库（agent_facts / lab_facts_lookup）"); print(BAR)
+    import agent_facts as F
+    import agent_prompt as AP
+    import mcp_actions as M
+
+    tmp = Path(tempfile.mkdtemp(prefix="facts_selftest_"))
+    logs = tmp / "logs"
+    orig_logs = F.paths.LOGS_DIR
+    F.paths.LOGS_DIR = logs
+    try:
+        # ---- 空库：list / check / 工具空结果 --------------------------------
+        facts, total = F.list()
+        c.ok(facts == [] and total == 0,
+             "★ 空库 list → ([], 0)", f"{facts}/{total}")
+        c.ok(F.facts_dir() == tmp / "facts"
+             and F.facts_path() == tmp / "facts" / "facts.jsonl",
+             "★ facts 落点 = LOGS_DIR.parent/facts/facts.jsonl", str(F.facts_path()))
+        rpc_empty = M.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                              "params": {"name": "lab_facts_lookup",
+                                         "arguments": {}}}, tmp / "data")
+        res_empty = rpc_empty["result"]
+        t_empty = res_empty["content"][0]["text"]
+        m_empty = (res_empty.get("structuredContent") or {}).get("meta") or {}
+        d_empty = (res_empty.get("structuredContent") or {}).get("data") or {}
+        c.ok(res_empty["isError"] is False and "没有匹配的事实" in t_empty,
+             "★ 空库工具：正文说「没有匹配的事实」（不是报错）", t_empty)
+        c.ok(m_empty.get("total") == 0 and m_empty.get("shown") == 0
+             and m_empty.get("truncated") is False and m_empty.get("fact_ids") == []
+             and d_empty.get("facts") == [],
+             "★ 空库工具 meta.fact_ids/total/shown/truncated + data.facts",
+             str(m_empty)[:120])
+        c.ok(str(tmp) not in t_empty and "facts.jsonl" not in t_empty,
+             "★ 空库工具正文不出现路径", t_empty)
+
+        # ---- 四种 kind 各 add 一条 -----------------------------------------
+        samples = {
+            "annotation": ("dataset:neware_bts_188:27-188-10-1:247",
+                           "10-1 通道第 247 号测试是人工标注的重点样"),
+            "convention": ("global", "容量保持率的基准圈统一按第 4 圈"),
+            "preference": ("channel:10-1", "回答 10-1 的问题优先给出 DCIR 趋势"),
+            "conclusion": ("instrument:neware_bts_188",
+                           "188 设备本轮测试的结论：化成段正常"),
+        }
+        ids = {}
+        for kind, (scope, text) in samples.items():
+            ids[kind] = F.add(kind, scope, text, confirmed_by="灭建国")
+        c.ok(all(re.fullmatch(r"f_\d{14}_[0-9a-f]{6}", fid) for fid in ids.values()),
+             "★ add 返回的 fact_id 形如 f_<yyyymmddHHMMSS>_<hex6>", str(ids))
+        facts, total = F.list(limit=50)
+        c.ok(total == 4 and {x.get("kind") for x in facts} == set(F.KINDS),
+             "★★ 四种 kind 各 add 一条 → list 全命中", f"{total}/{len(facts)}")
+        for kind in F.KINDS:
+            one, n = F.list(kind=kind)
+            c.ok(n == 1 and one[0].get("kind") == kind,
+                 f"★ list(kind={kind}) 精确命中 1 条", f"{n}")
+        _rec = (facts or [{}])[0]
+        c.ok(_rec.get("source") == "human" and _rec.get("confirmed_by") == "灭建国"
+             and bool(_rec.get("created_at")),
+             "★ 记录带 source=human / confirmed_by / created_at", str(_rec)[:140])
+
+        # ---- 非法参数一律拒绝 ----------------------------------------------
+        bad_cases = [
+            ("kind", lambda: F.add("sample", "global", "x")),
+            ("scope", lambda: F.add("annotation", "planet", "x")),
+            ("空 text", lambda: F.add("annotation", "global", "   ")),
+            ("超长 text", lambda: F.add("annotation", "global", "字" * 2001)),
+        ]
+        for name, fn in bad_cases:
+            try:
+                fn()
+                rejected = False
+            except ValueError:
+                rejected = True
+            c.ok(rejected, f"★★ 非法 {name} → ValueError（拒绝写入）", "")
+        c.ok(len(F.load_active()) == 4,
+             "★ 非法 add 一条都没落盘", str(len(F.load_active())))
+
+        # ---- query / scope / global / limit --------------------------------
+        q_facts, q_total = F.list(query="基准圈")
+        c.ok(q_total == 1 and q_facts[0]["kind"] == "convention",
+             "★ query 是文本子串（「基准圈」命中 convention）", str(q_total))
+        q_case, q_case_total = F.list(query="dcir")
+        c.ok(q_case_total == 1 and q_case[0]["kind"] == "preference",
+             "★ query 大小写不敏感（dcir 命中 DCIR）", str(q_case_total))
+        s_chan, s_chan_total = F.list(scope="channel:10-1")
+        c.ok(s_chan_total == 2
+             and {x["kind"] for x in s_chan} == {"preference", "convention"},
+             "★★ scope 精确匹配 + global 恒命中", str([x["kind"] for x in s_chan]))
+        s_ds, s_ds_total = F.list(scope="dataset:neware_bts_188:27-188-10-1:247")
+        c.ok(s_ds_total == 2
+             and {x["kind"] for x in s_ds} == {"annotation", "convention"},
+             "★ dataset scope 命中自己 + global", str([x["kind"] for x in s_ds]))
+        lim_facts, lim_total = F.list(limit=2)
+        c.ok(len(lim_facts) == 2 and lim_total == 4,
+             "★★ limit=2 → 只回 2 条、total 仍是 4（截断前计数）",
+             f"{len(lim_facts)}/{lim_total}")
+        for bad_limit in (0, 51, True):
+            try:
+                F.list(limit=bad_limit)
+                rejected = False
+            except ValueError:
+                rejected = True
+            c.ok(rejected, f"★ list(limit={bad_limit!r}) → ValueError（1~50）", "")
+
+        # ---- 工具命中：正文自足、无路径、meta 字段 -------------------------
+        rpc = M.handle({"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                        "params": {"name": "lab_facts_lookup",
+                                   "arguments": {"kind": "convention",
+                                                 "query": "基准"}}}, tmp / "data")
+        res = rpc["result"]
+        text = res["content"][0]["text"]
+        meta = (res.get("structuredContent") or {}).get("meta") or {}
+        data = (res.get("structuredContent") or {}).get("data") or {}
+        c.ok(res["isError"] is False and "[convention] global：" in text
+             and "容量保持率" in text and "（确认：灭建国）" in text,
+             "★★ 工具正文一行一条：[kind] scope：text（确认：xxx）", text)
+        c.ok(meta.get("fact_ids") == [ids["convention"]]
+             and meta.get("total") == 1 and meta.get("shown") == 1
+             and meta.get("truncated") is False,
+             "★★ 工具 meta.fact_ids/total/shown/truncated 正确", str(meta)[:140])
+        c.ok((data.get("facts") or [{}])[0].get("fact_id") == ids["convention"],
+             "★ structuredContent.data.facts 给完整记录", str(data)[:120])
+        c.ok(str(tmp) not in text and "facts.jsonl" not in text
+             and not re.search(r"[A-Za-z]:[\\/]", text),
+             "★★ 工具正文不出现路径/盘符", text[:80])
+
+        rpc_lim = M.handle({"jsonrpc": "2.0", "id": 3, "method": "tools/call",
+                            "params": {"name": "lab_facts_lookup",
+                                       "arguments": {"query": "测试",
+                                                     "limit": 1}}}, tmp / "data")
+        lim_meta = (rpc_lim["result"].get("structuredContent") or {}).get("meta") or {}
+        c.ok(lim_meta.get("total") == 2 and lim_meta.get("shown") == 1
+             and lim_meta.get("truncated") is True and bool(lim_meta.get("hint")),
+             "★ 工具 limit=1 → shown=1/truncated=true/hint", str(lim_meta)[:130])
+        c.ok("显示 1/2" in rpc_lim["result"]["content"][0]["text"],
+             "★ 截断正文写明显示条数",
+             rpc_lim["result"]["content"][0]["text"][:60])
+
+        # ---- 工具非法参数 → isError ---------------------------------------
+        bad_args = [
+            ({"kind": "sample"}, "非法 kind"),
+            ({"scope": "planet"}, "非法 scope"),
+            ({"limit": 0}, "limit=0"),
+            ({"limit": 51}, "limit=51"),
+            ({"foo": 1}, "多余字段"),
+        ]
+        for bad, name in bad_args:
+            rbad = M.handle({"jsonrpc": "2.0", "id": 9, "method": "tools/call",
+                             "params": {"name": "lab_facts_lookup",
+                                        "arguments": bad}}, tmp / "data")["result"]
+            mb = (rbad.get("structuredContent") or {}).get("meta") or {}
+            c.ok(rbad["isError"] is True and mb.get("status") == "invalid_argument",
+                 f"★★ 工具非法参数（{name}）→ isError/invalid_argument",
+                 str(mb.get("status")))
+
+        # ---- retire ---------------------------------------------------------
+        c.ok(F.retire(ids["annotation"]) is True,
+             "★ retire 存在的事实 → True", ids["annotation"])
+        c.ok(F.retire(ids["annotation"]) is False,
+             "★ 重复 retire → False（已不在 active）", "")
+        c.ok(F.retire("f_20000101000000_abcdef") is False,
+             "★ retire 不存在的 id → False", "")
+        active_ids = {x.get("fact_id") for x in F.load_active()}
+        c.ok(ids["annotation"] not in active_ids and len(active_ids) == 3,
+             "★★ retire 后 load_active 不再返回（原行仍保留在文件里）",
+             str(sorted(active_ids)))
+        gone, gone_total = F.list(scope=samples["annotation"][0])
+        c.ok(gone_total == 1 and gone[0]["kind"] == "convention",
+             "★ retire 后查询只剩 global（退役的不再出现）", str(gone_total))
+        rpc_gone = M.handle({"jsonrpc": "2.0", "id": 4, "method": "tools/call",
+                             "params": {"name": "lab_facts_lookup",
+                                        "arguments": {"kind": "annotation"}}},
+                            tmp / "data")["result"]
+        c.ok(rpc_gone["isError"] is False
+             and "没有匹配的事实" in rpc_gone["content"][0]["text"],
+             "★ 退役后工具查 kind=annotation → 没有匹配的事实", "")
+
+        # ---- 坏行跳过（坏 JSON / 不认识的 type / retire 不存在） ------------
+        with F.facts_path().open("a", encoding="utf-8") as fh:
+            fh.write("{这不是 JSON\n")
+            fh.write(json.dumps({"type": "mystery", "fact_id": "f_x"},
+                                ensure_ascii=False) + "\n")
+            fh.write(json.dumps({"type": "retire", "fact_id": "f_nope"},
+                                ensure_ascii=False) + "\n")
+        c.ok(len(F.load_active()) == 3,
+             "★★ 坏行/未知记录/空 retire 都跳过（不影响 active）",
+             str(len(F.load_active())))
+
+        # ---- 工具登记 / 策略 / 话术 / PREAMBLE ------------------------------
+        c.ok(M.tool_names()[-1] == "lab_facts_lookup" and len(M.tool_names()) == 6,
+             "★ TOOLS 登记第 6 个工具 lab_facts_lookup", str(M.tool_names()))
+        spec = next(t for t in M.TOOLS if t["name"] == "lab_facts_lookup")
+        props = (spec.get("inputSchema") or {}).get("properties") or {}
+        c.ok(set(props) == {"kind", "scope", "query", "limit"}
+             and spec["inputSchema"].get("additionalProperties") is False,
+             "★★ lab_facts_lookup schema：4 个参数、拒绝多余字段", str(set(props)))
+        c.ok(spec.get("annotations", {}).get("readOnlyHint") is True
+             and [x for x in M.policy_tool_defaults()
+                  if x["tool_name"] == "lab_facts_lookup"]
+             == [{"tool_name": "lab_facts_lookup", "effect": "allow"}],
+             "★ 只读标注 → 策略自动 allow（无写工具）",
+             str(spec.get("annotations")))
+        c.ok("lab_facts_lookup" in AP.PREAMBLE
+             and AP.TOOL_SAY.get("lab_facts_lookup") == "正在查平台上的事实记录…",
+             "★ 开场白点名 + 界面话术已登记", AP.TOOL_SAY.get("lab_facts_lookup"))
+        named = [t for t in M.tool_names() if t in AP.PREAMBLE]
+        c.ok(len(M.tool_names()) == 6 and sorted(named) == sorted(M.tool_names()),
+             "★★ PREAMBLE 点名全部 6 个工具、与 tool_names() 一致", str(named))
+
+        # ---- CLI（子进程；BATTERYLAB_LOGS_DIR 指向同一个 tmp 目录） ---------
+        env = dict(os.environ, BATTERYLAB_LOGS_DIR=str(logs),
+                   PYTHONIOENCODING="utf-8")
+
+        def cli(*argv):
+            return subprocess.run(
+                [sys.executable, str(APP_DIR / "agent_facts.py"), *argv],
+                cwd=str(ROOT), env=env, capture_output=True, text=True,
+                encoding="utf-8", errors="replace", timeout=60)
+
+        p_check0 = cli("check")
+        c.ok(p_check0.returncode == 0 and str(F.facts_path()) in p_check0.stdout
+             and "active：3" in p_check0.stdout,
+             "★ CLI check：打印文件路径与 active 数",
+             p_check0.stdout.strip().replace("\n", " | "))
+        p_list = cli("list", "--kind", "convention", "--query", "基准")
+        c.ok(p_list.returncode == 0 and "共 1 条" in p_list.stdout
+             and ids["convention"] in p_list.stdout,
+             "★ CLI list --kind/--query 命中", p_list.stdout.strip()[:100])
+        p_add = cli("add", "--kind", "preference", "--scope", "global",
+                    "--text", "CLI 追加的一条偏好", "--confirmed-by", "测试")
+        new_id = p_add.stdout.strip().splitlines()[-1] if p_add.stdout.strip() else ""
+        c.ok(p_add.returncode == 0
+             and bool(re.fullmatch(r"f_\d{14}_[0-9a-f]{6}", new_id))
+             and F.active_count() == 4,
+             "★ CLI add → 返回 fact_id 且 active +1", p_add.stdout.strip()[:80])
+        p_ret = cli("retire", new_id)
+        c.ok(p_ret.returncode == 0 and "已退役" in p_ret.stdout
+             and F.active_count() == 3,
+             "★ CLI retire → 成功且 active 回到 3", p_ret.stdout.strip()[:80])
+        p_miss = cli("retire", "f_20000101000000_abcdef")
+        c.ok(p_miss.returncode == 1 and "没有这条" in p_miss.stderr,
+             "★ CLI retire 不存在 → 非 0 退出并说明", p_miss.stderr.strip()[:80])
+        p_bad = cli("add", "--kind", "sample", "--scope", "global", "--text", "x")
+        c.ok(p_bad.returncode != 0, "★ CLI 非法 kind → 非 0 退出", str(p_bad.returncode))
+    finally:
+        F.paths.LOGS_DIR = orig_logs
+        shutil.rmtree(tmp, ignore_errors=True)
+    return c.report()
+
+
 if __name__ == "__main__":
     # ★ 夹具由本文件自己造：selftest_console.py 的 make_fake_data / make_fake_share 会写
     #   _console_test_data 与 _console_test_share。不自己造的话，在干净检出上单独跑本文件
     #   会因为"一个数据集都没有"而假红（盒子上的 glob 顺序恰好排在 selftest_console 后面才没露馅）。
     make_fake_data()
     make_fake_share()
-    rc = (test_data_contract() | test_cycle_metrics() | test_shell() | test_family_shell() | test_modules() | test_routes() | test_home()
+    rc = (test_data_contract() | test_cycle_metrics() | test_agent_facts() | test_shell() | test_family_shell() | test_modules() | test_routes() | test_home()
           | test_chat_contract() | test_actions_for_text() | test_chat_routing() | test_chat_wired()
           | test_pick_panel() | test_pick_panel_empty() | test_run_start()
           | test_run_page() | test_live_text() | test_no_jargon() | test_entries_and_links() | test_fig_titles_match_report() | test_mcp_actions() | test_mcp_sync() | test_agent_action_confirm() | test_agent_client() | test_ai_ask_route() | test_dataset_page()
