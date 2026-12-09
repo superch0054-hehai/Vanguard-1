@@ -15,7 +15,7 @@ from .tokens import TOKENS_CSS, UI_VERSION
 BRAND = "河海电池智能分析平台"
 
 NAV_TREE = [
-    {"key": "qa", "label": "智能问答", "href": "/neware", "icon": "chat"},
+    {"key": "qa", "label": "任务列表", "href": "/neware", "icon": "chat"},
     {"key": "devices", "label": "设备", "icon": "grid", "children": [
         {"label": "新威", "href": "/neware/devices/bts"},
         {"label": "新威 214（80 通道）", "href": "/neware/devices/bts214"},
@@ -87,9 +87,25 @@ def topbar(active: str, root: Path) -> str:
 </header>"""
 
 
-def sidebar(active: str) -> str:
+def sidebar(active: str, qa_tasks: bool = False) -> str:
     items = []
     for item in NAV_TREE:
+        if item.get("key") == "qa" and qa_tasks:
+            items.append(
+                f'<div class="ui-nav-group open">'
+                f'<button class="ui-nav ui-nav-parent active" type="button" '
+                f'data-nav-group="qa" aria-controls="nav-qa" aria-expanded="true">'
+                f'{icon(item["icon"], 16)}<span>{c.esc(item["label"])}</span>'
+                f'<span class="ui-caret">{icon("chevron", 13)}</span></button>'
+                f'<div class="ui-sub open" id="nav-qa">'
+                f'<div class="rail-tasks" id="rail-tasks">'
+                f'<button type="button" class="rail-new" id="rail-new">'
+                f'＋ 新建任务<kbd>Ctrl+N</kbd></button>'
+                f'<input id="rail-search" type="search" placeholder="搜索任务…" '
+                f'autocomplete="off">'
+                f'<div id="rail-list" class="rail-list"></div>'
+                f'</div></div></div>')
+            continue
         children = item.get("children") or []
         if children:
             group_on = _group_on(active, item)
@@ -130,7 +146,7 @@ def sidebar(active: str) -> str:
 
 def search_dialog() -> str:
     entries = [
-        ("智能问答", "/neware", "查新威和东华的数据与报告"),
+        ("任务列表", "/neware", "查新威和东华的数据与报告"),
         ("设备 · 新威", "/neware/devices/bts", "BTS 八通道"),
         ("设备 · 新威 214", "/neware/devices/bts214", "BTS 80 通道 · 10 个单元"),
         ("设备 · 东华", "/neware/devices/dh", "DH7006B 电化学表征"),
@@ -162,9 +178,10 @@ def search_dialog() -> str:
 
 
 def page(root: Path, title: str, body: str, active: str,
-         with_sidebar: bool = True, extra_css: str = "", body_class: str = "") -> bytes:
+         with_sidebar: bool = True, extra_css: str = "", body_class: str = "",
+         qa_tasks: bool = False) -> bytes:
     """渲染一张新页面。root 只用于服务状态，不会被修改。"""
-    rail = sidebar(active) if with_sidebar else ""
+    rail = sidebar(active, qa_tasks) if with_sidebar else ""
     shell_cls = "ui-shell" + ("" if with_sidebar else " ui-shell-focus")
     body_cls = ("ui-body " + body_class).strip()
     doc = f"""<!doctype html>

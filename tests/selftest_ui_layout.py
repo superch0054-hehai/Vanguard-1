@@ -36,10 +36,10 @@ def main() -> int:
           "整页只有一个 html/body")
     check('class="ui-topbar"' in page and 'class="ui-rail"' in page,
           "顶栏和侧栏都在")
-    for label in ("智能问答", "设备", "数据集", "报告"):
+    for label in ("任务列表", "设备", "数据集", "报告"):
         check(f">{label}</span>" in page, f"导航包含 {label}")
     check('class="ui-nav on" href="/neware" aria-current="page"' in page,
-          "智能问答为当前页")
+          "任务列表为当前页")
     check(all(f'data-nav-group="{k}"' in page for k in ("devices", "datasets", "reports")),
           "设备、数据集、报告是可展开组")
     check('href="/neware/devices/bts"' in page and 'href="/neware/devices/dh"' in page,

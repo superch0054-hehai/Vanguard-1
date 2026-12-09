@@ -30,36 +30,28 @@ def render(root: Path, share_dir=None) -> bytes:
              + "</div>")
 
     body = f"""
-<div class="aichat">
-<aside class="aisessions" id="aisessions">
-  <div class="aisess-head"><b>会话</b>
-    <button type="button" id="aisessnew">＋ 新建</button></div>
-  <input id="aisessq" type="search" placeholder="搜索会话…">
-  <div id="aisesslist"></div>
-</aside>
-<main class="aichat-main">
-<div class="qa-page">
-  <div class="aihero"><h1>智能问答</h1>
-    <p class="sub">统一入口：查设备、数据和报告；只读，不会对测试机发命令。</p></div>
-  <div class="aihealth" id="aihealth" role="status" aria-live="polite" hidden></div>
-  <div class="aictx" id="aictx" hidden></div>
-  <div class="aigq">
+<div class="qa-page new" id="qa-page">
+  <div class="qa-head" id="qa-head" hidden></div>
+  <div class="qa-msgs" id="aimsg"></div>
+  <div class="qa-new-empty" id="qa-empty">
+    <div class="qa-hello">想查什么？</div>
+    <div id="aiquick"><div class="aisec-t">快捷操作</div>
+      <div class="aicards">{cards}</div></div>
+  </div>
+  <div class="qa-composer">
     <button id="aimic" type="button" title="语音输入" aria-label="语音输入" hidden>
       <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor"
            stroke-width="2" stroke-linecap="round">
         <path d="M12 3a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3z"/>
         <path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>
     </button>
-    <input id="aigq" type="text" autocomplete="off" placeholder="请输入您的问题或指令…">
+    <textarea id="aigq" rows="1" autocomplete="off"
+              placeholder="输入问题，Enter 发送 · Shift+Enter 换行"></textarea>
     <span id="aimichint" class="muted" hidden>语音输入需要 HTTPS 或在本机打开</span>
+    <span id="aictx" class="aictx" hidden></span>
     <button id="aisend" type="button" title="发送" onclick="aiAsk()">➤</button>
   </div>
-  <div class="aiqtip">提示：可以输入“生成 SOH 分析报告”、“查看电池数据”…
-    <a href="#" id="ainew" onclick="aiNewChat();return false;">开始新对话</a></div>
-  <div class="aimsg" id="aimsg"></div>
   <div class="aiconfirm" id="aiconfirm" hidden></div>
-  <div id="aiquick"><div class="aisec-t">快捷操作</div>
-    <div class="aicards">{cards}</div></div>
   {panel}
   <div id="airec" hidden role="dialog" aria-label="语音输入">
     <div class="airechead"><b>正在听…</b><span id="airectime">0.0 秒</span></div>
@@ -71,8 +63,6 @@ def render(root: Path, share_dir=None) -> bytes:
     </div>
   </div>
 </div>
-</main>
-</div>
 <script>{ui_ai.home_js()}</script>"""
-    return layout.page(root, "智能问答", body, "/neware",
+    return layout.page(root, "任务列表", body, "/neware", qa_tasks=True,
                        extra_css=ui_ai.HOME_CSS + ui_ai.CHAT_P2_CSS + QA_CSS)

@@ -85,10 +85,10 @@ def main() -> int:
             return 1
 
         cases = [
-            ("/", "智能问答"),          # 旧门户口 302 → /neware
+            ("/", "任务列表"),          # 旧门户口 302 → /neware
             ("/today", "需要你处理"),
             ("/today", "最近数据集"),
-            ("/neware", "智能问答"),
+            ("/neware", "任务列表"),
             ("/neware", "快捷操作"),
             ("/neware/experiments", "全部实验"),
             ("/neware/reports", "全部报告"),
@@ -114,9 +114,18 @@ def main() -> int:
         check(all(f'data-nav-group="{k}"' in shell for k in ("devices", "datasets", "reports")),
               "侧栏有设备/数据集/报告折叠组")
         check("famtab" not in shell, "侧栏不再随家族切换")
-        check('id="aisessions"' in shell and 'id="aisessq"' in shell
+        check('id="aisessions"' not in shell and 'id="aictx"' in shell,
+              "/neware 不再有页面内会话面板，保留上下文环")
+        check('id="rail-list"' in shell and 'id="rail-new"' in shell,
+              "任务页有任务组壳（rail-list/rail-new）")
+        check('data-nav-group="qa"' in shell, "任务列表是可展开组")
+        dev = bodies.get("/neware/devices/bts", "")
+        check('id="rail-list"' not in dev, "设备页没有任务组、不请求会话")
+        check('id="qa-page"' in shell and 'class="qa-page new"' in shell,
+              "任务页有两态容器（默认 new）")
+        check('id="qa-head"' in shell and 'id="qa-empty"' in shell
               and 'id="aictx"' in shell,
-              "/neware 有会话面板与上下文环空壳")
+              "任务页有标题/空态/上下文环壳")
         check("NCM811 11-05" not in bodies.get("/today", ""),
               "今天页没有原型假实验名")
 
