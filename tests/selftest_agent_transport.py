@@ -22,6 +22,7 @@ from _bootstrap import (ROOT, TEST_DIR, TMP, APP_DIR, SCRIPTS_DIR,
     ⑥ `agent_trace`：canonical 指纹 16 位、trace 字段齐全、不落完整 args/output
     ⑦ `agent_client` 门面：重新导出的名字都还在、且与源模块**同一个对象**
     ⑧ `response.output` 端到端：只有汇总 / 汇总+增量不重复 / 汇总为空 / 汇总退化
+    ⑨ `agent_guard` 领域 Guard：命中/编造/零调用/标识屏蔽/百分数容差（只观察）
 用法：python selftest_agent_transport.py      （rc=0 全过）
 """
 import json
@@ -287,6 +288,11 @@ def test_trace(c: Checker) -> None:
          "参数不同 → 指纹不同")
     c.eq(len(TR.digest_args(None)), 16, "args=None 也有稳定指纹（不抛）")
 
+    c.eq(TR.dataset_ids_from_output("（dataset_id=test_ds）"), ["test_ds"],
+         "★ 括号里的 dataset_id 不把右括号带进 ID（正则 + rstrip）")
+    c.eq(TR.dataset_ids_from_output("dataset_id=ds-a，dataset_id=ds-b。"),
+         ["ds-a", "ds-b"], "中文标点同样剥掉；去重保序照旧")
+
     with tempfile.TemporaryDirectory(prefix="agent_trace_") as tmp:
         info = {"tool": "lab_cell_summary",
                 "args": {"channel": "SECRET-CH-10-2"},
@@ -531,6 +537,70 @@ def test_response_output_e2e(c: Checker, fake: FakeQwenPaw) -> None:
         c.eq(body.get("channel"), "console", "请求体仍显式声明 channel=console")
 
 
+# ---------------------------------------------------------------------------
+# ⑨ 领域 Guard：回答数字溯源（只观察）
+# ---------------------------------------------------------------------------
+def test_guard(c: Checker) -> None:
+    print("\n⑨ agent_guard 领域 Guard（只观察：数字能否在问题/工具输出里找到）")
+    G = agent_guard
+
+    c.eq([(x["value"], x["is_pct"], x["raw"])
+          for x in G.claim_numbers("保持率 83.32％、容量 1,234.5 mAh")],
+         [(83.32, True, "83.32%"), (1234.5, False, "1234.5")],
+         "★ 全角％→%、千分位逗号去掉；raw 是归一后的短串")
+
+    c.eq(G.claim_numbers("第 4 圈 10-1 27-188-10-1 testid=247 "
+                         "2026-12-09 2025 dataset_id=test_ds"),
+         [], "★★ 圈号/短通道/全通道/testid/日期/年份/dataset_id 都不算主张数字")
+
+    c.eq([x["raw"] for x in G.claim_numbers("10-1 保持率 83.32%")],
+         ["83.32%"], "★ 短通道 10-1 屏蔽后只留下真正的指标 83.32%")
+
+    c.eq(G.verify_answer("保持率多少", "容量保持率 83.32%", ["83.3%"], 1),
+         {"checked": 1, "violations": []},
+         "★ 百分数容差 ±0.5：83.32% vs 83.3%（差 0.02）→ 命中")
+    c.eq(G.verify_answer("保持率多少", "容量保持率 83.32%", ["84.0%"], 1),
+         {"checked": 1,
+          "violations": [{"value": 83.32, "raw": "83.32%",
+                          "reason": "unverified_number"}]},
+         "★ 83.32% vs 84.0%（差 0.68 > 0.5）→ unverified_number")
+
+    c.eq(G.verify_answer("循环数", "共 104 圈", ["共 99 圈"], 1),
+         {"checked": 1,
+          "violations": [{"value": 104.0, "raw": "104",
+                          "reason": "unverified_number"}]},
+         "★ 编造：工具输出没有 104 → unverified_number")
+    c.eq(G.verify_answer("循环数", "共 104 圈，保持率 83.32%",
+                         [{"cycles": 104, "retention": "83.32%"}], 1),
+         {"checked": 2, "violations": []},
+         "★ 命中：dict 工具返回里的 104 / 83.32% 也能对上")
+    c.eq(G.verify_answer("247 号数据集", "247 号数据集", ["别的"], 1),
+         {"checked": 1, "violations": []},
+         "★ 问题里的数字也在允许集里")
+
+    c.eq(G.verify_answer("循环数", "共 104 圈", [], 0),
+         {"checked": 1,
+          "violations": [{"value": 104.0, "raw": "104",
+                          "reason": "no_tool_call_with_numbers"}]},
+         "★ 零工具调用 + 答案有数字 → no_tool_call_with_numbers")
+    c.eq(G.verify_answer("你好", "你好，我是助手。", [], 0),
+         {"checked": 0, "violations": []},
+         "★ 零工具调用 + 答案无数字 → 空（不制造假阳性）")
+
+    c.eq(G.verify_answer("容量", "1.234568 mAh", ["1.2345678 mAh"], 1),
+         {"checked": 1, "violations": []},
+         "★ 非百分数按 round(v,6) 比较（1.234568 对上 1.2345678）")
+    c.eq(G.verify_answer("容量", "1.234568 mAh", ["1.2345 mAh"], 1)
+         ["violations"][0]["reason"], "unverified_number",
+         "★ 非百分数不做容差（差一点就报）")
+    c.eq(G.verify_answer("保持率多少", "83.32%", ["83.32"], 1)
+         ["violations"][0]["reason"], "unverified_number",
+         "★ 百分数只跟百分数比（单位换算属已知误报边界，见注释）")
+
+    long_raw = G.claim_numbers("1234567890123456789012345")[0]["raw"]
+    c.eq(len(long_raw), 20, "★ raw 截到 20 字（violations 不带过长原文）")
+
+
 def main() -> int:
     c = Checker()
     fake = FakeQwenPaw()
@@ -553,6 +623,7 @@ def main() -> int:
         test_trace(c)
         test_reexport(c, fake)
         test_response_output_e2e(c, fake)
+        test_guard(c)
     finally:
         A.AGENT_BASE, A.ASK_TIMEOUT, A.STOP_TIMEOUT = old
         srv.shutdown()

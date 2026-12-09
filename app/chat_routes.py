@@ -20,6 +20,7 @@ from pathlib import Path
 
 import paths
 import agent_client
+import agent_guard
 import agent_health
 import agent_trace
 import chat_sessions
@@ -194,7 +195,7 @@ def ai_ask_events(text: str, session_id: str = "", store=None, device: str = "",
     #   工具调用 / 最终回答"串起来（同一秒内两次提问也不会撞）。
     turn_id = datetime.now().strftime("%Y%m%d%H%M%S") + "-" + uuid.uuid4().hex[:8]
     tools_used = 0
-    tool_outputs: list = []          # 批 3 的 Guard 要拿它核对数字（这里只收集）
+    tool_outputs: list = []          # 批 3 的 Guard 拿它核对回答里的数字（只收集）
     meta: dict | None = None
     wanted = (session_id or "").strip()
     kind = chat_sessions.classify_sid(wanted)
@@ -258,16 +259,20 @@ def ai_ask_events(text: str, session_id: str = "", store=None, device: str = "",
         elif ev[0] == "done":
             # ★ 先落盘**原文**，再 yield 给前端（actions 是界面附加的，不属于回答正文）
             _save("assistant", ev[1])
+            # ★ 领域 Guard（批 3）：只核对数字来源，**不改 ev[1]、不阻断**；
+            #   结论同时给前端（done.guard）和 trace（guard_result）。
+            guard = agent_guard.verify_answer(text, ev[1], tool_outputs, tools_used)
             # ★ trace 记账：先落 assistant，再记"这一轮答完"（tools_used 是事件数）。
             agent_trace.write_turn(None, agent_sid, turn_id, tools_used=tools_used,
-                                   guard_result=None, kind="answer")
+                                   guard_result=guard, kind="answer")
             # ★ 指路按钮**只给回答里真提到的那几条**（`actions_for_text`）——
             #   原来是"无条件给全部四条"，于是回答下面又冒出四个按钮、和页面上
             #   "快捷操作"那四张卡重复（用户 2026-10-16 指出）。答完就没下文的那种
             #   （"10-1 跑了 104 圈"）一条都不给。
             yield ("done", {"text": ev[1], "actions": ui_ai.actions_for_text(ev[1]),
                             "tools_used": tools_used,
-                            "no_tool_call": tools_used == 0})
+                            "no_tool_call": tools_used == 0,
+                            "guard": guard})
         else:
             # 失败也要留痕：历史里写清是哪一类错误，别让这一问凭空消失
             _save("assistant", f"[回答失败] {ev[1]}: {ev[2]}")

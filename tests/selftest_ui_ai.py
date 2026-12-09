@@ -2112,14 +2112,17 @@ def test_ai_ask_route() -> int:
 
         # ---- ① 平台会话 + 一次工具调用：SSE 照旧、done 带记账、旁路/trace 各就位 ----
         sid_a = _make_session(base, "你是谁")
+        _answer_a = "我是电池平台的助手，本次 83.32%"
         frames[:] = [
             # 真机同形：先来一帧没有 data 的"开始了"（不产生调用），再来 completed。
             {"object": "message", "type": "plugin_call", "role": "assistant",
              "status": "in_progress", "content": []},
             _pc_call("lab-actions__lab_cell_summary"),
             _pc_call("lab-actions__lab_cell_summary", out="容量保持率 83.32%"),
-            {"object": "content", "type": "text", "delta": True, "text": "我是"},
-            {"object": "content", "type": "text", "delta": True, "text": "电池平台的助手"},
+            {"object": "content", "type": "text", "delta": True,
+             "text": "我是电池平台的助手，"},
+            {"object": "content", "type": "text", "delta": True,
+             "text": "本次 83.32%"},
             {"object": "response", "status": "completed"},
         ]
         with urllib.request.urlopen(base + "/ai/ask?q=" + urllib.parse.quote("你是谁")
@@ -2131,7 +2134,8 @@ def test_ai_ask_route() -> int:
         c.ok((r.headers.get("Transfer-Encoding") or "").lower() == "chunked",
              "★ 走 chunked（HTTP/1.0 那种「读到连接关闭为止」会被缓存住、就不流式了）",
              r.headers.get("Transfer-Encoding"))
-        c.ok("event: delta" in raw and '"text": "我是"' in raw, "★ 逐字片段原样转出来", raw[:120])
+        c.ok("event: delta" in raw and '"text": "我是电池平台的助手，"' in raw,
+             "★ 逐字片段原样转出来", raw[:120])
         c.ok("event: status" in raw and A.TOOL_SAY_FALLBACK in raw,
              "★ 它去查数据 → 先来一条 status（界面上说「正在查…」，不是空等）", raw[:160])
         c.ok("正在查这颗电芯的数据…" in raw,
@@ -2145,7 +2149,8 @@ def test_ai_ask_route() -> int:
              "★ tool_call 只做内部记账，不转发给界面（界面仍只有 status/delta/done）")
         c.ok("event: done" in raw, "★ 有 done 事件")
         _done = json.loads(raw.split("event: done")[1].split("data: ", 1)[1].split(chr(10))[0])
-        c.ok(_done["text"] == "我是电池平台的助手", "★ done 里是整段回答", str(_done)[:80])
+        c.ok(_done["text"] == _answer_a,
+             "★★ done 里是整段回答，且 Guard 不改正文（逐字一致）", str(_done)[:80])
         # ★ 指路按钮 = 回答里**真提到**的那几条（不是无条件全给）——
         #   用户 2026-10-16 反馈"下面又有四个小按钮，难道不重复"。
         #   这句回答里没有"数据/报告/在跑"这类词 → 一条都不给。
@@ -2155,6 +2160,9 @@ def test_ai_ask_route() -> int:
              "★ 动作永远是**我们自己的**指路动作（agent 决定不了）", str(_ids))
         c.ok(_done.get("tools_used") == 1 and _done.get("no_tool_call") is False,
              "★ done 带 tools_used=1 / no_tool_call=false（批 2 零调用标记）", str(_done)[:160])
+        c.ok(_done.get("guard") == {"checked": 1, "violations": []},
+             "★★ done 带 guard：83.32% 在工具输出里 → violations=[]（只观察）",
+             str(_done.get("guard")))
 
         # 旁路 1 行（脱敏字段齐全、参数只留白名单、返回只留摘要）
         sidecar = chat_dir / (sid_a + ".tools.jsonl")
@@ -2183,7 +2191,7 @@ def test_ai_ask_route() -> int:
         _main = [json.loads(x) for x in (chat_dir / (sid_a + ".jsonl"))
                  .read_text(encoding="utf-8").splitlines() if x.strip()]
         _pairs = [(m.get("role"), m.get("text")) for m in _main if m.get("type") == "msg"]
-        c.ok(_pairs == [("user", "你是谁"), ("assistant", "我是电池平台的助手")],
+        c.ok(_pairs == [("user", "你是谁"), ("assistant", _answer_a)],
              "★ 主 JSONL 仍只有 user/assistant 两条", str(_pairs))
         c.ok(all(m.get("type") in ("meta", "msg") for m in _main),
              "★ 主 JSONL 没有混进工具记录")
@@ -2201,9 +2209,10 @@ def test_ai_ask_route() -> int:
         c.ok(_trow.get("ok") is True and _trow.get("dataset_ids") == []
              and _trow.get("dataset_version") is None and _trow.get("data_fingerprint") is None,
              "★ trace tool 行字段正确（取不到 dataset_* 写 null）", str(_trow)[:200])
-        c.ok(_arow.get("tools_used") == 1 and _arow.get("guard_result") is None
+        c.ok(_arow.get("tools_used") == 1
+             and _arow.get("guard_result") == {"checked": 1, "violations": []}
              and _arow.get("turn_id") == _rec.get("turn_id"),
-             "★ trace answer 行：tools_used=1、guard 未接（null）、turn_id 一致",
+             "★ trace answer 行：tools_used=1、Guard 结论落盘、turn_id 一致",
              str(_arow)[:200])
         c.ok("83.32" not in json.dumps(_rows_a, ensure_ascii=False),
              "★ trace 不存完整返回（摘要只在旁路里）")
@@ -2221,6 +2230,8 @@ def test_ai_ask_route() -> int:
         _done_b = json.loads(raw_b.split("event: done")[1].split("data: ", 1)[1].split(chr(10))[0])
         c.ok(_done_b.get("tools_used") == 0 and _done_b.get("no_tool_call") is True,
              "★ 零调用：tools_used=0 / no_tool_call=true", str(_done_b)[:160])
+        c.ok(_done_b.get("guard") == {"checked": 0, "violations": []},
+             "★ 零调用 + 无数字：guard 为空（不误报）", str(_done_b.get("guard")))
         c.ok(not (chat_dir / (sid_b + ".tools.jsonl")).exists(),
              "★ 零调用不产生旁路文件")
         _rows_b = [row for row in _trace_rows(logs_dir) if row.get("session_id") == sid_b]
@@ -2273,6 +2284,8 @@ def test_ai_ask_route() -> int:
                for row in _rows_e]
         c.ok(_ke == [("answer", "t2", 0)],
              "★ error 路径 trace 有 answer 行、tools_used 正确", str(_ke)[:180])
+        c.ok(all(row.get("guard_result") is None for row in _rows_e),
+             "★ error 路径 guard_result=None（没回答就不判定）")
     finally:
         A.AGENT_BASE = old_base
         srv.shutdown()

@@ -21,8 +21,10 @@ from pathlib import Path
 import paths
 
 # 输出文本里我们自己的数据集标识（mcp_actions 的正文格式）：`dataset_id=<短名>`。
-# 口径照计划固定（空白/全角竖线为止），不做"聪明"的标点剥离 —— 那会悄悄改 ID。
-_DATASET_ID_RE = re.compile(r"dataset_id=([^\s｜]+)")
+# 短名到空白/全角竖线/常见中英文标点/右括号为止 —— 否则 `（dataset_id=test_ds）`
+# 会把右括号吞进 ID。取到值后再 rstrip 一次，兜住正则字符类可能漏掉的尾巴。
+_DATASET_ID_RE = re.compile(r'''dataset_id=([^\s｜，。；、）)】」』"']+)''')
+_DATASET_ID_TRAILING = "，。；、）)】」』\"'"
 _WARNED = False
 
 # 旁路里允许留下的**参数白名单**：只放查询/定位用的领域键；整段参数（含自由文本、
@@ -74,7 +76,8 @@ def dataset_ids_from_output(output) -> list[str]:
     """从返回文本里提取 `dataset_id=…`（去重保序；取不到回空列表）。"""
     seen: list[str] = []
     for match in _DATASET_ID_RE.findall(_output_text(output)):
-        if match not in seen:
+        match = match.rstrip(_DATASET_ID_TRAILING)
+        if match and match not in seen:
             seen.append(match)
     return seen
 
