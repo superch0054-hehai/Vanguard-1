@@ -73,13 +73,66 @@ def _output_text(output) -> str:
 
 
 def dataset_ids_from_output(output) -> list[str]:
-    """从返回文本里提取 `dataset_id=…`（去重保序；取不到回空列表）。"""
+    """从返回文本里提取 `dataset_id=…`（去重保序；取不到回空列表）。
+
+    ★ 这是**回退**路径：真机（2026-12-09）QwenPaw 2.2.1 会把 `structuredContent`
+      整段拼在工具正文后面，正常情况下应优先用尾部 JSON 的 `meta`
+      （见 `meta_from_output`）—— `lab_cell_summary` 的正文里没有 `dataset_id=`。
+    """
     seen: list[str] = []
     for match in _DATASET_ID_RE.findall(_output_text(output)):
         match = match.rstrip(_DATASET_ID_TRAILING)
         if match and match not in seen:
             seen.append(match)
     return seen
+
+
+def _tail_meta(text: str) -> dict | None:
+    """解析 output 末尾被拼进来的 `structuredContent` JSON，取出 `meta`。
+
+    ★ 2026-12-09 真机：QwenPaw 2.2.1 会把 structuredContent 整段拼进模型可见的
+      工具输出（`正文 + {"meta": {...}}`），trace 只能从这段尾巴里取领域元信息。
+    ★ 从最后一个 `{` 往前试：JSON 是嵌套对象时，最后一个 `{` 不一定是起点；
+      限制回溯次数，避免正文里大量 `{` 时退化成无界解析。解析不出/没有 meta → None。
+    """
+    pos = len(text)
+    for _ in range(20):
+        idx = text.rfind("{", 0, pos)
+        if idx < 0:
+            return None
+        try:
+            tail = json.loads(text[idx:])
+        except (TypeError, ValueError):
+            pos = idx
+            continue
+        if isinstance(tail, dict) and isinstance(tail.get("meta"), dict):
+            return tail["meta"]
+        pos = idx
+    return None
+
+
+def meta_from_output(output) -> dict:
+    """从工具返回文本提取 trace 的领域元信息（**尾部 JSON 优先，正则回退**）。
+
+    返回 `{dataset_ids, dataset_version, data_fingerprint}`：
+      · 末尾能解析出 `{"meta": ...}` → 用 meta 里的三个字段（`lab_cell_summary`
+        正文没有 `dataset_id=`，以前只能拿到空列表）；
+      · 解析失败 → 回退现有 `dataset_id=...` 正则，版本/指纹写 None（不编）。
+    """
+    meta = _tail_meta(_output_text(output))
+    if meta is not None:
+        raw_ids = meta.get("dataset_ids")
+        ids: list[str] = []
+        for value in (raw_ids if isinstance(raw_ids, list) else []):
+            item = str(value)
+            if item and item not in ids:
+                ids.append(item)
+        return {"dataset_ids": ids,
+                "dataset_version": meta.get("dataset_version") or None,
+                "data_fingerprint": meta.get("data_fingerprint") or None}
+    return {"dataset_ids": dataset_ids_from_output(output),
+            "dataset_version": None,
+            "data_fingerprint": None}
 
 
 def _args_for_digest(info: dict):
@@ -107,6 +160,7 @@ def build_tool_record(info: dict, session_id: str = "", turn_id: str = "",
     """
     info = info if isinstance(info, dict) else {}
     output_text = _output_text(info.get("output"))
+    extracted = meta_from_output(info.get("output"))
     return {
         "type": "tool",
         "ts": ts or _now(),
@@ -118,9 +172,9 @@ def build_tool_record(info: dict, session_id: str = "", turn_id: str = "",
         "ok": bool(info.get("ok")),
         "output_chars": len(output_text),
         "output_excerpt": output_text[:EXCERPT_LIMIT],
-        "dataset_ids": dataset_ids_from_output(info.get("output")),
-        "dataset_version": info.get("dataset_version") or None,
-        "data_fingerprint": info.get("data_fingerprint") or None,
+        "dataset_ids": extracted["dataset_ids"],
+        "dataset_version": info.get("dataset_version") or extracted["dataset_version"],
+        "data_fingerprint": info.get("data_fingerprint") or extracted["data_fingerprint"],
     }
 
 
@@ -155,6 +209,9 @@ def write_tool(log_dir=None, session_id: str = "", turn_id: str = "",
     info = info if isinstance(info, dict) else {}
     # 参数解析失败（args=None）时退回原始字符串做指纹：否则所有坏参数都撞同一个 null。
     args = _args_for_digest(info)
+    # ★ 真机（2026-12-09）：QwenPaw 2.2.1 会把 structuredContent 拼在 output 尾部，
+    #   优先从那段 JSON 的 meta 取 dataset_ids/版本/指纹，解析失败才回退正文正则。
+    extracted = meta_from_output(info.get("output"))
     payload = {
         "ts": _now(),
         "session_id": str(session_id or ""),
@@ -163,9 +220,9 @@ def write_tool(log_dir=None, session_id: str = "", turn_id: str = "",
         "tool": str(info.get("tool") or ""),
         "args_digest": digest_args(args),
         "ok": bool(info.get("ok")),
-        "dataset_ids": dataset_ids_from_output(info.get("output")),
-        "dataset_version": info.get("dataset_version") or None,
-        "data_fingerprint": info.get("data_fingerprint") or None,
+        "dataset_ids": extracted["dataset_ids"],
+        "dataset_version": info.get("dataset_version") or extracted["dataset_version"],
+        "data_fingerprint": info.get("data_fingerprint") or extracted["data_fingerprint"],
     }
     _append(log_dir, payload)
 

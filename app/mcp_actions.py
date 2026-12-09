@@ -38,8 +38,11 @@ AUDIT_LOG = paths.LOGS_DIR / "mcp_actions.log"
 class ToolResult:
     """工具的返回值：人读正文 + 机器可读 meta/data。
 
-    ★ **正文仍然是给人读的那段话**（与改造前逐字一致）；meta/data 只进
+    ★ **正文仍然是给人读的那段话**（与改造前逐字一致）；meta 只进
       MCP 的 `structuredContent`，**绝不拼进正文**（模型会连 JSON 尾巴一起转述）。
+    ★ `data` 仍保留给进程内调用/单测使用，但 **不再下发到 `structuredContent`**：
+      QwenPaw 2.2.1 会把整段 `structuredContent` 拼进模型可见的工具输出
+      （2026-12-09 真机），逐圈 `data.cycles` 最多 48 KB，等于每次调用都吃掉上下文。
     """
     text: str
     meta: dict = field(default_factory=dict)
@@ -1105,8 +1108,11 @@ def handle(msg: dict, root: Path, client: str = "") -> dict | None:
     `client` 只用于审计（User-Agent 之类的"哪个客户端在调"），**不参与任何判断**。
 
     ★ `tools/call` 成功时，`content` 仍是改造前那段人读正文（逐字不变）；
-      `meta/data` 装在 MCP 原生字段 `structuredContent` 里（2025-06-18），
+      `meta` 装在 MCP 原生字段 `structuredContent` 里（2025-06-18），
       **不往正文塞 JSON 尾巴**。`structuredContent` 只在 handler 给了 meta/data 时附加。
+    ★ **只下发 `{"meta": ...}`，不再带 `data`**：QwenPaw 2.2.1 会把整个
+      `structuredContent` 拼进模型可见的工具输出（2026-12-09 真机），
+      `data.cycles` 最多 48 KB，一次调用就吃掉大量上下文。
     """
     if not isinstance(msg, dict):
         return _err(None, -32600, "不是合法的 JSON-RPC 消息")
@@ -1135,8 +1141,10 @@ def handle(msg: dict, root: Path, client: str = "") -> dict | None:
             result = {"content": [{"type": "text", "text": res.text}],
                       "isError": bool(res.is_error)}
             if res.meta or res.data is not None:
-                result["structuredContent"] = {"meta": _meta_for(name, res.meta),
-                                               "data": res.data}
+                # ★ 只留 meta，data 不再下发：QwenPaw 2.2.1 会把 structuredContent
+                #   整段拼进模型可见的工具输出，数据体（如 data.cycles 最多 48 KB）
+                #   会直接撑大上下文。ToolResult.data 仍保留给进程内调用/单测。
+                result["structuredContent"] = {"meta": _meta_for(name, res.meta)}
             return _ok(mid, result)
         except Exception as exc:                       # noqa: BLE001
             _audit(f"异常\t{name}\t{type(exc).__name__}: {str(exc)[:160]}", client)
@@ -1145,5 +1153,5 @@ def handle(msg: dict, root: Path, client: str = "") -> dict | None:
             return _ok(mid, {"content": [{"type": "text",
                                           "text": f"工具执行失败：{type(exc).__name__}: {exc}"}],
                              "isError": True,
-                             "structuredContent": {"meta": meta, "data": None}})
+                             "structuredContent": {"meta": meta}})
     return _err(mid, -32601, f"不支持的方法：{method}")

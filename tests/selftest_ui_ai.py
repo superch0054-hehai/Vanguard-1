@@ -1314,6 +1314,10 @@ def test_mcp_actions() -> int:
          and m3.get("contract_version") == DC.CONTRACT_VERSION,
          "★ 成功返回带 structuredContent（可 JSON 序列化；meta.tool/契约版本正确）",
          str(m3)[:110])
+    _sc3 = json.dumps(sc3, ensure_ascii=False)
+    c.ok("data" not in sc3 and len(_sc3.encode("utf-8")) <= 2 * 1024,
+         "★★ structuredContent 只有 meta、无 data 键且 ≤2 KB（QwenPaw 会拼进模型输出）",
+         f"{len(_sc3.encode('utf-8'))} B keys={list(sc3)}")
     _ids3 = m3.get("dataset_ids") or []
     c.ok(isinstance(_ids3, list) and _ids3
          and all(str(x).startswith("neware_bts_188:") for x in _ids3),
@@ -1335,6 +1339,11 @@ def test_mcp_actions() -> int:
     c.ok(bool(m4.get("dataset_version"))
          and (m4.get("dataset_ids") or []) == ["neware_bts_188:27-188-10-1:247"],
          "★ 摘要的 meta 指向**实际用的那份**数据集（id + 版本）", str(m4)[:120])
+    _sc4 = r4["result"].get("structuredContent") or {}
+    _sc4_json = json.dumps(_sc4, ensure_ascii=False)
+    c.ok("data" not in _sc4 and len(_sc4_json.encode("utf-8")) <= 2 * 1024,
+         "★★ 摘要的 structuredContent 只有 meta、无 data 键且 ≤2 KB",
+         f"{len(_sc4_json.encode('utf-8'))} B keys={list(_sc4)}")
     c.ok("structuredContent" not in t4 and '"meta"' not in t4,
          "★★ 摘要正文同样没有 JSON 尾巴", t4[-70:].replace(chr(10), " "))
     # ★★ 真机踩到的那条（2026-10-16）：「该通道**最新**的那份还没采到数据」时，
@@ -1368,23 +1377,23 @@ def test_mcp_actions() -> int:
     def q_text(r):
         return r["result"]["content"][0]["text"]
 
-    def q_cards(r):
-        return ((r["result"].get("structuredContent") or {}).get("data") or {}).get("cards") or []
+    def q_sc(r):
+        return r["result"].get("structuredContent") or {}
 
     rq0 = q(20, {})
-    tq0, mq0, cq0 = q_text(rq0), q_meta(rq0), q_cards(rq0)
+    tq0, mq0 = q_text(rq0), q_meta(rq0)
     c.ok(mq0.get("status") == "ok" and mq0.get("total") == 4
-         and mq0.get("shown") == 4 and mq0.get("truncated") is False
-         and len(cq0) == 4,
+         and mq0.get("shown") == 4 and mq0.get("truncated") is False,
          "★★ 空筛选命中夹具 4 份（total=shown=4、truncated=false）",
-         f"total={mq0.get('total')} shown={mq0.get('shown')} cards={len(cq0)}")
+         f"total={mq0.get('total')} shown={mq0.get('shown')}")
     c.ok("命中 4 份（显示 4/4）" in tq0 and "dataset_id=neware_bts_188:" in tq0,
          "★ 正文有命中数且每行带 dataset_id", tq0.splitlines()[0] if tq0 else "")
-    c.ok(bool(cq0) and all(set(x) == {
-        "dataset_id", "instrument", "channel", "testid", "collected_at",
-        "cycle_count", "retention_pct", "finished"} for x in cq0),
-         "★ structuredContent.data.cards 字段固定（dataset_id/instrument/channel/testid/"
-         "collected_at/cycle_count/retention_pct/finished）", str(cq0[:1])[:130])
+    _scq0 = q_sc(rq0)
+    _scq0_json = json.dumps(_scq0, ensure_ascii=False)
+    c.ok("data" not in _scq0 and len(_scq0_json.encode("utf-8")) <= 2 * 1024,
+         "★★ 查询的 structuredContent 只有 meta、无 data 键且 ≤2 KB"
+         "（cards 不再整包塞给模型）",
+         f"{len(_scq0_json.encode('utf-8'))} B keys={list(_scq0)}")
 
     rq_short = q(21, {"channel": "10-1"})
     rq_full = q(22, {"channel": "27-188-10-1"})
@@ -1422,7 +1431,7 @@ def test_mcp_actions() -> int:
 
     rq_lim = q(29, {"limit": 1})
     c.ok(q_meta(rq_lim).get("total") == 4 and q_meta(rq_lim).get("shown") == 1
-         and q_meta(rq_lim).get("truncated") is True and len(q_cards(rq_lim)) == 1
+         and q_meta(rq_lim).get("truncated") is True and "data" not in q_sc(rq_lim)
          and "显示 1/4" in q_text(rq_lim),
          "★★ limit=1 → shown=1、truncated=true、total 仍是 4（不分页）",
          f"{q_meta(rq_lim).get('total')}/{q_meta(rq_lim).get('shown')}")
@@ -4500,12 +4509,18 @@ def test_cycle_metrics() -> int:
          f"shown={len(rows350)} sampled={(res350.meta or {}).get('sampled')}")
     c.ok(1 in cyc350 and 4 in cyc350 and 350 in cyc350,
          "★★ 抽样强制保留首圈、基准第 4 圈、末圈", str((cyc350[:6], cyc350[-4:])))
+    _rpc350 = M.handle({"jsonrpc": "2.0", "id": 350, "method": "tools/call",
+                        "params": {"name": "lab_cycle_metrics",
+                                   "arguments": {"dataset_id":
+                                                 "neware_bts_188:27-188-10-1:900"}}},
+                       root350)["result"]
+    _sc350 = _rpc350.get("structuredContent") or {}
+    _sc350_json = json.dumps(_sc350, ensure_ascii=False)
     c.ok(len(res350.text.encode("utf-8")) <= 24 * 1024
-         and len(json.dumps({"meta": res350.meta, "data": res350.data},
-                            ensure_ascii=False).encode("utf-8")) <= 48 * 1024,
-         "★ 正文 ≤24 KB、structuredContent ≤48 KB",
-         f"{len(res350.text.encode('utf-8'))} / "
-         f"{len(json.dumps({'meta': res350.meta, 'data': res350.data}, ensure_ascii=False).encode('utf-8'))}")
+         and "data" not in _sc350 and len(_sc350_json.encode("utf-8")) <= 2 * 1024,
+         "★ 正文 ≤24 KB、structuredContent 只有 meta（≤2 KB，不再带 data.cycles）",
+         f"text={len(res350.text.encode('utf-8'))} / "
+         f"sc={len(_sc350_json.encode('utf-8'))} keys={list(_sc350)}")
 
     # ---- 正文：格式 / 无路径 / 版本 / 空值写法 --------------------------------
     root8 = TMP / "cycle_metrics_8"
@@ -4672,15 +4687,18 @@ def test_cycle_metrics() -> int:
                     "params": {"name": "lab_cycle_metrics",
                                "arguments": {"dataset_id": did}}}, root8)
     _res = rpc["result"]
-    _meta = (_res.get("structuredContent") or {}).get("meta") or {}
+    _sc = _res.get("structuredContent") or {}
+    _meta = _sc.get("meta") or {}
+    _sc_json = json.dumps(_sc, ensure_ascii=False)
     try:
         _json = json.dumps(_res, ensure_ascii=False)
     except (TypeError, ValueError):
         _json = ""
     c.ok(_res["isError"] is False and _meta.get("tool") == "lab_cycle_metrics"
-         and _meta.get("data_fingerprint") == fp and bool(_json),
-         "★ tools/call：structuredContent 可序列化、meta.tool/data_fingerprint 正确",
-         str(_meta)[:140])
+         and _meta.get("data_fingerprint") == fp and bool(_json)
+         and "data" not in _sc and len(_sc_json.encode("utf-8")) <= 2 * 1024,
+         "★ tools/call：structuredContent 可序列化、只有 meta（≤2 KB）且指纹正确",
+         f"{len(_sc_json.encode('utf-8'))} B keys={list(_sc)}")
 
     return c.report()
 
@@ -4714,15 +4732,17 @@ def test_agent_facts() -> int:
                                          "arguments": {}}}, tmp / "data")
         res_empty = rpc_empty["result"]
         t_empty = res_empty["content"][0]["text"]
-        m_empty = (res_empty.get("structuredContent") or {}).get("meta") or {}
-        d_empty = (res_empty.get("structuredContent") or {}).get("data") or {}
+        _sc_empty = res_empty.get("structuredContent") or {}
+        m_empty = _sc_empty.get("meta") or {}
+        _sc_empty_json = json.dumps(_sc_empty, ensure_ascii=False)
         c.ok(res_empty["isError"] is False and "没有匹配的事实" in t_empty,
              "★ 空库工具：正文说「没有匹配的事实」（不是报错）", t_empty)
         c.ok(m_empty.get("total") == 0 and m_empty.get("shown") == 0
              and m_empty.get("truncated") is False and m_empty.get("fact_ids") == []
-             and d_empty.get("facts") == [],
-             "★ 空库工具 meta.fact_ids/total/shown/truncated + data.facts",
-             str(m_empty)[:120])
+             and "data" not in _sc_empty
+             and len(_sc_empty_json.encode("utf-8")) <= 2 * 1024,
+             "★ 空库工具 meta.fact_ids/total/shown/truncated；structuredContent 只有 meta",
+             f"{len(_sc_empty_json.encode('utf-8'))} B keys={list(_sc_empty)}")
         c.ok(str(tmp) not in t_empty and "facts.jsonl" not in t_empty,
              "★ 空库工具正文不出现路径", t_empty)
 
@@ -4803,8 +4823,9 @@ def test_agent_facts() -> int:
                                                  "query": "基准"}}}, tmp / "data")
         res = rpc["result"]
         text = res["content"][0]["text"]
-        meta = (res.get("structuredContent") or {}).get("meta") or {}
-        data = (res.get("structuredContent") or {}).get("data") or {}
+        _sc_facts = res.get("structuredContent") or {}
+        meta = _sc_facts.get("meta") or {}
+        _sc_facts_json = json.dumps(_sc_facts, ensure_ascii=False)
         c.ok(res["isError"] is False and "[convention] global：" in text
              and "容量保持率" in text and "（确认：灭建国）" in text,
              "★★ 工具正文一行一条：[kind] scope：text（确认：xxx）", text)
@@ -4812,8 +4833,9 @@ def test_agent_facts() -> int:
              and meta.get("total") == 1 and meta.get("shown") == 1
              and meta.get("truncated") is False,
              "★★ 工具 meta.fact_ids/total/shown/truncated 正确", str(meta)[:140])
-        c.ok((data.get("facts") or [{}])[0].get("fact_id") == ids["convention"],
-             "★ structuredContent.data.facts 给完整记录", str(data)[:120])
+        c.ok("data" not in _sc_facts and len(_sc_facts_json.encode("utf-8")) <= 2 * 1024,
+             "★★ 事实查询的 structuredContent 只有 meta、无 data 键且 ≤2 KB",
+             f"{len(_sc_facts_json.encode('utf-8'))} B keys={list(_sc_facts)}")
         c.ok(str(tmp) not in text and "facts.jsonl" not in text
              and not re.search(r"[A-Za-z]:[\\/]", text),
              "★★ 工具正文不出现路径/盘符", text[:80])

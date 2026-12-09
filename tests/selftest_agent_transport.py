@@ -319,14 +319,35 @@ def test_trace(c: Checker) -> None:
     c.eq(TR.dataset_ids_from_output("dataset_id=ds-a，dataset_id=ds-b。"),
          ["ds-a", "ds-b"], "中文标点同样剥掉；去重保序照旧")
 
+    # ★★ 真机（2026-12-09）：QwenPaw 2.2.1 会把 structuredContent 拼在正文尾部。
+    _tail = json.dumps({"meta": {"dataset_ids": ["ds-json-a", "ds-json-a", "ds-json-b"],
+                                 "dataset_version": "v9",
+                                 "data_fingerprint": "fp-json"}},
+                       ensure_ascii=False)
+    c.eq(TR.meta_from_output("通道 10-1 摘要（正文没有 dataset_id=）。" + _tail),
+         {"dataset_ids": ["ds-json-a", "ds-json-b"],
+          "dataset_version": "v9", "data_fingerprint": "fp-json"},
+         "★★ 尾部 structuredContent → 从 meta 取 id/版本/指纹（去重保序）")
+    c.eq(TR.meta_from_output("dataset_id=ds-regex 正文 {坏 JSON"),
+         {"dataset_ids": ["ds-regex"], "dataset_version": None,
+          "data_fingerprint": None},
+         "★ 尾部 JSON 坏掉 → 回退 dataset_id= 正则，版本/指纹 null")
+    c.eq(TR.meta_from_output("只有正文，没有任何标识"),
+         {"dataset_ids": [], "dataset_version": None, "data_fingerprint": None},
+         "★ 尾部无 JSON、正文无 dataset_id= → 空列表 / null")
+
     with tempfile.TemporaryDirectory(prefix="agent_trace_") as tmp:
         info = {"tool": "lab_cell_summary",
                 "args": {"channel": "SECRET-CH-10-2"},
                 "args_raw": "{\"channel\": \"SECRET-CH-10-2\"}",
                 "output": "容量保持率 83.32% dataset_id=ds-2026 "
-                          "dataset_id=ds-2026 dataset_id=ds-b",
-                "ok": True, "dataset_version": "v7",
-                "data_fingerprint": "fp-123"}
+                          "dataset_id=ds-2026 dataset_id=ds-b"
+                          + json.dumps({"meta": {
+                              "dataset_ids": ["ds-2026", "ds-b"],
+                              "dataset_version": "v7",
+                              "data_fingerprint": "fp-123"}},
+                              ensure_ascii=False),
+                "ok": True}
         TR.write_tool(tmp, "sess-1", "turn-9", info)
         files = sorted(Path(tmp).glob("*.jsonl"))
         c.eq(len(files), 1, "写出了一个按天 JSONL 文件")
