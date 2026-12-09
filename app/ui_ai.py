@@ -53,6 +53,14 @@ CHAT_P2_CSS = """
 .aisess-acts button{font-size:12px;padding:2px 6px;border:1px solid var(--line,#d9e2ec);background:transparent;border-radius:6px;cursor:pointer}
 .aiuser{text-align:right}
 .aiassistant{text-align:left}
+/* P2 批 2：每轮一个 .aiturn（问题 + 回答 + 动作 + Guard 提示 + 兜底说明）。
+   只做最小功能样式，视觉定稿留给下一批。 */
+.aiturn{display:flex;flex-direction:column;gap:6px;margin:0 0 14px}
+.aiguard{font-size:13px;color:#c2410c}
+.aictx{display:flex;align-items:center;gap:6px;font-size:13px;
+  color:var(--muted,#64748b);margin:2px 0 8px}
+.aictx[hidden]{display:none}
+.aictxring{flex:none}
 @media (max-width:760px){.aichat{grid-template-columns:1fr}}
 """
 
@@ -602,6 +610,110 @@ function aiBindEnter(){
     if (e && e.key === 'Enter' && !e.shiftKey){ e.preventDefault(); aiAsk(); }
   });
 }
+/* ── P2 批 2：每轮一个 .aiturn ─────────────────────────────────────────────
+   ★ 追问**追加**到 #aimsg 末尾，不重置已有内容（打开历史会话后再提问，旧消息不再被冲掉）；
+     只有 aiNewChat() 清空整块。
+   ★ 每轮的问题/回答/动作/Guard/兜底说明都取**本轮局部引用**，两轮同时存在也互不覆盖。
+   ★ 顺序仍是**回答在前、动作按钮在后** —— 反过来读起来像"先让你点、才回答"。 */
+function aiTurnNew(q){
+  var m = document.getElementById('aimsg');
+  if (!m) return null;
+  var turn = document.createElement('div'); turn.className = 'aiturn';
+  var ask = document.createElement('div'); ask.className = 'aians aiuser';
+  ask.textContent = q;                 /* ★ 问题只走 textContent，不拼 HTML */
+  var ans = document.createElement('div'); ans.className = 'aians'; ans.textContent = '…';
+  var acts = document.createElement('div'); acts.className = 'aido';
+  var guard = document.createElement('div'); guard.className = 'aiguard'; guard.hidden = true;
+  var why = document.createElement('div'); why.className = 'aiwhy';
+  turn.appendChild(ask); turn.appendChild(ans); turn.appendChild(acts);
+  turn.appendChild(guard); turn.appendChild(why);
+  m.appendChild(turn);
+  aiScrollEnd(turn);
+  return {turn: turn, ans: ans, acts: acts, guard: guard, why: why};
+}
+/* 滚到最新一轮（容器/页面能滚即可；桩里没有 scrollIntoView 就退到 window.scrollTo） */
+function aiScrollEnd(el){
+  try {
+    if (el && el.scrollIntoView){ el.scrollIntoView({block: 'end'}); return; }
+    if (window.scrollTo && document.body){
+      window.scrollTo(0, document.body.scrollHeight || 0);
+    }
+  } catch (e) {}
+}
+/* 从本轮元素回溯到 .aiturn，再取同类兄弟（给 aiFallback 找本轮的动作格） */
+function aiTurnPart(el, cls){
+  var t = el;
+  while (t && !(t.className && String(t.className).split(/\\s+/).indexOf('aiturn') >= 0)){
+    t = t.parentNode;
+  }
+  if (!t || !t.children) return null;
+  for (var i = 0; i < t.children.length; i++){
+    var c = t.children[i];
+    if (c && String(c.className || '').split(/\\s+/).indexOf(cls) >= 0) return c;
+  }
+  return null;
+}
+/* ── Guard 提示：只在 done.guard.violations 非空时露出；最多列 5 个 raw ─────── */
+function aiGuardSet(el, g){
+  if (!el) return;
+  var vs = (g && g.violations) || [];
+  if (!vs.length){ el.hidden = true; el.textContent = ''; return; }
+  var raws = vs.slice(0, 5).map(function(v){
+    var raw = v && v.raw;
+    if (raw === undefined || raw === null || raw === '') raw = v ? v.value : '';
+    return String(raw === undefined || raw === null ? '' : raw);
+  });
+  el.textContent = '⚠ ' + vs.length + ' 个数字未核到来源：' + raws.join('、');
+  el.hidden = false;
+}
+/* ── 上下文环：done.context = {max_model_len,budget,estimated,level} ─────────
+   ★ 没有 context / level==='unknown' → 明确写「上下文：未知」，不猜百分比；
+     每一次 done 都刷新（拿不到也显示未知，让用户知道这个信息目前拿不到）。
+   ★ 圆环用内联 SVG（circle + stroke-dasharray）；颜色只做 ok/warn 功能区分。 */
+function aiCtxSvg(tag){
+  if (document.createElementNS){
+    try { return document.createElementNS('http://www.w3.org/2000/svg', tag); }
+    catch (e) {}
+  }
+  return document.createElement(tag);
+}
+function aiCtxSet(ctx){
+  var el = document.getElementById('aictx');
+  if (!el) return;
+  el.hidden = false;
+  el.innerHTML = '';
+  el.title = '';
+  var txt = document.createElement('span'); txt.className = 'aictxt';
+  var budget = ctx ? Number(ctx.budget) : 0;
+  var estimated = ctx ? Number(ctx.estimated) : NaN;
+  if (!ctx || ctx.level === 'unknown' || !(budget > 0) || !isFinite(estimated)){
+    txt.textContent = '上下文：未知';
+    el.appendChild(txt);
+    return;
+  }
+  var pct = Math.max(0, Math.min(1, estimated / budget));
+  var shown = Math.round(pct * 100);
+  var R = 8, C = 2 * Math.PI * R, dash = C * pct;
+  var svg = aiCtxSvg('svg');
+  svg.setAttribute('class', 'aictxring');
+  svg.setAttribute('width', '20'); svg.setAttribute('height', '20');
+  svg.setAttribute('viewBox', '0 0 20 20');
+  var bg = aiCtxSvg('circle');
+  bg.setAttribute('cx', '10'); bg.setAttribute('cy', '10'); bg.setAttribute('r', String(R));
+  bg.setAttribute('fill', 'none');
+  bg.setAttribute('stroke', 'rgba(100,116,139,.25)'); bg.setAttribute('stroke-width', '3');
+  var fg = aiCtxSvg('circle');
+  fg.setAttribute('cx', '10'); fg.setAttribute('cy', '10'); fg.setAttribute('r', String(R));
+  fg.setAttribute('fill', 'none'); fg.setAttribute('stroke-width', '3');
+  fg.setAttribute('stroke', ctx.level === 'warn' ? '#c2410c' : 'var(--accent,#0d71ad)');
+  fg.setAttribute('stroke-dasharray', dash.toFixed(2) + ' ' + (C - dash).toFixed(2));
+  fg.setAttribute('transform', 'rotate(-90 10 10)');
+  svg.appendChild(bg); svg.appendChild(fg);
+  el.appendChild(svg);
+  txt.textContent = '上下文 ' + shown + '%';
+  el.appendChild(txt);
+  el.title = '已估算 ' + estimated + ' / ' + budget;
+}
 function aiAsk(){
   var el = document.getElementById('aigq'), m = document.getElementById('aimsg');
   var q = (el.value || '').trim();
@@ -609,12 +721,9 @@ function aiAsk(){
   aiStopTyping();
   aiClearQ();                          /* ★ 点发送就把框清空（问题已经送出去了） */
   aiQuick(false);                      /* 开始对话 → 收起快捷卡（回答就落在输入框正下方） */
-  /* ★ 顺序：**回答在前、动作按钮在后** —— 反过来读起来像"先让你点、才回答" */
-  m.innerHTML = "<div class='aians' id='aians'>…</div>"
-              + "<div class='aido' id='aido'></div>"
-              + "<div class='aiwhy' id='aiwhy'></div>";
-  var box = document.getElementById('aians');
-  var got = "", fin = false;
+  var t = aiTurnNew(q);                /* ★ 追加一轮，不重置 #aimsg */
+  if (!t) return;
+  var box = t.ans, got = "", fin = false;
   var url = '/ai/ask?q=' + encodeURIComponent(q)
           + (AI_SID ? ('&sid=' + encodeURIComponent(AI_SID)) : '');
   fetch(url)
@@ -623,7 +732,11 @@ function aiAsk(){
       var rd = r.body.getReader(), dec = new TextDecoder(), buf = "";
       function pump(){
         return rd.read().then(function(res){
-          if (res.done){ if (!fin) aiFallback(q, got); return; }
+          if (res.done){
+            if (!fin) aiFallback(q, got, "", box, t.why);
+            aiScrollEnd(t.turn);
+            return;
+          }
           buf += dec.decode(res.value, {stream: true});
           var parts = buf.split(String.fromCharCode(10, 10));   /* SSE：一帧以空行结束 */
           buf = parts.pop();
@@ -651,10 +764,14 @@ function aiAsk(){
             else if (ev === 'done'){
               fin = true;
               if (!got && d.text){ got = d.text; box.textContent = got; }
-              aiActions(d.actions);
+              aiActions(d.actions, t.acts);
+              aiGuardSet(t.guard, d.guard);
+              aiCtxSet(d.context);
+              aiScrollEnd(t.turn);
             } else if (ev === 'error'){
               fin = true;
-              aiFallback(q, got, d.message || d.code || "分析助手这一轮没成功");
+              aiFallback(q, got, d.message || d.code || "分析助手这一轮没成功", box, t.why);
+              aiScrollEnd(t.turn);
             }
           }
           return pump();
@@ -662,10 +779,14 @@ function aiAsk(){
       }
       return pump();
     })
-    .catch(function(e){ aiFallback(q, got, "连不上分析助手（" + e + "）"); });
+    .catch(function(e){
+      aiFallback(q, got, "连不上分析助手（" + e + "）", box, t.why);
+      aiScrollEnd(t.turn);
+    });
 }
-function aiActions(list){
-  var abox = document.getElementById('aido');
+/* target 缺省时回退到旧的全局 #aido（向后兼容；新代码一律传本轮的动作格） */
+function aiActions(list, target){
+  var abox = target || document.getElementById('aido');
   if (!abox) return;
   abox.innerHTML = (list || []).map(function(a){
     return "<a class='aibtn2' href='" + aiEsc(a.href) + "'>" + aiEsc(a.title) + "</a>";
@@ -679,9 +800,11 @@ function aiActions(list){
   });
 }
 /* agent 不可用（连不上 / 它自己失败 / 流断在半路）：拿到半段就先留住半段，
-   然后**退回规则后端**并如实说明；一个字都没拿到才整段退回。 */
-function aiFallback(q, got, why){
-  var box = document.getElementById('aians'), note = document.getElementById('aiwhy');
+   然后**退回规则后端**并如实说明；一个字都没拿到才整段退回。
+   box/note 缺省时回退到旧的全局 id（向后兼容）；新代码传本轮元素。 */
+function aiFallback(q, got, why, box, note){
+  box = box || document.getElementById('aians');
+  note = note || document.getElementById('aiwhy');
   function say(t){ if (note) note.textContent = t || ""; }
   if (got){
     if (box) box.textContent = got;
@@ -692,7 +815,7 @@ function aiFallback(q, got, why){
     .then(function(r){ return r.json(); })
     .then(function(d){
       if (box) box.textContent = d.text || "";
-      aiActions(d.actions);
+      aiActions(d.actions, aiTurnPart(box, 'aido'));
       say(why ? (why + " —— 这条是平台的简版回答") : "这条是平台的简版回答");
     })
     .catch(function(){ if (box) box.textContent = "问不了，稍后再试"; say(why || ""); });
@@ -878,6 +1001,9 @@ def render_ai_home(root: Path, share_dir) -> bytes:
         # ★ 助手状态：一行小字，标题与输入框之间（不占导航、不抢注意力）。
         #   服务端只放空壳（hidden），内容由 home_js 的 aiHealthCheck() 一次性拉取。
         f"<div class='aihealth' id='aihealth' role='status' aria-live='polite' hidden></div>"
+        # ★ P2 批 2：上下文环空壳（默认 hidden；每次 done 由 aiCtxSet() 刷新，
+        #   拿不到就写「上下文：未知」—— 不猜百分比）。
+        f"<div class='aictx' id='aictx' hidden></div>"
         f"<div class='aigq'>"
         # ★ 语音输入：话筒在输入框**之前**（默认 hidden —— 非安全上下文由 aiRecHint() 保持隐藏）
         f"<button id='aimic' type='button' title='语音输入' aria-label='语音输入' hidden>"

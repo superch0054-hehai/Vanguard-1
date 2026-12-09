@@ -568,6 +568,12 @@ def test_home() -> int:
          "★ 两栏外壳：.aichat 里装 aside 会话栏 + main 主区", "")
     c.ok(".aichat{display:grid;grid-template-columns:240px 1fr" in home,
          "★ 两栏布局样式在（240px + 1fr）", "")
+    # ★ P2 批 2：上下文环空壳 —— 在 #aihealth 之后、输入框之前（拿不到就写「未知」）
+    c.ok("class='aictx' id='aictx' hidden" in home,
+         "★ 上下文环空壳 #aictx 在（默认 hidden）", "")
+    _ba = home[home.index("<body"):]
+    c.ok(_ba.index("id='aihealth'") < _ba.index("id='aictx'") < _ba.index("id='aigq'"),
+         "★ 上下文环排在助手状态之后、输入框之前", "")
     c.ok("快捷操作" in home, "有「快捷操作」区")
     # ★ 顺序（用户 2026-10-16 反馈）：回话区必须**紧挨着输入框**、在"快捷操作"**之前** ——
     #   原来它在四张卡下面，回答看着像卡片的脚注。取值一律在 <body> 之后（CSS 里有同名选择器）。
@@ -3212,6 +3218,26 @@ function thenable(value) {
   return t;
 }
 
+/* ---- P2 批 2：按真 DOM 口径从「最后一个 .aiturn」里取本轮元素 ----
+   ★ 断言一律从 turn 里取（不再有全局 #aians/#aido），两轮同时存在时取的是**本轮**。 */
+function clsList(x){ return String((x && x.className) || '').split(/\s+/); }
+function turnsOf(els){
+  return (els.aimsg.children || []).filter((x) => clsList(x).indexOf('aiturn') >= 0);
+}
+function lastTurn(els){ const t = turnsOf(els); return t.length ? t[t.length - 1] : null; }
+function partOf(turn, cls){
+  if (!turn) return null;
+  return (turn.children || []).find((x) => clsList(x).indexOf(cls) >= 0) || null;
+}
+function ansOfTurn(turn){
+  if (!turn) return null;
+  return (turn.children || []).find((x) => clsList(x).indexOf('aians') >= 0
+        && clsList(x).indexOf('aiuser') < 0) || null;
+}
+function ansTextOfTurn(turn){ const a = ansOfTurn(turn); return a ? a.textContent : null; }
+function ansText(els){ return ansTextOfTurn(lastTurn(els)); }
+function actsHtml(els){ const a = partOf(lastTurn(els), 'aido'); return a ? a.innerHTML : ''; }
+
 function boot(frames, opts) {
   opts = opts || {};
   const els = {};
@@ -3219,21 +3245,30 @@ function boot(frames, opts) {
   const qmarks = [];         /* 同上，记的是**输入框**里的值 */
   function makeEl(id) {
     const el = {
-      id: id || '', tagName: 'DIV', children: [], className: '', textContent: '', style: {},
-      appendChild: (c) => { el.children.push(c); return c; },
+      id: id || '', tagName: 'DIV', children: [], className: '', style: {},
+      appendChild: (c) => { try { c.parentNode = el; } catch (e) {}
+                            el.children.push(c); return c; },
       querySelectorAll: () => [],
       setAttribute: () => {}, getAttribute: () => null,
       focus: () => {},                    /* aiNewChat 会把焦点还给输入框 */
       _handlers: {},
       addEventListener: (t, fn) => { (el._handlers[t] = el._handlers[t] || []).push(fn); },
     };
-    let html = ''; el._writes = 0;
+    let html = '', text = ''; el._writes = 0;
+    /* ★ textContent 按真 DOM 口径：读 = 自己的文字 + 所有子节点文字；写 = 清空子节点。
+       批 2 的 #aictx 是先 appendChild(<span>2%</span>) 再读 textContent 的，
+       桩若只存自己的字符串就会永远读到空 —— 那样断言就成了摆设。 */
+    Object.defineProperty(el, 'textContent', {
+      get: () => text + el.children.map((c) => String(c.textContent || '')).join(''),
+      set: (v) => { text = String(v == null ? '' : v); el.children.length = 0; },
+    });
     Object.defineProperty(el, 'innerHTML', {
       get: () => html,
       /* ★ 桩不解析 HTML，只认「新出现了一个 id」—— aiAsk 会立刻 getElementById 取它们，
          不登记就是 null（真浏览器里当然有）。 */
       set: (v) => {
         html = String(v); el._writes += 1;
+        text = '';
         el.children.length = 0;          /* 真 DOM 里重设 innerHTML 会清掉子节点，桩照做 */
         const re = /id='([^']+)'/g; let m;
         while ((m = re.exec(html))) { if (!els[m[1]]) els[m[1]] = makeEl(m[1]); }
@@ -3246,6 +3281,8 @@ function boot(frames, opts) {
   els.aiquick = makeEl('aiquick');
   els.aiconfirm = makeEl('aiconfirm');   /* 待确认条（服务端渲染的空壳） */      /* 服务端渲染的"快捷操作"整块（聊天时收起） */
   els.aisend = makeEl('aisend');
+  els.aihealth = makeEl('aihealth'); els.aihealth.hidden = true;
+  els.aictx = makeEl('aictx'); els.aictx.hidden = true;   /* P2 批 2：上下文环空壳 */
   /* ---- P2 批 1：左侧会话面板（与 render_ai_home 的 body 同形） ---- */
   els.aisessions = makeEl('aisessions');
   els.aisessq = makeEl('aisessq'); els.aisessq.value = '';
@@ -3279,14 +3316,19 @@ function boot(frames, opts) {
   const nav = { mediaDevices: { getUserMedia: () => thenable({}) } };
   const doc = { getElementById: (id) => els[id] || null, body: {}, createElement: (t) => makeEl('', t) };
   const asks = [], posts = [];
+  /* ★ P2 批 2：两轮提问要能喂**不同的** SSE 帧；不传 secondFrames 时每问都用同一组。 */
+  const askFrames = [frames];
+  if (opts.secondFrames) askFrames.push(opts.secondFrames);
+  let askN = 0;
   const fetch = (url, opts) => {
     const u = String(url);
     opts = opts || {};
     if (u.indexOf('/ai/ask') === 0) {
       asks.push(u);
-      const q = frames.slice();
+      const q = (askFrames[Math.min(askN, askFrames.length - 1)] || []).slice();
+      askN += 1;
       return thenable({ ok: true, status: 200, body: { getReader: () => ({ read: () => {
-        marks.push(els.aians ? els.aians.textContent : null);
+        marks.push(ansText(els));
         qmarks.push(els.aigq ? els.aigq.value : null);   /* 输入框在每一块之前长什么样 */
         if (!q.length) return thenable({ done: true });
         return thenable({ done: false, value: Buffer.from(q.shift(), 'utf8') });
@@ -3340,7 +3382,7 @@ const out = {};
   ]);
   h.ask();
   out.tool_then_text = { at_status: h.marks[1], at_first_delta: h.marks[2],
-                         final: h.els.aians.textContent, actions: h.els.aido.innerHTML,
+                         final: ansText(h.els), actions: actsHtml(h.els),
                          q_at_start: h.qmarks[0], q_mid: h.qmarks[2], q_after: h.els.aigq.value };
 }
 { /* ② 半句话吐到一半又来一条 status：**不许盖掉**（这一组就是钉这个 bug 的）
@@ -3353,12 +3395,12 @@ const out = {};
   ]);
   h.ask();
   /* marks[2] = 处理完那条 status 之后、还没喂 done 时框里的样子 */
-  out.late_status = { kept: h.marks[2], final: h.els.aians.textContent };
+  out.late_status = { kept: h.marks[2], final: ansText(h.els) };
 }
 { /* ③ 只有 done（没有逐字片段）：整段照常显示，动作按钮照常画 */
   const h = boot([ev('done', { text: '只发了完整值', actions: ACTIONS })]);
   h.ask();
-  out.plain = { final: h.els.aians.textContent, actions: h.els.aido.innerHTML };
+  out.plain = { final: ansText(h.els), actions: actsHtml(h.els) };
 }
 { /* ④ 快捷操作卡：聊起来就收起（不与回答下的指路按钮重复），开新对话后回来 */
   const h = boot([ev('delta', { text: '保持率是 17.32%' }),
@@ -3424,6 +3466,108 @@ const out = {};
   h.ctx.aiSessDelete('chat-a');
   out.sess_delete = { sid_after: h.ctx.aiSid(),
                       posts: h.posts.map((p) => p.url + ' ' + p.body) };
+}
+{ /* ⑩ P2 批 2：两轮追问 = 两个 .aiturn 追加（旧回答仍在，不再重置 #aimsg） */
+  const h = boot([
+    ev('session', { sid: 'chat-two' }),
+    ev('delta', { text: '第一答' }),
+    ev('done', { text: '第一答', actions: [] }),
+  ], { secondFrames: [
+    ev('delta', { text: '第二答' }),
+    ev('done', { text: '第二答', actions: [] }),
+  ]});
+  h.els.aigq.value = '第一问';
+  h.ask();
+  const firstTurn = turnsOf(h.els)[0] || null;
+  h.els.aigq.value = '第二问';
+  h.ask();
+  const turns2 = turnsOf(h.els);
+  out.two_turn = {
+    turns: turns2.length,
+    users: turns2.map((t) => { const u = partOf(t, 'aians'); return u ? u.textContent : null; }),
+    answers: turns2.map((t) => ansTextOfTurn(t)),
+    first_kept: firstTurn ? ansTextOfTurn(firstTurn) : null,
+  };
+}
+{ /* ⑪ 打开历史（回放旧消息）后再提问：旧消息不被清掉，只多出一个 .aiturn */
+  const h = boot([ev('delta', { text: '新回答' }),
+                  ev('done', { text: '新回答', actions: [] })]);
+  h.ctx.aiSessOpen('chat-a');
+  const before = (h.els.aimsg.children || []).length;
+  h.els.aigq.value = '历史后再问';
+  h.ask();
+  const kids = (h.els.aimsg.children || []);
+  out.hist_ask = {
+    before: before,
+    after: kids.length,
+    legacy_texts: kids.slice(0, 2).map((x) => x.textContent),
+    turns: turnsOf(h.els).length,
+    last_user: partOf(lastTurn(h.els), 'aians')
+      ? partOf(lastTurn(h.els), 'aians').textContent : null,
+    last_ans: ansText(h.els),
+  };
+}
+{ /* ⑫ Guard 提示：有违规 → 本轮 .aiguard 露出（N + 最多 5 个 raw）；无违规/缺失 → hidden */
+  const h = boot([ev('done', { text: '答', actions: [],
+    guard: { checked: 2, violations: [
+      { value: 1, raw: '1%', reason: 'x' },
+      { value: 2, raw: '2%', reason: 'x' }] } })]);
+  h.els.aigq.value = '问';
+  h.ask();
+  const g = partOf(lastTurn(h.els), 'aiguard');
+  out.guard_hit = { hidden: !!(g && g.hidden), text: g ? g.textContent : null };
+}
+{ /* ⑫' 无违规 */
+  const h = boot([ev('done', { text: '答', actions: [],
+    guard: { checked: 2, violations: [] } })]);
+  h.els.aigq.value = '问';
+  h.ask();
+  const g = partOf(lastTurn(h.els), 'aiguard');
+  out.guard_clean = { hidden: !!(g && g.hidden), text: g ? g.textContent : null };
+}
+{ /* ⑫'' 没有 guard 字段（老服务端）→ hidden */
+  const h = boot([ev('done', { text: '答', actions: [] })]);
+  h.els.aigq.value = '问';
+  h.ask();
+  const g = partOf(lastTurn(h.els), 'aiguard');
+  out.guard_missing = { hidden: !!(g && g.hidden), text: g ? g.textContent : null };
+}
+{ /* ⑫''' 6 个违规：N 仍是 6，但只列前 5 个 raw */
+  const vs = [1, 2, 3, 4, 5, 6].map((i) => ({ value: i, raw: i + '%', reason: 'x' }));
+  const h = boot([ev('done', { text: '答', actions: [], guard: { checked: 6, violations: vs } })]);
+  h.els.aigq.value = '问';
+  h.ask();
+  const g = partOf(lastTurn(h.els), 'aiguard');
+  out.guard_many = { hidden: !!(g && g.hidden), text: g ? g.textContent : null };
+}
+{ /* ⑬ 上下文环：ok → 四舍五入百分比 + title；unknown / 缺失 → 明确写「未知」 */
+  const h = boot([ev('done', { text: '答', actions: [],
+    context: { max_model_len: 131072, budget: 104858, estimated: 2194, level: 'ok' } })]);
+  h.els.aigq.value = '问';
+  h.ask();
+  out.ctx_ok = { hidden: !!h.els.aictx.hidden, text: h.els.aictx.textContent,
+                 title: h.els.aictx.title || '' };
+}
+{ /* ⑬' level=unknown（读不到模型端口）→ 不猜百分比 */
+  const h = boot([ev('done', { text: '答', actions: [],
+    context: { max_model_len: null, budget: null, estimated: 2194, level: 'unknown' } })]);
+  h.els.aigq.value = '问';
+  h.ask();
+  out.ctx_unknown = { hidden: !!h.els.aictx.hidden, text: h.els.aictx.textContent };
+}
+{ /* ⑬'' 没有 context 字段 → 也显示「未知」（不隐藏，让用户知道拿不到） */
+  const h = boot([ev('done', { text: '答', actions: [] })]);
+  h.els.aigq.value = '问';
+  h.ask();
+  out.ctx_missing = { hidden: !!h.els.aictx.hidden, text: h.els.aictx.textContent };
+}
+{ /* ⑬''' level=warn → 正常算百分比（颜色区分留给视觉） */
+  const h = boot([ev('done', { text: '答', actions: [],
+    context: { max_model_len: 131072, budget: 104858, estimated: 95000, level: 'warn' } })]);
+  h.els.aigq.value = '问';
+  h.ask();
+  out.ctx_warn = { hidden: !!h.els.aictx.hidden, text: h.els.aictx.textContent,
+                   title: h.els.aictx.title || '' };
 }
 { /* ⑤ 待确认条：有请求就显示（说人话 + 两个按钮），没请求就藏起来 */
   const h = boot([ev('done', { text: '好', actions: [] })]);
@@ -3522,6 +3666,14 @@ def test_home_js_ask_behaviour() -> int:
     """
     c = Checker()
     print(BAR); print("㉟ 首页对话框 JS 运行时行为（Node + 桩 DOM，真跑 home_js）"); print(BAR)
+    # ★ P2 批 2 的结构断言（不依赖 node）：每轮追加 + 不再生成全局 id + 内联 SVG 圆环
+    _js = ui_ai.home_js()
+    c.ok("function aiTurnNew(" in _js and "id='aians'" not in _js
+         and "id='aido'" not in _js and "id='aiwhy'" not in _js,
+         "★ aiAsk 每轮追加 .aiturn，不再生成全局 #aians/#aido/#aiwhy",
+         "aiTurnNew=%r" % ("function aiTurnNew(" in _js))
+    c.ok("stroke-dasharray" in _js and "aiCtxSvg('circle')" in _js,
+         "★ 上下文环用内联 SVG circle + stroke-dasharray 画", "")
     if not shutil.which("node"):
         print("  SKIP  本机没有 node —— 跳过首页对话框 JS 行为测试")
         return c.report()
@@ -3619,6 +3771,49 @@ def test_home_js_ask_behaviour() -> int:
          "★ 删除 POST 收到正确的 sid", str(_dl["posts"]))
     c.ok(_dl["sid_after"] is None,
          "★ 删除当前会话后 AI_SID 清空", repr(_dl["sid_after"]))
+
+    # ---- P2 批 2：每轮追加 / 打开历史后追问 / Guard 提示 / 上下文环 --------------
+    _tt = o["two_turn"]
+    c.ok(_tt["turns"] == 2 and _tt["users"] == ["第一问", "第二问"]
+         and _tt["answers"] == ["第一答", "第二答"] and _tt["first_kept"] == "第一答",
+         "★★ 两轮追问：两个 .aiturn 追加，旧回答仍在（不再重置 #aimsg）",
+         json.dumps(_tt, ensure_ascii=False))
+    _ha = o["hist_ask"]
+    c.ok(_ha["before"] == 2 and _ha["after"] == 3
+         and _ha["legacy_texts"] == ["旧问题", "旧回答"]
+         and _ha["turns"] == 1 and _ha["last_user"] == "历史后再问"
+         and _ha["last_ans"] == "新回答",
+         "★★ 打开历史会话后再提问：旧消息不被清掉（只追加本轮 .aiturn）",
+         json.dumps(_ha, ensure_ascii=False))
+    _gh = o["guard_hit"]
+    c.ok(_gh["hidden"] is False and _gh["text"] is not None
+         and "2 个数字未核到来源" in _gh["text"]
+         and "1%" in _gh["text"] and "2%" in _gh["text"],
+         "★★ done.guard 有违规 → 本轮 .aiguard 露出（N + raw 列表）",
+         json.dumps(_gh, ensure_ascii=False))
+    _gc, _gm = o["guard_clean"], o["guard_missing"]
+    c.ok(_gc["hidden"] is True and _gm["hidden"] is True,
+         "★ violations=[] 或没有 guard 字段 → .aiguard 保持 hidden",
+         json.dumps({"clean": _gc, "missing": _gm}, ensure_ascii=False))
+    _gy = o["guard_many"]
+    c.ok(_gy["hidden"] is False and "6 个数字未核到来源" in _gy["text"]
+         and "5%" in _gy["text"] and "6%" not in _gy["text"],
+         "★ 违规超过 5 个：N 照实写 6，但只列前 5 个 raw",
+         json.dumps(_gy, ensure_ascii=False))
+    _co = o["ctx_ok"]
+    c.ok(_co["hidden"] is False and "2%" in _co["text"]
+         and _co["title"] == "已估算 2194 / 104858",
+         "★★ done.context=ok → #aictx 显示四舍五入的「上下文 2%」+ title",
+         json.dumps(_co, ensure_ascii=False))
+    _cu, _cm = o["ctx_unknown"], o["ctx_missing"]
+    c.ok(_cu["hidden"] is False and "未知" in _cu["text"]
+         and _cm["hidden"] is False and "未知" in _cm["text"],
+         "★★ level=unknown 或没有 context → 统一显示「上下文：未知」（不猜百分比）",
+         json.dumps({"unknown": _cu, "missing": _cm}, ensure_ascii=False))
+    _cw = o["ctx_warn"]
+    c.ok(_cw["hidden"] is False and "91%" in _cw["text"],
+         "★ level=warn 也照常算百分比（只在颜色上区分）",
+         json.dumps(_cw, ensure_ascii=False))
     return c.report()
 
 
