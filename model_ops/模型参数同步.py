@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""把 QwenPaw 的模型级配置（generate_kwargs）收敛到期望值：**关思考 + max_tokens 熔断**。
+"""把 QwenPaw 的模型级配置收敛到期望值：**关思考 + max_tokens 熔断 + 显式上下文窗口**。
 
 为什么要有它（两条都是 2026-10-26 的真事故，而且都属于"从结果上看不出来"的那类）：
 
@@ -9,6 +9,11 @@
   · `max_tokens` 没压 ⇒ 模型退化（重复同一个 token）时会一路跑到 65k 上下文；
     vLLM 是 `--max-num-seqs 1`（只有一条执行槽），一条退化请求就把整个系统占死
     约 20 分钟（19:27 起的报告一直停在"撰写 21 段正文"，页面全是感叹号）。
+
+`max_input_length` 必须**显式**写 131072 且让服务端标成 configured=True：QwenPaw 的
+`resolve_context_window` 优先级是 显式值 > 自动探测 > provider 值 > 静态目录 > 128k，
+静态目录里有 `("qwen3.8", 1_000_000)`；值等于默认 131072 但 configured=False 时，
+会被目录覆盖成 1M（vLLM 实际只开 131072，超长上下文直接撞 400）。
 
 这两项都是 **QwenPaw 的运行时配置**，不在我们仓库里：容器重建、盒子重启、有人手工点过，
 都可能回到默认值。所以 `service.sh start` 之后会在**后台**收敛一次（见 service.sh 的
@@ -21,7 +26,10 @@ startup_sync）；本脚本只做四件事：读 → 比 →（--apply 时）写
                       → 它的 generate_kwargs / config_overrides
 写法：
     PUT /api/models/<provider>/models/<model_id>/config
-    body = {"generate_kwargs": {…}, "config_overrides": ["generate_kwargs"]}
+    body = {"generate_kwargs": {…}, "config_overrides": ["generate_kwargs"],
+            "max_input_length": 131072}
+    ★ `max_input_length` 放在**顶层**（不是 generate_kwargs 里）；回读要看
+      `max_input_length_configured` 是否为 true，只看数值会被默认值骗过去。
 
 ⚠ 两个读法上的坑（都踩过，别改回去）：
   ① provider 顶层也有一个 `generate_kwargs` 槽位（一直是 `{}`）——**别盯错层**，
@@ -58,6 +66,7 @@ import urllib.request
 #   而且从日志上看不出来谁对。
 # ---------------------------------------------------------------------------
 MAX_TOKENS = 1024          # 退化熔断：约 1024 token（≈22 秒）就停，不占满 65k 上下文
+MAX_INPUT_LENGTH = 131072  # 与 vLLM --max-model-len 对齐，压缩点 0.8×=104858
 THINKING = False           # 关思考：开着时正文可能为空（finish_reason=length）
 TEMPERATURE = 0.2          # 与现场实测一致（2026-10-26 回读值）
 OVERRIDE_KEY = "generate_kwargs"
@@ -104,10 +113,11 @@ def expected_generate_kwargs() -> dict:
 
 
 def expected_put_body() -> dict:
-    """PUT 的 body 形状（照 AGENTS 记的接口；顶层只有这两个键）。"""
+    """PUT 的 body 形状（照 AGENTS 记的接口；顶层三个键）。"""
     return {
         "generate_kwargs": expected_generate_kwargs(),
         "config_overrides": list(EXPECTED_CONFIG_OVERRIDES),
+        "max_input_length": MAX_INPUT_LENGTH,
     }
 
 
@@ -173,6 +183,11 @@ def _show(value) -> str:
         return json.dumps(value, ensure_ascii=False)
     except (TypeError, ValueError):
         return repr(value)
+
+
+def _jsonable(value):
+    """把内部 _MISSING 变成 None（--json 必须可序列化；缺失与 null 在输出里同形）。"""
+    return None if value is _MISSING else value
 
 
 def _as_list(raw, keys: tuple[str, ...]) -> list:
@@ -250,6 +265,9 @@ def read_state(base: str) -> dict:
         "model_id": model_id,
         "generate_kwargs": gk,
         "config_overrides": item.get("config_overrides"),
+        # ★ 这两项在模型条目顶层；缺失用 _MISSING 标出来（configured 必须是 True）
+        "max_input_length": item.get("max_input_length", _MISSING),
+        "max_input_length_configured": item.get("max_input_length_configured", _MISSING),
     }
 
 
@@ -285,7 +303,7 @@ def read_state_with_wait(base: str, wait_seconds: float) -> tuple[dict, int, flo
 def drift_items(state: dict) -> list[str]:
     """逐项比较，返回漂移清单（空 = 一致）。每条都说得清"哪一项、现在是什么、该是什么"。
 
-    ★ 只看这四个契约项。服务端可能补别的键（不影响行为），不因为它们报红 ——
+    ★ 只看这五个契约项。服务端可能补别的键（不影响行为），不因为它们报红 ——
       否则盒子上一有版本差异就永远是红的，人就学会不看它了。
     """
     gk = state.get("generate_kwargs") or {}
@@ -307,6 +325,16 @@ def drift_items(state: dict) -> list[str]:
     if not ok_temp:
         bad.append(f"generate_kwargs.temperature：现在是 {_show(got)}，"
                    f"应为 {_show(TEMPERATURE)}")
+
+    # ★ 值对还不够：configured=False 时会被 qwen3.8 静态目录的 1M 覆盖（真实根因）。
+    got = state.get("max_input_length", _MISSING)
+    configured = state.get("max_input_length_configured", _MISSING)
+    ok_len = (isinstance(got, int) and not isinstance(got, bool)
+              and got == MAX_INPUT_LENGTH)
+    if not ok_len or configured is not True:
+        bad.append(f"max_input_length：现在是 {_show(got)} / configured={_show(configured)}，"
+                   f"应为 {MAX_INPUT_LENGTH} 且显式配置"
+                   "（不显式会被 qwen3.8 目录的 1M 覆盖）")
 
     got = state.get("config_overrides")
     if not isinstance(got, list) or OVERRIDE_KEY not in got:
@@ -350,6 +378,7 @@ def apply_expected(base: str, state: dict) -> dict:
 def _expected_brief() -> str:
     return (f"max_tokens={MAX_TOKENS} / enable_thinking={_show(THINKING)} / "
             f"temperature={_show(TEMPERATURE)} / "
+            f"max_input_length={MAX_INPUT_LENGTH}（显式配置）/ "
             f"config_overrides 含 {OVERRIDE_KEY!r}")
 
 
@@ -361,7 +390,20 @@ def _actual_brief(state: dict) -> str:
     return (f"max_tokens={_show(_dig(gk, 'max_tokens'))} / "
             f"enable_thinking={thinking} / "
             f"temperature={_show(_dig(gk, 'temperature'))} / "
+            f"max_input_length={_show(state.get('max_input_length', _MISSING))} / "
+            f"configured={_show(state.get('max_input_length_configured', _MISSING))} / "
             f"config_overrides={_show(state.get('config_overrides'))}")
+
+
+def _actual_view(state: dict) -> dict:
+    """--json 里的 actual：generate_kwargs + 三个顶层契约项（缺失 → null）。"""
+    return {
+        "generate_kwargs": state.get("generate_kwargs") or {},
+        "config_overrides": state.get("config_overrides"),
+        "max_input_length": _jsonable(state.get("max_input_length", _MISSING)),
+        "max_input_length_configured": _jsonable(
+            state.get("max_input_length_configured", _MISSING)),
+    }
 
 
 def _print_head(base: str, state: dict) -> None:
@@ -373,7 +415,7 @@ def _print_head(base: str, state: dict) -> None:
 
 def _print_drift(drift: list[str], hint: str = "") -> None:
     if not drift:
-        print("✅ 一致：关思考 + max_tokens 熔断都在位")
+        print("✅ 一致：关思考 + max_tokens 熔断 + 显式 131072 上下文窗口都在位")
         return
     print(f"❌ 有 {len(drift)} 处漂移" + (f"（{hint}）" if hint else "") + "：")
     for item in drift:
@@ -435,8 +477,7 @@ def main(argv: list[str] | None = None) -> int:
         "active_model": state["active_model"],
         "provider_id": state["provider_id"],
         "model_id": state["model_id"],
-        "actual": {"generate_kwargs": state["generate_kwargs"],
-                   "config_overrides": state["config_overrides"]},
+        "actual": _actual_view(state),
         "drift": drift_items(state),
         "reads": reads,
         "waited_s": round(waited, 2),
@@ -470,8 +511,7 @@ def main(argv: list[str] | None = None) -> int:
     result.update({
         "applied": True,
         "put_path": done["path"],
-        "actual": {"generate_kwargs": done["after"]["generate_kwargs"],
-                   "config_overrides": done["after"]["config_overrides"]},
+        "actual": _actual_view(done["after"]),
         "verify_drift": done["drift"],
         "ok": not done["drift"],
     })

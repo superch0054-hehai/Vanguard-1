@@ -24,6 +24,7 @@ import agent_guard
 import agent_health
 import agent_trace
 import chat_sessions
+import context_budget
 import ui_ai
 from dataset_info import page
 from ui.figures import figure_rel
@@ -41,6 +42,7 @@ CHAT_BODY_LIMIT = 64 * 1024    # 会话接口的 POST 体上限（64KB）
 
 _CHAT_SAVE_WARNED = False
 _TOOL_SAVE_WARNED = False
+_CONTEXT_LOG_WARNED = False
 
 AGENT_HEALTH_BASE = (os.environ.get("AGENT_HEALTH_BASE", "").strip()
                      or agent_health.DEFAULT_BASE)
@@ -189,6 +191,39 @@ def _warn_tool_save(exc: BaseException) -> None:
     print(f"[WARN] 工具留痕落盘失败（这一轮不记留痕，回答照常）："
           f"{type(exc).__name__}: {exc}", file=sys.stderr)
 
+def _output_text(output) -> str:
+    """工具返回统一成文本（与 agent_trace / agent_guard 的口径一致）。"""
+    if isinstance(output, str):
+        return output
+    if isinstance(output, (dict, list)):
+        try:
+            return json.dumps(output, ensure_ascii=False)
+        except (TypeError, ValueError):
+            return ""
+    if output is None:
+        return ""
+    return str(output)
+
+def _context_text(question: str, answer: str, tool_outputs: list) -> str:
+    """这一轮交给上下文估算的文本：问题 + 回答 + 所有工具返回。"""
+    parts = [str(question or ""), str(answer or "")]
+    parts.extend(_output_text(out) for out in (tool_outputs or []))
+    return "\n".join(parts)
+
+def _append_context_log(record: dict) -> None:
+    """上下文告警落一行 `runtime/logs/agent/context.jsonl`（best-effort，绝不打断回答）。"""
+    global _CONTEXT_LOG_WARNED
+    try:
+        path = paths.LOGS_DIR / "agent" / "context.jsonl"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(record, ensure_ascii=False) + "\n")
+    except Exception as exc:                      # noqa: BLE001 —— 记账失败不影响回答
+        if not _CONTEXT_LOG_WARNED:
+            _CONTEXT_LOG_WARNED = True
+            print(f"[WARN] 上下文记账落盘失败（这一轮照常回答）："
+                  f"{type(exc).__name__}: {exc}", file=sys.stderr)
+
 def ai_ask_events(text: str, session_id: str = "", store=None, device: str = "",
                   on_session=None):
     # ★ 一轮 = 一个 turn_id（时间 + uuid 短串）：旁路与 trace 靠它把"这一问的
@@ -262,6 +297,18 @@ def ai_ask_events(text: str, session_id: str = "", store=None, device: str = "",
             # ★ 领域 Guard（批 3）：只核对数字来源，**不改 ev[1]、不阻断**；
             #   结论同时给前端（done.guard）和 trace（guard_result）。
             guard = agent_guard.verify_answer(text, ev[1], tool_outputs, tools_used)
+            # ★ 上下文记账（批 5）：估算这一轮的问题 + 回答 + 工具返回。
+            #   读不到模型端口 → level=unknown（不猜、不挡回答）；warn 才落一行日志。
+            context = context_budget.check(_context_text(text, ev[1], tool_outputs))
+            if context["level"] == "warn":
+                _append_context_log({
+                    "ts": datetime.now().astimezone().isoformat(timespec="seconds"),
+                    "session_id": agent_sid or "",
+                    "turn_id": turn_id,
+                    "estimated": context["estimated"],
+                    "budget": context["budget"],
+                    "max_model_len": context["max_model_len"],
+                })
             # ★ trace 记账：先落 assistant，再记"这一轮答完"（tools_used 是事件数）。
             agent_trace.write_turn(None, agent_sid, turn_id, tools_used=tools_used,
                                    guard_result=guard, kind="answer")
@@ -272,7 +319,8 @@ def ai_ask_events(text: str, session_id: str = "", store=None, device: str = "",
             yield ("done", {"text": ev[1], "actions": ui_ai.actions_for_text(ev[1]),
                             "tools_used": tools_used,
                             "no_tool_call": tools_used == 0,
-                            "guard": guard})
+                            "guard": guard,
+                            "context": context})
         else:
             # 失败也要留痕：历史里写清是哪一类错误，别让这一问凭空消失
             _save("assistant", f"[回答失败] {ev[1]}: {ev[2]}")

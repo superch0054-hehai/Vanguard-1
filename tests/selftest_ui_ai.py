@@ -2031,6 +2031,160 @@ def test_agent_client() -> int:
     return c.report()
 
 
+def test_context_budget() -> int:
+    """上下文预算（`context_budget.py`）：读 /v1/models、压缩点、估算、三态、CLI。
+
+    ★ 只测"估算/记账"这一层：它**拦不住** QwenPaw 发超长上下文（不在本仓库）。
+    """
+    c = Checker()
+    print(BAR); print("㉞ 上下文预算：读 /v1/models、压缩点、估算、三态、CLI"); print(BAR)
+    import context_budget as CB
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    class _Resp:
+        def __init__(self, raw):
+            self.raw = raw if isinstance(raw, bytes) else json.dumps(raw).encode("utf-8")
+
+        def read(self):
+            return self.raw
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    real_urlopen = CB.urllib.request.urlopen
+    calls: list[tuple] = []
+
+    def fake_urlopen(url, timeout=None):
+        calls.append((str(getattr(url, "full_url", url)), timeout))
+        return _Resp({"object": "list", "data": [
+            {"id": "big", "max_model_len": 262144},
+            {"id": "small", "max_model_len": 131072},
+            {"id": "zero", "max_model_len": 0},
+            {"id": "negative", "max_model_len": -1},
+            {"id": "missing"},
+            "not-a-dict",
+        ]})
+
+    try:
+        CB.urllib.request.urlopen = fake_urlopen
+        got = CB.read_max_model_len()
+        c.ok(got == 131072,
+             "★ 取所有正 max_model_len 的最小值（多模型按最小窗口）", str(got))
+        c.ok(calls and calls[0][0].endswith("/v1/models") and calls[0][1] == 2.0,
+             "★ GET /v1/models，默认超时 2 秒", str(calls[:1]))
+
+        CB.urllib.request.urlopen = lambda *a, **k: _Resp(b"{not json")
+        c.ok(CB.read_max_model_len() is None, "坏 JSON → None（不猜）")
+
+        def _boom(*args, **kwargs):
+            raise urllib.error.URLError("connection refused")
+
+        CB.urllib.request.urlopen = _boom
+        c.ok(CB.read_max_model_len() is None, "连不上 → None（不猜）")
+    finally:
+        CB.urllib.request.urlopen = real_urlopen
+
+    c.ok(CB.compaction_point(131072) == 104858,
+         "★ 131072 → 压缩点 104858（0.8×）", str(CB.compaction_point(131072)))
+    c.ok(CB.compaction_point(2048) == 1638,
+         "2048 → 压缩点 1638", str(CB.compaction_point(2048)))
+
+    c.ok(CB.estimate_tokens("") == 2000, "空文本 = 固定开销 2000", str(CB.estimate_tokens("")))
+    c.ok(CB.estimate_tokens("汉" * 10) == 2010,
+         "★ CJK 10 字 = 2000 + 10", str(CB.estimate_tokens("汉" * 10)))
+    c.ok(CB.estimate_tokens("a" * 10) == 2003,
+         "非 CJK 10 字 = 2000 + 3（0.3/字，向上取整）", str(CB.estimate_tokens("a" * 10)))
+    c.ok(CB.estimate_tokens("汉a" * 5) == 2007,
+         "中英混合向上取整（5 + 1.5 → 7）", str(CB.estimate_tokens("汉a" * 5)))
+    c.ok(CB.estimate_tokens("汉" * 10) > CB.estimate_tokens("a" * 10),
+         "★ 同样字数，中文估得比英文多")
+
+    real_read = CB.read_max_model_len
+    try:
+        CB.read_max_model_len = lambda base=None, timeout=CB.HTTP_TIMEOUT: 131072
+        ok = CB.check("你好")
+        c.ok(set(ok) == {"max_model_len", "budget", "estimated", "level"},
+             "★ check 返回四项", str(ok))
+        c.ok(ok["max_model_len"] == 131072 and ok["budget"] == 104858
+             and ok["level"] == "ok" and ok["estimated"] <= ok["budget"],
+             "level=ok：短文本远低于压缩点", str(ok))
+
+        warn = CB.check("汉" * 105000)
+        c.ok(warn["level"] == "warn" and warn["estimated"] > warn["budget"],
+             "★ level=warn：估算超过压缩点（只告警，不拦截）", str(warn))
+
+        CB.read_max_model_len = lambda base=None, timeout=CB.HTTP_TIMEOUT: None
+        unknown = CB.check("你好")
+        c.ok(unknown["level"] == "unknown" and unknown["max_model_len"] is None
+             and unknown["budget"] is None,
+             "★ level=unknown：读不到窗口就空着，不猜 128k", str(unknown))
+    finally:
+        CB.read_max_model_len = real_read
+
+    # ---- CLI：--check --json（真起一个假 /v1/models） ----
+    class _FakeModels(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            if self.path.split("?", 1)[0] != "/v1/models":
+                self.send_response(404)
+                self.end_headers()
+                return
+            raw = json.dumps({"object": "list", "data": [
+                {"id": "m", "max_model_len": 131072}]}).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), _FakeModels)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        env = dict(os.environ,
+                   CONTEXT_MODEL_BASE=f"http://127.0.0.1:{srv.server_address[1]}",
+                   PYTHONIOENCODING="utf-8")
+        p = subprocess.run([sys.executable, str(APP_DIR / "context_budget.py"),
+                            "--check", "--json"],
+                           cwd=str(ROOT), env=env, capture_output=True, text=True,
+                           encoding="utf-8", errors="replace", timeout=60)
+        c.ok(p.returncode == 0, "CLI --check --json rc=0", (p.stderr or "")[-200:])
+        try:
+            obj = json.loads(p.stdout)
+        except json.JSONDecodeError as exc:
+            obj = {}
+            c.ok(False, "CLI 输出是纯 JSON", str(exc))
+        c.ok(obj.get("max_model_len") == 131072 and obj.get("budget") == 104858
+             and obj.get("level") == "ok",
+             "★ CLI 显示 131072/104858 → ok（部署烟测口径）", str(obj))
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+    env = dict(os.environ,
+               CONTEXT_MODEL_BASE=f"http://127.0.0.1:{free_port()}",
+               PYTHONIOENCODING="utf-8")
+    p2 = subprocess.run([sys.executable, str(APP_DIR / "context_budget.py"),
+                         "--check", "--json"],
+                        cwd=str(ROOT), env=env, capture_output=True, text=True,
+                        encoding="utf-8", errors="replace", timeout=60)
+    c.ok(p2.returncode == 0, "CLI 读不到模型端口 rc=0（unknown 不算失败）",
+         (p2.stderr or "")[-200:])
+    try:
+        obj2 = json.loads(p2.stdout)
+    except json.JSONDecodeError:
+        obj2 = {}
+    c.ok(obj2.get("level") == "unknown" and obj2.get("max_model_len") is None
+         and obj2.get("budget") is None,
+         "★ CLI 读不到 → unknown，不猜", str(obj2))
+    return c.report()
+
+
 def test_ai_ask_route() -> int:
     """`/ai/ask` 端到端：真 SSE（chunked）+ 工具留痕 / 零调用 / 旧号 / 错误路径。
 
@@ -2067,9 +2221,15 @@ def test_ai_ask_route() -> int:
                                       "arguments": "{\"channel\": \"10-2\"}"}}]}
 
     def _trace_rows(log_root: Path) -> list[dict]:
-        """读该日志目录下所有 agent trace 行（目录可能还没建 → 空）。"""
+        """读该日志目录下所有 agent trace 行（目录可能还没建 → 空）。
+
+        ★ `context.jsonl` 是批 5 的上下文告警旁路，不是 trace（没有 kind 字段）；
+          断言 trace 时排除它，免得把两种记录混在一起数。
+        """
         rows: list[dict] = []
         for p in sorted((Path(log_root) / "agent").glob("*.jsonl")):
+            if p.name == "context.jsonl":
+                continue
             for line in p.read_text(encoding="utf-8").splitlines():
                 if line.strip():
                     rows.append(json.loads(line))
@@ -2099,12 +2259,38 @@ def test_ai_ask_route() -> int:
     srv = ThreadingHTTPServer(("127.0.0.1", 0), FakeAgent)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     port = srv.server_address[1]
+
+    # 假 vLLM：`/v1/models` 故意给两个模型（2048 / 4096）——预算取最小窗口 2048，
+    # 压缩点 1638 < 固定开销 2000，所以第一轮一定是 warn（用来验 context.jsonl）。
+    class FakeModels(BaseHTTPRequestHandler):
+        def log_message(self, *a): pass
+
+        def do_GET(self):
+            if self.path.split("?", 1)[0] != "/v1/models":
+                self.send_response(404)
+                self.end_headers()
+                return
+            raw = json.dumps({"object": "list", "data": [
+                {"id": "small", "max_model_len": 2048},
+                {"id": "big", "max_model_len": 4096},
+            ]}).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+    model_srv = ThreadingHTTPServer(("127.0.0.1", 0), FakeModels)
+    threading.Thread(target=model_srv.serve_forever, daemon=True).start()
+    model_base = f"http://127.0.0.1:{model_srv.server_address[1]}"
+
     old_base = A.AGENT_BASE
     A.AGENT_BASE = f"http://127.0.0.1:{port}"
     cport = free_port()
-    # ★ BATTERYLAB_LOGS_DIR 指到 tmp：trace 的断言只看这次运行写出的行，不污染 runtime/logs。
+    # ★ BATTERYLAB_LOGS_DIR 指到 tmp：trace/context 的断言只看这次运行写出的行。
     proc = start_server(cport, env={"AGENT_BASE": A.AGENT_BASE,
-                                    "BATTERYLAB_LOGS_DIR": str(logs_dir)})
+                                    "BATTERYLAB_LOGS_DIR": str(logs_dir),
+                                    "CONTEXT_MODEL_BASE": model_base})
     base = f"http://127.0.0.1:{cport}"
     try:
         if not wait_up(base):
@@ -2164,6 +2350,34 @@ def test_ai_ask_route() -> int:
              "★★ done 带 guard：83.32% 在工具输出里 → violations=[]（只观察）",
              str(_done.get("guard")))
 
+        # ★ 上下文记账（批 5）：done 带 context；warn 落 context.jsonl（不挡回答）
+        _ctx = _done.get("context") or {}
+        c.ok(set(_ctx) == {"max_model_len", "budget", "estimated", "level"},
+             "★ done 带 context 四项（text/actions/guard 不变）", str(_ctx))
+        c.ok(_ctx.get("max_model_len") == 2048 and _ctx.get("budget") == 1638
+             and _ctx.get("level") == "warn",
+             "★★ context 读 /v1/models（多模型取最小 2048）→ 压缩点 1638 → warn",
+             str(_ctx))
+        c.ok(isinstance(_ctx.get("estimated"), int) and _ctx["estimated"] > _ctx["budget"],
+             "★ estimated 确实超了压缩点（warn 不是白报）", str(_ctx))
+        _ctx_rows = []
+        _ctx_path = logs_dir / "agent" / "context.jsonl"
+        if _ctx_path.is_file():
+            _ctx_rows = [json.loads(x) for x in
+                         _ctx_path.read_text(encoding="utf-8").splitlines() if x.strip()]
+        c.ok(len(_ctx_rows) == 1, "★ level=warn 落一行 context.jsonl", str(len(_ctx_rows)))
+        _ctx_rec = _ctx_rows[0] if _ctx_rows else {}
+        c.ok(set(_ctx_rec) == {"ts", "session_id", "turn_id", "estimated",
+                               "budget", "max_model_len"},
+             "★ context.jsonl 字段齐全", str(sorted(_ctx_rec)))
+        c.ok(_ctx_rec.get("session_id") == sid_a
+             and _ctx_rec.get("estimated") == _ctx.get("estimated")
+             and _ctx_rec.get("budget") == 1638
+             and _ctx_rec.get("max_model_len") == 2048
+             and bool(_ctx_rec.get("ts")) and bool(_ctx_rec.get("turn_id")),
+             "★ context.jsonl 记的是这一轮（sid/estimated/budget/窗口）",
+             str(_ctx_rec)[:200])
+
         # 旁路 1 行（脱敏字段齐全、参数只留白名单、返回只留摘要）
         sidecar = chat_dir / (sid_a + ".tools.jsonl")
         c.ok(sidecar.is_file(), "★ 平台会话写了工具旁路", str(sidecar))
@@ -2186,6 +2400,9 @@ def test_ai_ask_route() -> int:
              "★ 取不到 dataset_* 就写空/null，不编", str(_rec)[:180])
         c.ok(_rec.get("session_id") == sid_a and bool(_rec.get("turn_id")),
              "★ 旁路带会话号与 turn_id", str(_rec)[:180])
+        c.ok(_ctx_rec.get("turn_id") == _rec.get("turn_id"),
+             "★ context.jsonl 与旁路/ trace 是同一轮（turn_id 一致）",
+             str(_ctx_rec)[:180])
 
         # 主会话仍只有 user/assistant（旁路不混进历史）
         _main = [json.loads(x) for x in (chat_dir / (sid_a + ".jsonl"))
@@ -2217,6 +2434,10 @@ def test_ai_ask_route() -> int:
         c.ok("83.32" not in json.dumps(_rows_a, ensure_ascii=False),
              "★ trace 不存完整返回（摘要只在旁路里）")
 
+        # ★ 关掉假 vLLM：下一轮读不到窗口 → level=unknown，但回答必须照常给。
+        model_srv.shutdown()
+        model_srv.server_close()
+
         # ---- ② 零调用：普通文本流 → tools_used=0 / no_tool_call=true、旁路为空 ----
         sid_b = _make_session(base, "零调用")
         frames[:] = [
@@ -2232,6 +2453,18 @@ def test_ai_ask_route() -> int:
              "★ 零调用：tools_used=0 / no_tool_call=true", str(_done_b)[:160])
         c.ok(_done_b.get("guard") == {"checked": 0, "violations": []},
              "★ 零调用 + 无数字：guard 为空（不误报）", str(_done_b.get("guard")))
+        _ctx_b = _done_b.get("context") or {}
+        c.ok(_ctx_b.get("level") == "unknown" and _ctx_b.get("max_model_len") is None
+             and _ctx_b.get("budget") is None
+             and isinstance(_ctx_b.get("estimated"), int),
+             "★★ 模型端口读不到 → context.level=unknown（不猜窗口、不挡回答）",
+             str(_ctx_b))
+        c.ok(_done_b.get("text") == "你好",
+             "★ unknown 路径回答照常送达（done.text 不变）", str(_done_b)[:120])
+        _ctx_rows_after = ([json.loads(x) for x in _ctx_path.read_text(encoding="utf-8")
+                            .splitlines() if x.strip()] if _ctx_path.is_file() else [])
+        c.ok(len(_ctx_rows_after) == 1,
+             "★ 只有 warn 落 context.jsonl；unknown 不写", str(len(_ctx_rows_after)))
         c.ok(not (chat_dir / (sid_b + ".tools.jsonl")).exists(),
              "★ 零调用不产生旁路文件")
         _rows_b = [row for row in _trace_rows(logs_dir) if row.get("session_id") == sid_b]
@@ -2289,6 +2522,8 @@ def test_ai_ask_route() -> int:
     finally:
         A.AGENT_BASE = old_base
         srv.shutdown()
+        model_srv.shutdown()
+        model_srv.server_close()
         proc.terminate()
         try:
             proc.wait(timeout=5)
@@ -4716,7 +4951,7 @@ if __name__ == "__main__":
     rc = (test_data_contract() | test_cycle_metrics() | test_agent_facts() | test_shell() | test_family_shell() | test_modules() | test_routes() | test_home()
           | test_chat_contract() | test_actions_for_text() | test_chat_routing() | test_chat_wired()
           | test_pick_panel() | test_pick_panel_empty() | test_run_start()
-          | test_run_page() | test_live_text() | test_no_jargon() | test_entries_and_links() | test_fig_titles_match_report() | test_mcp_actions() | test_mcp_sync() | test_agent_action_confirm() | test_agent_client() | test_ai_ask_route() | test_dataset_page()
+          | test_run_page() | test_live_text() | test_no_jargon() | test_entries_and_links() | test_fig_titles_match_report() | test_mcp_actions() | test_mcp_sync() | test_agent_action_confirm() | test_agent_client() | test_context_budget() | test_ai_ask_route() | test_dataset_page()
           | test_run_page_aimods()
           | test_run_js_behaviour() | test_home_js_ask_behaviour() | test_home_voice_input()
           | test_aimods_escaping()

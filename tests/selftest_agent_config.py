@@ -90,6 +90,8 @@ class FakePaw:
       ① provider 顶层也有一个 `generate_kwargs`，而且一直是 `{}`；
          真正的值在 `extra_models[]` 那一项里 —— 读错层必须被用例抓住；
       ② `active_model` 是 `provider_id/model_id` 一整串（要按第一个斜杠切）。
+      ③ `max_input_length` / `max_input_length_configured` 也在 `extra_models[]`
+         那一项里；PUT 顶层带 max_input_length 时服务端把 configured 标成 true。
     """
 
     def __init__(self, ms):
@@ -102,7 +104,8 @@ class FakePaw:
 
     # ---- 每个用例前重置（不用重起服务器） ----
     def reset(self, gk=None, overrides=None, active_model=None,
-              fail_agents=0, put_status=200, ignore_put=False):
+              fail_agents=0, put_status=200, ignore_put=False,
+              max_input_length=131072, max_input_length_configured=True):
         with self.lock:
             self.gk = copy.deepcopy(gk if gk is not None
                                     else self.ms.expected_generate_kwargs())
@@ -113,6 +116,9 @@ class FakePaw:
             self.fail_agents = fail_agents    # 前 N 次 GET /api/agents 返 500
             self.put_status = put_status      # 非 200 = 下发被拒（422/400 那种）
             self.ignore_put = ignore_put      # 收下 PUT 但不生效（模拟"读回不一致"）
+            # ★ 真实根因：值 131072 但 configured=False 时会被 qwen3.8 的 1M 目录覆盖
+            self.max_input_length = max_input_length
+            self.max_input_length_configured = max_input_length_configured
             self.puts: list[dict] = []
             self.agents_gets = 0
             self.models_gets = 0
@@ -169,6 +175,9 @@ class FakePaw:
                                 "id": MODEL_ID,
                                 "generate_kwargs": copy.deepcopy(fake.gk),
                                 "config_overrides": list(fake.overrides),
+                                "max_input_length": fake.max_input_length,
+                                "max_input_length_configured":
+                                    fake.max_input_length_configured,
                             }],
                         }])
                 else:
@@ -191,6 +200,10 @@ class FakePaw:
                     if not fake.ignore_put:
                         fake.gk = copy.deepcopy(body.get("generate_kwargs") or {})
                         fake.overrides = list(body.get("config_overrides") or [])
+                        # 真实接口：顶层带了 max_input_length 才会标 configured=True
+                        if "max_input_length" in body:
+                            fake.max_input_length = body["max_input_length"]
+                            fake.max_input_length_configured = True
                     self._send({"ok": True})
 
         return Handler
@@ -228,18 +241,26 @@ def closed_port() -> int:
 def test_constants(c: Checker, ms) -> None:
     print(BAR); print("① 期望值写成模块常量（单一出处）"); print(BAR)
     c.ok(ms.MAX_TOKENS == 1024, "max_tokens = 1024（退化熔断）", str(ms.MAX_TOKENS))
+    c.ok(ms.MAX_INPUT_LENGTH == 131072,
+         "max_input_length = 131072（与 vLLM --max-model-len 对齐）",
+         str(ms.MAX_INPUT_LENGTH))
     c.ok(ms.THINKING is False, "enable_thinking = false（关思考）", repr(ms.THINKING))
     c.ok(ms.TEMPERATURE == 0.2, "temperature = 0.2", repr(ms.TEMPERATURE))
     c.ok(ms.EXPECTED_CONFIG_OVERRIDES == ["generate_kwargs"],
          "config_overrides 含 generate_kwargs", str(ms.EXPECTED_CONFIG_OVERRIDES))
 
     body = ms.expected_put_body()
-    c.ok(set(body) == {"generate_kwargs", "config_overrides"},
-         "★ PUT body 顶层只有这两个键（形状照 AGENTS 记的接口）", str(list(body)))
+    c.ok(set(body) == {"generate_kwargs", "config_overrides", "max_input_length"},
+         "★ PUT body 顶层三个键（形状照 AGENTS 记的接口）", str(list(body)))
     c.ok(body.get("generate_kwargs") == {
         "extra_body": {"chat_template_kwargs": {"enable_thinking": False}},
         "temperature": 0.2, "max_tokens": 1024},
         "PUT body 的 generate_kwargs 就是期望值", str(body.get("generate_kwargs")))
+    c.ok(body.get("max_input_length") == 131072,
+         "★ PUT body 顶层带 max_input_length=131072（显式压过 qwen3.8 的 1M 目录）",
+         str(body.get("max_input_length")))
+    c.ok("max_input_length=131072" in ms._expected_brief(),
+         "★ 期望值简述里写了 max_input_length", ms._expected_brief())
 
     # ★ 单一出处的反证：改常量 → 下发值与比较都跟着变。
     #   如果期望值散落在别处（第二份写死的 1024），这两条会当场红。
@@ -256,10 +277,15 @@ def test_constants(c: Checker, ms) -> None:
                 "extra_body": {"chat_template_kwargs": {"enable_thinking": ms.THINKING}},
             },
             "config_overrides": ["generate_kwargs"],
+            "max_input_length": ms.MAX_INPUT_LENGTH,
+            "max_input_length_configured": True,
         }
         bad = ms.drift_items(state)
         c.ok(len(bad) == 1 and "777" in bad[0],
              "★ 改常量 → 比较也认新值（否则检查与下发会自相矛盾）", str(bad))
+        brief = ms._actual_brief(state)
+        c.ok("max_input_length=131072" in brief and "configured=true" in brief,
+             "★ 当前值简述里写了 max_input_length / configured", brief)
     finally:
         ms.MAX_TOKENS = old
 
@@ -314,7 +340,30 @@ def test_check(c: Checker, ms, fake: FakePaw) -> None:
              for x in drift_lines(out)),
          "★ 指出 config_overrides 缺 generate_kwargs", str(drift_lines(out)))
 
-    # ⑤ 这些键全缺 → 三项都报（不许静默当一致）
+    # ⑤ 真实根因：值对但 configured=False → 漂移（会被 qwen3.8 目录的 1M 覆盖）
+    fake.reset(max_input_length=131072, max_input_length_configured=False)
+    rc, out, _ = run_sync(ms, "--base", fake.base, "--check")
+    c.ok(rc == 1, "max_input_length=131072 但 configured=False → rc=1", out[-200:])
+    _lines = drift_lines(out)
+    c.ok(any("max_input_length" in x and "131072" in x and "configured=false" in x
+             and "1M" in x for x in _lines),
+         "★ 说清「值虽对但没显式配置，会被 qwen3.8 目录的 1M 覆盖」", str(_lines))
+
+    fake.reset(max_input_length=1_000_000, max_input_length_configured=True)
+    rc, out, _ = run_sync(ms, "--base", fake.base, "--check")
+    c.ok(rc == 1, "max_input_length=1000000 → rc=1", out[-200:])
+    _lines = drift_lines(out)
+    c.ok(any("max_input_length" in x and "1000000" in x and "131072" in x
+             for x in _lines),
+         "★ 目录覆盖成 1M 时打印「现在 / 应为」", str(_lines))
+
+    fake.reset(max_input_length=131072, max_input_length_configured=True)
+    rc, out, _ = run_sync(ms, "--base", fake.base, "--check")
+    c.ok(rc == 0, "max_input_length=131072 且 configured=True → rc=0", out[-160:])
+    c.ok(not any("max_input_length" in x for x in drift_lines(out)),
+         "★ 值对且显式配置 → 不再报这一项", str(drift_lines(out)))
+
+    # ⑥ 这些键全缺 → 三项都报（不许静默当一致）
     fake.reset(gk={}, overrides=["generate_kwargs"])
     rc, out, _ = run_sync(ms, "--base", fake.base, "--check")
     c.ok(rc == 1 and len(drift_lines(out)) == 3,
@@ -330,7 +379,8 @@ def test_apply(c: Checker, ms, fake: FakePaw) -> None:
     gk = ms.expected_generate_kwargs()
     gk["max_tokens"] = 2048
     gk["temperature"] = 0.9
-    fake.reset(gk=gk, overrides=[])
+    fake.reset(gk=gk, overrides=[],
+               max_input_length=1_000_000, max_input_length_configured=False)
 
     rc, out, _ = run_sync(ms, "--base", fake.base, "--apply")
     c.ok(rc == 0, "下发后回读一致 → rc=0", out[-280:])
@@ -343,10 +393,17 @@ def test_apply(c: Checker, ms, fake: FakePaw) -> None:
     c.ok(body.get("config_overrides") == ["generate_kwargs"],
          "★ PUT body 的 config_overrides = ['generate_kwargs']",
          str(body.get("config_overrides")))
+    c.ok(body.get("max_input_length") == 131072,
+         "★ PUT body 顶层带 max_input_length=131072", str(body.get("max_input_length")))
     c.ok(fake.gk == ms.expected_generate_kwargs(),
          "服务端收到的就是期望值（不是夹带了别的键）", str(fake.gk))
     c.ok(fake.overrides == ["generate_kwargs"],
          "服务端收到的 config_overrides 也对了", str(fake.overrides))
+    c.ok(fake.max_input_length == 131072 and fake.max_input_length_configured is True,
+         "★ 回读：max_input_length=131072 且 configured=True（收敛成功）",
+         f"{fake.max_input_length}/{fake.max_input_length_configured}")
+    c.ok("configured=true" in out,
+         "★ 回读输出里写明 configured=true（不是只看数值）", out[-320:])
     c.ok(f"PUT /api/models/{PROVIDER}/models/{MODEL_ID}/config" in out,
          "下发路径与 AGENTS 记的一致", out[-320:])
     c.ok("已生效" in out, "输出里说了已生效")
@@ -423,6 +480,10 @@ def test_json(c: Checker, ms, fake: FakePaw) -> None:
              "ok / drift 与实际情况一致", str(obj)[:200])
         c.ok(obj["provider_id"] == PROVIDER and obj["model_id"] == MODEL_ID,
              "结果里带上 provider / model（排查与合并都认这两项）", str(obj)[:200])
+        c.ok(obj["actual"]["max_input_length"] == 131072
+             and obj["actual"]["max_input_length_configured"] is True,
+             "★ actual 里带 max_input_length / configured（回读口径可程序化消费）",
+             str(obj.get("actual"))[:200])
         c.ok(obj["action"] == "check", "action=check", str(obj.get("action")))
 
     # 漂移时：ok=false，逐项在 drift 里
