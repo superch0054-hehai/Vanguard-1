@@ -7,7 +7,6 @@ from pathlib import Path
 from .. import layout
 
 QA_CSS = """
-.qa-page{max-width:900px;margin:0 auto}
 .qa-page .aihero{padding:10px 0 2px}
 .qa-page .aihero h1{font-size:28px}
 .qa-page .aihero .sub{font-size:13px}

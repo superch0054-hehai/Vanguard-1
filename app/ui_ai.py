@@ -35,22 +35,34 @@ from ui.run_page import (
 )
 
 
-# 问答 P2 批 1：左侧会话面板的**最小功能样式**（不做视觉定稿，只保证两栏能并排）。
+# 任务列表改版批 4：左栏任务组 + 会话两态的**最小样式**（不做视觉定稿）。
 # ★ 只负责布局与可读性；配色/动效留给视觉定稿那一批。
 CHAT_P2_CSS = """
-.aichat{display:grid;grid-template-columns:240px 1fr;gap:16px;align-items:start}
-.aisessions{border:1px solid var(--line,#d9e2ec);border-radius:10px;padding:10px}
-.aisess-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px}
-#aisessq{width:100%;box-sizing:border-box;margin-bottom:8px}
-#aisesslist{display:flex;flex-direction:column;gap:6px;max-height:60vh;overflow:auto}
-.aisess-group{font-size:12px;color:var(--muted,#64748b);margin-top:4px}
-.aisess-item{display:flex;align-items:center;gap:6px;padding:6px;border-radius:8px}
-.aisess-item.on{background:rgba(13,113,173,.12)}
-.aisess-main{flex:1;min-width:0}
-.aisess-title{font-size:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;cursor:pointer}
-.aisess-time{font-size:12px;color:var(--muted,#64748b)}
-.aisess-acts{display:flex;gap:4px}
-.aisess-acts button{font-size:12px;padding:2px 6px;border:1px solid var(--line,#d9e2ec);background:transparent;border-radius:6px;cursor:pointer}
+.rail-tasks{padding:2px 4px 6px}
+.rail-new{display:flex;align-items:center;justify-content:space-between;width:100%;
+  border:0;background:transparent;color:var(--brand);font-weight:600;padding:6px 4px;cursor:pointer}
+.rail-new kbd{font-size:10px;color:var(--mut);border:1px solid var(--line);border-radius:4px;padding:0 3px}
+#rail-search{width:100%;box-sizing:border-box;border:1px solid var(--line);border-radius:6px;
+  padding:4px 6px;margin:2px 0 6px;background:transparent}
+.rail-list{display:flex;flex-direction:column;gap:2px;max-height:46vh;overflow:auto}
+.rail-group-label{font-size:10px;color:var(--mut);margin:6px 0 2px;padding-left:2px}
+.rail-task{display:flex;align-items:center;gap:4px;border-radius:6px;padding:3px 4px}
+.rail-task.on{background:rgba(13,113,173,.12);box-shadow:inset 2px 0 0 var(--brand)}
+.rail-task-main{flex:1;min-width:0;border:0;background:transparent;text-align:left;
+  font-size:12px;color:var(--fg);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;cursor:pointer}
+.rail-act{font-size:10px;border:1px solid var(--line);background:transparent;border-radius:4px;
+  padding:1px 4px;cursor:pointer;opacity:0}
+.rail-task:hover .rail-act{opacity:1}
+.qa-page{display:flex;flex-direction:column;min-height:calc(100vh - 190px)}
+.qa-page.new{justify-content:center}
+.qa-page.chat{justify-content:space-between}
+.qa-new-empty{text-align:center}
+.qa-hello{font-size:20px;font-weight:600;margin-bottom:14px}
+.qa-msgs{overflow:auto;padding:6px 0}
+.qa-head{font-size:13px;color:var(--mut);margin:2px 0 8px}
+.qa-composer{display:flex;align-items:flex-end;gap:8px;border:1px solid var(--line);
+  border-radius:12px;padding:8px;background:rgba(255,255,255,.86);backdrop-filter:blur(4px)}
+#aigq{flex:1;resize:none;border:0;outline:0;font:inherit;line-height:1.5;max-height:160px;background:transparent}
 .aiuser{text-align:right}
 .aiassistant{text-align:left}
 /* P2 批 2：每轮一个 .aiturn（问题 + 回答 + 动作 + Guard 提示 + 兜底说明）。
@@ -61,7 +73,6 @@ CHAT_P2_CSS = """
   color:var(--muted,#64748b);margin:2px 0 8px}
 .aictx[hidden]{display:none}
 .aictxring{flex:none}
-@media (max-width:760px){.aichat{grid-template-columns:1fr}}
 """
 
 
