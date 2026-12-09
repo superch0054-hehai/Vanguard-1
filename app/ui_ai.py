@@ -450,118 +450,119 @@ function aiQuick(show){
   if (q) q.style.display = show ? '' : 'none';
 }
 function aiNewChat(){
-  AI_SID = null;                     /* P2：下一条问题交给服务端新建平台会话 */
+  AI_SID = null; AI_TITLE = '';        /* 下一条问题交给服务端新建平台会话 */
   try { window.localStorage.removeItem('ailab_sid'); } catch (e) {}
   aiStopTyping();
   var m = document.getElementById('aimsg');
   if (m) m.innerHTML = "";
   aiQuick(true);                       /* 回到空状态：卡片回来 */
   var el = document.getElementById('aigq');
-  if (el){ el.value = ''; el.focus(); }
+  if (el){ el.value = ''; try { el.focus(); } catch (e) {} }
+  aiStateSet('new');
+  aiSessMark();                        /* 列表高亮清掉（不发任何请求） */
 }
-/* ── P2 批 1：左侧会话面板（最小功能接线，视觉留给下一批）────────────────────
-   ★ 所有函数对元素做空值保护：面板不在时整块是空操作，不影响老页面。
-   ★ 回放文本一律 textContent / aiEsc，不拿 innerHTML 拼历史原文。 */
-var AISESS_T = null;
-function aiSessQ(){
-  var el = document.getElementById('aisessq');
-  return el ? String(el.value || '') : '';
+/* ── 任务列表改版（2/5）：两态状态机 + 左栏任务列表 ─────────────────────────
+   ★ 会话列表、回放、改名/删除、搜索全在这里；服务端仍只给 /ai/sessions* 数据。
+   ★ 所有函数对元素做空值保护：元素不在时整块是空操作，不影响其它页面。
+   ★ 回放文本一律 textContent，不拿 innerHTML 拼历史原文。 */
+var AI_STATE = 'new', AI_TITLE = '', AI_SESSIONS = [], AI_BOOT = true;
+var AI_SESS_T = null;
+function aiStateSet(st){
+  AI_STATE = st;
+  var page = document.getElementById('qa-page');
+  if (page) page.className = 'qa-page ' + st;
+  var head = document.getElementById('qa-head');
+  if (head){ head.hidden = (st !== 'chat'); head.textContent = AI_TITLE || '任务'; }
+  var empty = document.getElementById('qa-empty');
+  if (empty) empty.hidden = (st !== 'new');
+  var mic = document.getElementById('aimic'), ctx = document.getElementById('aictx');
+  if (mic) mic.hidden = (st !== 'chat') || mic.hidden;
+  if (ctx) ctx.hidden = (st !== 'chat');
 }
 function aiSessWhen(ts){
-  /* updated_at 形如 2026-12-09T10:05:00.000002；只取日期与 HH:MM，按本地日分今天/昨天/更早 */
-  var s = String(ts || ''), day = s.slice(0, 10), hm = s.slice(11, 16);
-  var t = new Date(day + 'T00:00:00'), n = new Date();
-  var today = new Date(n.getFullYear(), n.getMonth(), n.getDate());
-  var diff = Math.round((today - t) / 86400000);
-  var group = diff <= 0 ? '今天' : (diff === 1 ? '昨天' : '更早');
-  return {group: group, hm: hm};
+  var t = new Date(String(ts || '').replace(' ', 'T'));
+  if (isNaN(t.getTime())) return '更早';
+  var now = new Date();
+  var d0 = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  var d = t.getTime();
+  if (d >= d0) return '今天';
+  if (d >= d0 - 86400000) return '昨天';
+  if (d >= d0 - 7 * 86400000) return '近 7 天';
+  return '更早';
 }
-function aiSessMark(){
-  var box = document.getElementById('aisesslist');
-  if (!box || !box.children) return;
-  for (var i = 0; i < box.children.length; i++){
-    var row = box.children[i];
-    if (!row || String(row.className || '').indexOf('aisess-item') !== 0) continue;
-    row.className = 'aisess-item' + (row._sid && row._sid === AI_SID ? ' on' : '');
-  }
-}
-function aiSessRender(sessions){
-  var box = document.getElementById('aisesslist');
-  if (!box) return;
+function aiSessRender(list){
+  var box = document.getElementById('rail-list'); if (!box) return;
   box.innerHTML = '';
-  var groups = {'今天': [], '昨天': [], '更早': []};
-  (sessions || []).forEach(function(s){
-    var w = aiSessWhen(s && s.updated_at);
-    groups[w.group].push({s: s || {}, hm: w.hm});
-  });
-  ['今天', '昨天', '更早'].forEach(function(g){
+  var groups = {'今天': [], '昨天': [], '近 7 天': [], '更早': []};
+  (list || []).forEach(function(s){ groups[aiSessWhen(s.updated_at)].push(s); });
+  Object.keys(groups).forEach(function(g){
     if (!groups[g].length) return;
-    var head = document.createElement('div');
-    head.className = 'aisess-group'; head.textContent = g;
-    box.appendChild(head);
-    groups[g].forEach(function(x){
-      var s = x.s;
+    var lab = document.createElement('div'); lab.className = 'rail-group-label';
+    lab.textContent = g; box.appendChild(lab);
+    groups[g].forEach(function(s){
       var row = document.createElement('div');
-      row.className = 'aisess-item' + (s.sid && s.sid === AI_SID ? ' on' : '');
-      row._sid = s.sid || '';
-      var main = document.createElement('div'); main.className = 'aisess-main';
-      var title = document.createElement('div'); title.className = 'aisess-title';
-      title.textContent = s.title || s.sid || '会话';
-      title.onclick = function(){ aiSessOpen(s.sid); };
-      var time = document.createElement('div'); time.className = 'aisess-time';
-      time.textContent = x.hm;
-      main.appendChild(title); main.appendChild(time);
-      var acts = document.createElement('div'); acts.className = 'aisess-acts';
-      var rename = document.createElement('button'); rename.type = 'button'; rename.textContent = '改名';
-      rename.onclick = function(e){
-        if (e && e.stopPropagation) e.stopPropagation();
-        aiSessRename(s.sid, s.title || '');
-      };
-      var del = document.createElement('button'); del.type = 'button'; del.textContent = '删';
-      del.onclick = function(e){
-        if (e && e.stopPropagation) e.stopPropagation();
-        aiSessDelete(s.sid);
-      };
-      acts.appendChild(rename); acts.appendChild(del);
-      row.appendChild(main); row.appendChild(acts);
+      row.className = 'rail-task' + (s.sid === AI_SID ? ' on' : '');
+      var b = document.createElement('button'); b.type = 'button'; b.className = 'rail-task-main';
+      b.textContent = s.title || '未命名任务';
+      b.setAttribute('data-sid', s.sid || '');
+      b.setAttribute('aria-current', s.sid === AI_SID ? 'true' : 'false');
+      b.onclick = function(){ aiSessOpen(s.sid, s.title); };
+      var ren = document.createElement('button'); ren.type = 'button'; ren.className = 'rail-act';
+      ren.textContent = '改名'; ren.setAttribute('aria-label', '改名');
+      ren.onclick = function(ev){ if (ev && ev.stopPropagation) ev.stopPropagation();
+                                  aiSessRename(s.sid, s.title); };
+      var del = document.createElement('button'); del.type = 'button'; del.className = 'rail-act';
+      del.textContent = '删'; del.setAttribute('aria-label', '删除');
+      del.onclick = function(ev){ if (ev && ev.stopPropagation) ev.stopPropagation();
+                                  aiSessDelete(s.sid); };
+      row.appendChild(b); row.appendChild(ren); row.appendChild(del);
       box.appendChild(row);
     });
   });
 }
 function aiSessLoad(q){
   var url = '/ai/sessions?limit=100' + (q ? '&q=' + encodeURIComponent(q) : '');
-  return fetch(url)
-    .then(function(r){ if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
-    .then(function(d){ if (d && d.ok) aiSessRender(d.sessions || []); })
-    .catch(function(){});
+  return fetch(url).then(function(r){ return r.json(); }).then(function(d){
+    if (!d || !d.ok) return;
+    AI_SESSIONS = d.sessions || [];
+    aiSessRender(AI_SESSIONS);
+    if (AI_BOOT){
+      AI_BOOT = false;
+      if (AI_SESSIONS.length) aiSessOpen(AI_SESSIONS[0].sid, AI_SESSIONS[0].title);
+      else aiNewChat();
+    }
+  }).catch(function(){});
 }
-function aiSessOpen(sid){
+function aiSessOpen(sid, title){
   if (!sid) return;
   fetch('/ai/sessions/messages?sid=' + encodeURIComponent(sid))
-    .then(function(r){ if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
+    .then(function(r){ return r.json(); })
     .then(function(d){
       if (!d || !d.ok) return;
-      AI_SID = sid;
-      var m = document.getElementById('aimsg');
-      if (m){
-        m.innerHTML = '';
-        (d.messages || []).forEach(function(msg){
-          var el = document.createElement('div');
-          el.className = 'aians ' + (msg.role === 'user' ? 'aiuser' : 'aiassistant');
-          el.textContent = String(msg.text || '');
-          m.appendChild(el);
-        });
-      }
-      aiQuick(false);
-      aiSessMark();
+      AI_SID = sid; AI_TITLE = title || '';
+      var m = document.getElementById('aimsg'); if (m) m.innerHTML = '';
+      (d.messages || []).forEach(function(msg){
+        var el = document.createElement('div');
+        el.className = 'aians ' + (msg.role === 'user' ? 'aiuser' : 'aiassistant');
+        el.textContent = String(msg.text || '');
+        m.appendChild(el);
+      });
+      aiStateSet('chat'); aiSessMark();
     }).catch(function(){});
 }
-function aiSessNew(){ aiNewChat(); }
+function aiSessMark(){
+  var rows = document.querySelectorAll('#rail-list .rail-task');
+  for (var i=0;i<rows.length;i++){
+    var b = rows[i].querySelector('.rail-task-main');
+    var on = b && b.getAttribute('data-sid') === AI_SID;
+    rows[i].className = 'rail-task' + (on ? ' on' : '');
+    if (b) b.setAttribute('aria-current', on ? 'true' : 'false');
+  }
+}
 function aiSessRename(sid, title){
   var t = window.prompt('新标题', title || '');
   if (t === null || t === undefined) return;
-  t = String(t).trim();
-  if (!t) return;
+  t = String(t).trim(); if (!t) return;
   fetch('/ai/sessions/rename', {method: 'POST',
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({sid: sid, title: t})})
@@ -574,22 +575,22 @@ function aiSessDelete(sid){
   fetch('/ai/sessions/delete', {method: 'POST',
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({sid: sid})})
-    .then(function(r){ return r.json(); })
     .then(function(){
       if (sid === AI_SID) aiNewChat();
       aiSessLoad(aiSessQ());
     }).catch(function(){});
 }
+function aiSessQ(){ var el = document.getElementById('rail-search'); return el ? String(el.value || '') : ''; }
 function aiSessBind(){
-  var q = document.getElementById('aisessq');
+  var q = document.getElementById('rail-search');
   if (q && q.addEventListener){
     q.addEventListener('input', function(){
-      if (AISESS_T) clearTimeout(AISESS_T);
-      AISESS_T = setTimeout(function(){ AISESS_T = null; aiSessLoad(aiSessQ()); }, 250);
+      if (AI_SESS_T) clearTimeout(AI_SESS_T);
+      AI_SESS_T = setTimeout(function(){ AI_SESS_T = null; aiSessLoad(aiSessQ()); }, 250);
     });
   }
-  var n = document.getElementById('aisessnew');
-  if (n && !n.onclick) n.onclick = function(){ aiSessNew(); };
+  var n = document.getElementById('rail-new');
+  if (n) n.onclick = function(){ aiNewChat(); };
 }
 /* ★ **点发送就清空输入框、焦点还回去** —— 用户 2026-10-16 定的（与其他聊天应用一致）。
    （我先做成了"答完才清"，用户当场纠正：应该是发出去就空。） */
@@ -718,6 +719,7 @@ function aiAsk(){
   var el = document.getElementById('aigq'), m = document.getElementById('aimsg');
   var q = (el.value || '').trim();
   if (!q) return;
+  if (AI_STATE !== 'chat') aiStateSet('chat');   /* 首问/新建后发问 → 从 new 切到 chat */
   aiStopTyping();
   aiClearQ();                          /* ★ 点发送就把框清空（问题已经送出去了） */
   aiQuick(false);                      /* 开始对话 → 收起快捷卡（回答就落在输入框正下方） */
@@ -757,8 +759,10 @@ function aiAsk(){
               if (!got) box.textContent = d.text || "";
             }
             else if (ev === 'session'){
-              /* P2：服务端新建平台会话时给 sid。只留在内存里给下一问带上，不展示、不写 localStorage。 */
+              /* 服务端新建平台会话时给 sid/标题：只留在内存里给下一问带上，不展示、不写 localStorage。 */
               AI_SID = d.sid || AI_SID;
+              AI_TITLE = d.title || AI_TITLE || '';
+              aiStateSet('chat');
               aiSessLoad(aiSessQ());
             }
             else if (ev === 'done'){
@@ -971,7 +975,6 @@ function aiRecCancel(){
 try { aiRecHint(); } catch (e) {}
 try { aiSessBind(); aiSessLoad(''); } catch (e) {}
 """
-
 
 def render_ai_home(root: Path, share_dir) -> bytes:
     """对话式首页。
