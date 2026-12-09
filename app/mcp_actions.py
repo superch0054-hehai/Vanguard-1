@@ -518,7 +518,8 @@ def tool_cycle_metrics(root: Path, args: dict | None = None) -> ToolResult:
       **不读 detail.csv，不出现任何文件路径**。
     ★ `meta.data_fingerprint = sha256(steps.csv 原始字节)`：两次调用的指纹不同，
       即说明桶被补写/重写（数字能钉到本次读取的字节）。
-    ★ 圈数超过 limit 时等距抽样，并**强制保留首圈、基准第 4 圈、末圈**；
+    ★ 圈数超过 limit 时**精确取 min(N, limit) 个**（按上限等距抽样），并
+      **强制保留首圈、基准第 4 圈、末圈**；
       正文 ≤24 KB、structuredContent ≤48 KB（超了继续从中间丢，强制保留的三圈不动）。
     """
     import figures
@@ -642,16 +643,25 @@ def tool_cycle_metrics(root: Path, args: dict | None = None) -> ToolResult:
                 "invalid_argument",
                 "limit 太小：要同时保留首圈、基准第 4 圈、末圈，至少给 3")
         sampled = True
-        stride = max(1, math.ceil(filtered_total / limit))
+        # 展示用步长（“约”）：实际抽样按 limit 精确取数，不再按 stride 跳点。
+        stride = max(1, round(filtered_total / limit))
         forced = {0, filtered_total - 1}
         base_idx = next((i for i, c in enumerate(selected)
                          if c.get("cycle") == baseline_cycle), None)
         if base_idx is not None:
             forced.add(base_idx)
-        optional = [i for i in range(0, filtered_total, stride) if i not in forced]
-        while len(forced) + len(optional) > limit:
-            optional.pop()
-        rows = [selected[i] for i in sorted(forced | set(optional))]
+        remaining = limit - len(forced)
+        candidates = [i for i in range(filtered_total) if i not in forced]
+        if remaining <= 0:
+            picked = []
+        elif remaining >= len(candidates):
+            picked = candidates
+        elif remaining == 1:
+            picked = [candidates[(len(candidates) - 1) // 2]]
+        else:
+            picked = {candidates[round(k * (len(candidates) - 1) / (remaining - 1))]
+                      for k in range(remaining)}
+        rows = [selected[i] for i in sorted(forced | set(picked))]
 
     version = data_contract.dataset_version(rec) if isinstance(rec, dict) else ""
     warnings: list[str] = []
@@ -669,8 +679,8 @@ def tool_cycle_metrics(root: Path, args: dict | None = None) -> ToolResult:
                  f"{version or '—'} ｜ 共 {series.get('total')} 圈（基准第4圈）"]
         if sampled:
             lines.append(
-                f"（等距抽样显示 {len(rows)}/{filtered_total} 圈，步长 {stride}；"
-                f"已保留首圈、基准第4圈、末圈）")
+                f"（按上限等距抽样显示 {len(rows)}/{filtered_total} 圈"
+                f"（已保留首圈、基准第4圈、末圈）；约每 {stride} 圈取 1 圈）")
         elif from_cycle is not None or to_cycle is not None:
             lines.append(
                 f"（筛选第 {from_cycle if from_cycle is not None else 1}–"

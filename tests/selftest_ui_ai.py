@@ -4,6 +4,7 @@
 import inspect
 import json
 from datetime import datetime, timedelta
+import hashlib
 import os
 import re
 import shutil
@@ -1944,6 +1945,10 @@ def test_agent_client() -> int:
         c.ok(sorted(named) == sorted(MA.tool_names()),
              "★ 开场白点名的工具 == 工具表里的工具（改名必须两边一起改）",
              f"开场白提到 {named}｜工具表 {MA.tool_names()}")
+        c.ok("完全一致" in A.PREAMBLE and "前缀" in A.PREAMBLE
+             and "lab-actions__lab_cell_summary" in A.PREAMBLE,
+             "★★ 开场白要求工具名与列表完全一致、不要去掉平台前缀",
+             "")
         # ★ 开场白里那几条"硬规矩"是评测集逼出来的（它会替数据下结论、拿化成假象当衰减证据）。
         #   这几条是**文本级护栏**：删掉不会报错、但行为会退回去 —— 所以钉住它们的标题。
         _rules = ("不做价值判断", "不预测寿命", "跨样品别直接比大小", "先怀疑首圈",
@@ -4342,8 +4347,9 @@ def test_cycle_metrics() -> int:
 
     ★ golden 的数值在 **2026-12-08** 用当时 HEAD 的 `probe.soh_preview` 跑出来，
       固化成常量：抽 `_usable_cycles` 之后只要输出有**一个字段**变化，这里当场红。
-    ★ 266 是仓库里的真夹具；244 在仓库里只有 `selftest_make_share` 造的那份 3 行
-      工步样例（真实 244 桶在盒子上，未随仓库分发），所以 244 的曲线只有 1 圈。
+    ★ 266 是仓库里的真夹具；244 另有一份 2026-12-09 从盒子取回的**真实桶**
+      （`fixtures/real_244_steps.csv`，576 圈），golden 见下方 real-244 段。
+      3 行合成样例仍保留：它走的是「还没到基准第 4 圈」这条分支。
     """
     c = Checker()
     print(BAR); print("㊲ 逐圈指标工具（lab_cycle_metrics / probe.cycle_series）"); print(BAR)
@@ -4435,6 +4441,56 @@ def test_cycle_metrics() -> int:
          "★ golden 244：retention_curve 只有 1 圈且保持率为 None",
          str(soh244["retention_curve"]))
 
+    # ---- golden real-244 2026-12-09：盒子真实桶（576 圈） ---------------------
+    # 来源：ty1200:~/batterylab/runtime/data/channel=27-188-10-2/testid=244/steps.csv
+    # 源文件（CRLF）sha256 前 12 位：071ec567238c；仓库按 .gitattributes 统一为 LF，
+    # 提交后的 sha256 前 12 位锚点：b73521cb64c4（重算不一致说明夹具被改过）
+    fixture_244_real = TEST_DIR / "fixtures" / "real_244_steps.csv"
+    if fixture_244_real.exists():
+        raw244 = fixture_244_real.read_bytes()
+        fp244 = hashlib.sha256(raw244).hexdigest()
+        c.ok(fp244.startswith("b73521cb64c4"),
+             "★ real-244 夹具 sha256 指纹锚点（b73521cb64c4…）", fp244)
+        rows_244_real = figures.load_steps(fixture_244_real)
+        soh_244_real = probe.soh_preview(rows_244_real, finished=True)
+        # golden real-244 2026-12-09：当前 HEAD 代码跑出来的实际值，逐位固化。
+        GOLDEN_244_REAL = {
+            "cycle_count": 576,
+            "capacity_retention_pct": 77.5,
+            "first_discharge_cap_mah": 0.00287777,
+            "last_discharge_cap_mah": 0.000489437,
+            "coulomb_efficiency_first_pct": 734.92,
+            "coulomb_efficiency_last_pct": 96.77,
+            "dcir_first_mohm": 2400277.43569898,
+            "dcir_last_mohm": 1874963.69639467,
+        }
+        bad = [(k, soh_244_real.get(k), v) for k, v in GOLDEN_244_REAL.items()
+               if soh_244_real.get(k) != v]
+        c.ok(not bad,
+             "★★ golden real-244 2026-12-09：576 圈 / 保持率 77.5 / "
+             "首末容量·CE·DCIR 逐位不变", str(bad))
+        c.ok(soh_244_real["cycle_range"] == [1, 576]
+             and soh_244_real["dropped_last_cycle"] is None
+             and soh_244_real["retention_baseline_cycle"] == 4,
+             "★ real-244：1~576 圈、基准第 4 圈、没剔末圈",
+             str({k: soh_244_real[k] for k in
+                  ("cycle_range", "dropped_last_cycle", "retention_baseline_cycle")}))
+        ser_244_real = probe.cycle_series(rows_244_real, finished=True)
+        c.ok(ser_244_real["available"] and ser_244_real["total"] == 576
+             and ser_244_real["baseline_cycle"] == 4,
+             "★ real-244 cycle_series：576 圈、基准第 4 圈",
+             str({k: ser_244_real.get(k)
+                  for k in ("available", "total", "baseline_cycle")}))
+        c.ok([(p["cycle"], p["dis_cap"], p["retention_pct"])
+              for p in soh_244_real["retention_curve"][:3]]
+             == [(c_["cycle"], c_["dis_cap_mah"], c_["retention_pct"])
+                 for c_ in ser_244_real["cycles"][:3]],
+             "★★ real-244：cycle_series 前 3 项（cycle/dis_cap/retention）"
+             "与 retention_curve 一致",
+             str(ser_244_real["cycles"][:3]))
+    else:
+        print(f"  SKIP  golden real-244：夹具不在（{fixture_244_real}）")
+
     # ---- cycle_series 与 retention_curve 同一套口径 ---------------------------
     if rows266 is not None:
         ser = probe.cycle_series(rows266, finished=True)
@@ -4495,7 +4551,7 @@ def test_cycle_metrics() -> int:
          "★ 基准前 >100、基准圈 =100、基准后 <100（第 4 圈为基准）",
          str([x["retention_pct"] for x in syn_ser["cycles"]]))
 
-    # ---- 工具：350 圈 → ≤300 行、sampled、强制保留首/4/末 ---------------------
+    # ---- 工具：350 圈 → 精确 300 行、sampled、强制保留首/4/末 ----------------
     root350 = TMP / "cycle_metrics_350"
     shutil.rmtree(root350, ignore_errors=True)
     _write_cycle_root(root350, cycles=350, step=0.0)
@@ -4504,11 +4560,56 @@ def test_cycle_metrics() -> int:
     cyc350 = [r["cycle"] for r in rows350]
     c.ok(not res350.is_error and (res350.meta or {}).get("total_cycles") == 350,
          "★ 350 圈：工具正常返回、total_cycles=350", str(res350.meta)[:150])
-    c.ok(len(rows350) <= 300 and (res350.meta or {}).get("sampled") is True,
-         "★★ 350 圈：返回 ≤300 行且 meta.sampled=true",
+    c.ok(len(rows350) == 300 and (res350.meta or {}).get("sampled") is True,
+         "★★ 350 圈：精确显示 300 行（不再按 stride 跳成 177）且 meta.sampled=true",
          f"shown={len(rows350)} sampled={(res350.meta or {}).get('sampled')}")
     c.ok(1 in cyc350 and 4 in cyc350 and 350 in cyc350,
          "★★ 抽样强制保留首圈、基准第 4 圈、末圈", str((cyc350[:6], cyc350[-4:])))
+    c.ok((res350.meta or {}).get("stride") == 1
+         and "按上限等距抽样显示 300/350 圈" in res350.text
+         and "已保留首圈、基准第4圈、末圈" in res350.text,
+         "★ 抽样提示：按上限等距抽样显示 shown/N、保留三圈；步长只作展示（约）",
+         res350.text.splitlines()[1])
+
+    # ---- 301 / 300 圈：边界精确取满 ------------------------------------------
+    root301 = TMP / "cycle_metrics_301"
+    shutil.rmtree(root301, ignore_errors=True)
+    _write_cycle_root(root301, cycles=301, step=0.0)
+    res301 = M.tool_cycle_metrics(root301, {"dataset_id": "neware_bts_188:27-188-10-1:900"})
+    rows301 = (res301.data or {}).get("cycles") or []
+    cyc301 = [r["cycle"] for r in rows301]
+    c.ok(len(rows301) == 300 and (res301.meta or {}).get("sampled") is True
+         and 1 in cyc301 and 4 in cyc301 and 301 in cyc301,
+         "★★ 301 圈：精确 300 行、sampled=true、保留首/4/末",
+         f"shown={len(rows301)} sampled={(res301.meta or {}).get('sampled')}")
+
+    root300 = TMP / "cycle_metrics_300"
+    shutil.rmtree(root300, ignore_errors=True)
+    _write_cycle_root(root300, cycles=300, step=0.0)
+    res300 = M.tool_cycle_metrics(root300, {"dataset_id": "neware_bts_188:27-188-10-1:900"})
+    rows300 = (res300.data or {}).get("cycles") or []
+    c.ok(len(rows300) == 300 and (res300.meta or {}).get("sampled") is False,
+         "★★ 300 圈：不抽样、全给 300 行（sampled=false）",
+         f"shown={len(rows300)} sampled={(res300.meta or {}).get('sampled')}")
+
+    # limit=3：恰好 3 个锚点；不足 4 圈（基准未知）不硬凑第 4 圈 ----------------
+    r3 = M.tool_cycle_metrics(root350, {"dataset_id": "neware_bts_188:27-188-10-1:900",
+                                        "limit": 3})
+    cyc3 = [r["cycle"] for r in ((r3.data or {}).get("cycles") or [])]
+    c.ok(not r3.is_error and (r3.meta or {}).get("shown") == 3
+         and cyc3 == [1, 4, 350],
+         "★★ limit=3：恰好 3 个锚点（首圈/基准第4圈/末圈）",
+         f"shown={(r3.meta or {}).get('shown')} cycles={cyc3}")
+    root_short = TMP / "cycle_metrics_short"
+    shutil.rmtree(root_short, ignore_errors=True)
+    _write_cycle_root(root_short, cycles=3)
+    r_short = M.tool_cycle_metrics(root_short,
+                                   {"dataset_id": "neware_bts_188:27-188-10-1:900"})
+    cyc_short = [r["cycle"] for r in ((r_short.data or {}).get("cycles") or [])]
+    c.ok(not r_short.is_error and (r_short.meta or {}).get("shown") == 3
+         and (r_short.meta or {}).get("sampled") is False
+         and cyc_short == [1, 2, 3],
+         "★ 不足 4 圈（基准未知）：全部显示，不硬凑第 4 圈", str(cyc_short))
     _rpc350 = M.handle({"jsonrpc": "2.0", "id": 350, "method": "tools/call",
                         "params": {"name": "lab_cycle_metrics",
                                    "arguments": {"dataset_id":
