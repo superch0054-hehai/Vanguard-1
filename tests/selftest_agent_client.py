@@ -13,8 +13,9 @@ from _bootstrap import (ROOT, TEST_DIR, TMP, APP_DIR, SCRIPTS_DIR,
        结束，用户下一次追问就报"上一轮还在收尾"）。
   这些错的表现只是"追问不好使"，靠翻日志很难定位 —— 所以这里用**真的 HTTP** 钉住。
 
-覆盖：正常流 / 首次 409 后重试成功 / 两次 409 / 客户端 gen.close() / 流超时 /
-      退化输出 / agent 自己 failed / 其它 HTTP 错误码 / 空 session_id 的唯一性。
+覆盖：正常流 / 工具返回两帧（in_progress + completed）与 state / 首次 409 后重试成功 /
+      两次 409 / 客户端 gen.close() / 流超时 / 退化输出 / agent 自己 failed /
+      其它 HTTP 错误码 / 空 session_id 的唯一性。
 
 用法：python selftest_agent_client.py      （rc=0 全过）
 """
@@ -293,6 +294,88 @@ def test_tool_call_events(c: Checker, fake: FakeQwenPaw) -> None:
              f"★★ {label}：tool_call 在 error 之前（收尾不吞调用）", str(got))
 
 
+def test_output_in_progress_and_state(c: Checker, fake: FakeQwenPaw) -> None:
+    """真机两帧 output（in_progress 空帧 + completed 带 state）：只认 completed、ok 看 state。
+
+    ★ 2026-12-09 真机 bug：旧实现拿 in_progress 帧配对（output=""、ok=True），把 pending
+      消耗掉；随后真正带结果的 completed 帧因 pending 已空被丢掉 → 旁路 output_chars=0，
+      Guard 拿不到工具结果，把正确的 88.44% 标成 unverified_number。
+    """
+    call = {"object": "message", "type": "plugin_call", "role": "assistant",
+            "status": "completed",
+            "content": [{"type": "data",
+                         "data": {"name": "lab-actions__lab_cell_summary",
+                                  "arguments": "{\"channel\": \"10-1\"}"}}]}
+    # 真机第一帧：调用刚开始、还没有结果
+    empty_out = {"object": "message", "type": "plugin_call_output", "role": "tool",
+                 "status": "in_progress", "content": []}
+    # 真机第二帧：completed 才带 output 与 state
+    ok_out = {"object": "message", "type": "plugin_call_output", "role": "tool",
+              "status": "completed",
+              "content": [{"type": "data",
+                           "data": {"call_id": "call-1",
+                                    "name": "lab-actions__lab_cell_summary",
+                                    "output": "通道 10-1 容量保持率 88.44%",
+                                    "state": "success"}}]}
+    fake.reset()
+    fake.frames = [call, empty_out, ok_out,
+                   {"object": "content", "type": "text", "delta": True,
+                    "text": "容量保持率 88.44%"},
+                   {"object": "response", "status": "completed"}]
+    ev = list(A.frames("10-1 保持率", "s-out-two-frames"))
+    calls = [x[1] for x in ev if x[0] == "tool_call"]
+    c.eq(len(calls), 1,
+         "★★ 两帧 output（in_progress + completed）→ 只发 1 个 tool_call（不重复、不丢）")
+    if calls:
+        c.eq(calls[0]["output"], "通道 10-1 容量保持率 88.44%",
+             "★★ completed 帧的 output 被保留（in_progress 空帧不配对）")
+        c.ok(calls[0]["ok"] is True, "★★ state=success → ok=True", str(calls[0]))
+
+    # state=error：completed 帧照样配对，output 里的错误文本必须保留、ok=False
+    err_out = {"object": "message", "type": "plugin_call_output", "role": "tool",
+               "status": "completed",
+               "content": [{"type": "data",
+                            "data": {"call_id": "call-2",
+                                     "name": "lab-actions__lab_cell_summary",
+                                     "output": "ToolNotFoundError: 没有这个工具",
+                                     "state": "error"}}]}
+    fake.reset()
+    fake.frames = [call, err_out,
+                   {"object": "content", "type": "text", "delta": True, "text": "查不到"},
+                   {"object": "response", "status": "completed"}]
+    ev = list(A.frames("问题", "s-out-error"))
+    calls = [x[1] for x in ev if x[0] == "tool_call"]
+    c.eq(len(calls), 1, "error 态 completed 帧照样配对")
+    if calls:
+        c.eq(calls[0]["output"], "ToolNotFoundError: 没有这个工具",
+             "★★ state=error → output 保留错误文本（不吞证据）")
+        c.ok(calls[0]["ok"] is False, "★★ state=error → ok=False", str(calls[0]))
+
+    # in_progress 帧不消耗 pending：两次调用 + 中间夹一个空帧，completed 仍按先进先出配对
+    call2 = {"object": "message", "type": "plugin_call", "role": "assistant",
+             "status": "completed",
+             "content": [{"type": "data",
+                          "data": {"name": "lab-actions__lab_list_datasets",
+                                   "arguments": "{}"}}]}
+    ok_out2 = {"object": "message", "type": "plugin_call_output", "role": "tool",
+               "status": "completed",
+               "content": [{"type": "data",
+                            "data": {"call_id": "call-3",
+                                     "name": "lab-actions__lab_list_datasets",
+                                     "output": "找到 2 个数据集",
+                                     "state": "success"}}]}
+    fake.reset()
+    fake.frames = [call, empty_out, call2, ok_out, ok_out2,
+                   {"object": "content", "type": "text", "delta": True, "text": "好了"},
+                   {"object": "response", "status": "completed"}]
+    ev = list(A.frames("问题", "s-fifo"))
+    calls = [x[1] for x in ev if x[0] == "tool_call"]
+    c.eq([(x["tool"], x["output"], x["ok"]) for x in calls],
+         [("lab_cell_summary", "通道 10-1 容量保持率 88.44%", True),
+          ("lab_list_datasets", "找到 2 个数据集", True)],
+         "★★ in_progress 空帧不消耗 pending：两次调用仍按先进先出配对")
+
+
 def test_409_retry(c: Checker, fake: FakeQwenPaw) -> None:
     """首次 409：先 stop，再用**同一个会话、同一个问题**重试一次 → done。"""
     fake.reset()
@@ -465,6 +548,7 @@ def main() -> int:
     try:
         test_normal(c, fake)
         test_tool_call_events(c, fake)
+        test_output_in_progress_and_state(c, fake)
         test_409_retry(c, fake)
         test_409_twice(c, fake)
         test_client_close(c, fake)

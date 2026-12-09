@@ -19,6 +19,7 @@ from _bootstrap import (ROOT, TEST_DIR, TMP, APP_DIR, SCRIPTS_DIR,
     ③ `output_text_from_frame`：assistant 多段、混入非 text/非 assistant、空
     ④ `tool_call_from_frame`：completed/in_progress/输出帧、参数合法与非法
     ⑤ `tool_output_from_frame`：str/dict/list 三形态、取不到回空串
+    ⑤-b `tool_output_state_from_frame`：success / error / 缺失三态
     ⑥ `agent_trace`：canonical 指纹 16 位、trace 字段齐全、不落完整 args/output
     ⑦ `agent_client` 门面：重新导出的名字都还在、且与源模块**同一个对象**
     ⑧ `response.output` 端到端：只有汇总 / 汇总+增量不重复 / 汇总为空 / 汇总退化
@@ -273,6 +274,31 @@ def test_tool_output_frame(c: Checker) -> None:
                                    "content": [{"data": {"name": "x"}}]}), "",
          "调用帧没有 output → 空串")
     c.eq(T.tool_output_from_frame(None), "", "None 帧 → 空串")
+
+
+# ---------------------------------------------------------------------------
+# ⑤-b plugin_call_output 帧 → 执行状态（ok 的唯一依据）
+# ---------------------------------------------------------------------------
+def test_tool_output_state(c: Checker) -> None:
+    print("\n⑤-b tool_output_state_from_frame（plugin_call_output → state）")
+
+    def state_frame(state, *, with_state=True):
+        data = {"name": "lab-actions__x", "output": "通道 10-1 保持率 88.44%"}
+        if with_state:
+            data["state"] = state
+        return {"object": "message", "type": "plugin_call_output", "role": "tool",
+                "status": "completed", "content": [{"type": "data", "data": data}]}
+
+    c.eq(T.tool_output_state_from_frame(state_frame("success")), "success",
+         "★ completed 成功帧 → state=success（调用方据此记 ok=True）")
+    c.eq(T.tool_output_state_from_frame(state_frame("error")), "error",
+         "★ completed 失败帧 → state=error（调用方据此记 ok=False）")
+    c.eq(T.tool_output_state_from_frame(state_frame(None, with_state=False)), "",
+         "★ 没有 state 字段 → 空串（由调用方回退到 output 文本判断，不在这里猜）")
+    c.eq(T.tool_output_state_from_frame({"content": []}), "", "content 空 → 空串")
+    c.eq(T.tool_output_state_from_frame({"content": [{"data": {"state": 1}}]}), "",
+         "state 不是字符串 → 空串（不把数字硬转成状态）")
+    c.eq(T.tool_output_state_from_frame(None), "", "None 帧 → 空串")
 
 
 # ---------------------------------------------------------------------------
@@ -620,6 +646,7 @@ def main() -> int:
         test_output_text(c)
         test_tool_call_frame(c)
         test_tool_output_frame(c)
+        test_tool_output_state(c)
         test_trace(c)
         test_reexport(c, fake)
         test_response_output_e2e(c, fake)

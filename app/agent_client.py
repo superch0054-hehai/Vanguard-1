@@ -47,7 +47,13 @@
          "content":[{"type":"data","data":{"name":"lab-actions__lab_cell_summary",
                                            "arguments":"{\"channel\": \"10-2\"}"}}]}
        —— 名字在 content[0].data.name 里，**不是**顶层 data.name；
-    ③ 返回："type":"plugin_call_output"，同样嵌在 content[0].data.output。
+    ③ 返回也是**两帧**（2026-12-09 真机抓到的原文，批 6 修复）：
+       a. {"type":"plugin_call_output","status":"in_progress","content":[]}
+          —— 调用**刚开始**、还没有结果；**不能**拿它去配对（否则真正的返回被丢掉）；
+       b. {"type":"plugin_call_output","status":"completed",
+             "content":[{"type":"data","data":{"call_id":…,"name":…,
+                                               "output":"通道 10-1 …","state":"success"}}]}
+          —— `output` 在这里；`state` 是 `success` / `error`，`ok` 以它为准。
   名字带**客户端前缀**：`lab-actions__lab_cell_summary`（= client_key + 双下划线 + 工具名）。
   所以按名字认工具时必须**剥前缀**，否则永远匹配不上、界面只会说通用那句
   （2026-10-16 踩过：真机上一路显示"正在查平台上的数据…"）。
@@ -83,6 +89,7 @@ from agent_transport import (
     tool_call_from_frame,
     tool_name_from_frame,
     tool_output_from_frame,
+    tool_output_state_from_frame,
 )
 
 AGENT_BASE = os.environ.get("AGENT_BASE", "http://127.0.0.1:8088").rstrip("/")
@@ -231,12 +238,30 @@ def _frames_once(text: str, session_id: str, user_id: str, state: dict):
                 if info is not None:
                     pending.append(info)
             elif obj == "message" and d.get("type") == "plugin_call_output":
+                # ★ 真机每回一次工具会发**两帧 output**：先 in_progress（content=[]、没有结果），
+                #   completed 才有 output/state。in_progress 帧**不配对、不发事件** ——
+                #   拿它配对会把 pending 消耗掉，真正带结果的 completed 帧反而被丢掉
+                #   （真机 2026-12-09：旁路 output_chars=0，Guard 把正确数字标成
+                #   unverified_number）。旧测试只喂 completed 帧，所以一直没暴露。
+                if d.get("status") == "in_progress":
+                    continue
                 # ★ 与 pending 按**先进先出**配对：每次返回对应最早一次还没配上的调用。
                 #   没有 pending 时（流从中间开始/重复帧）无法归属，宁可不发也不乱认。
                 if pending:
                     info = pending.pop(0)
-                    info["output"] = tool_output_from_frame(d)
-                    info["ok"] = True
+                    output = tool_output_from_frame(d)
+                    out_state = tool_output_state_from_frame(d)
+                    if out_state == "success":
+                        ok = True
+                    elif out_state == "error":
+                        ok = False
+                    else:
+                        # ★ state 缺失（老服务端/别的 agent）才回退到文本判断；
+                        #   output 为空说明"没拿到结果"，同样不算成功。
+                        ok = bool(output) and not output.startswith(
+                            ("ToolNotFoundError", "Error", "工具执行失败"))
+                    info["output"] = output
+                    info["ok"] = ok
                     yield ("tool_call", info)
             elif obj == "response":
                 st = d.get("status")

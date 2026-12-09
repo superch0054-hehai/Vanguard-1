@@ -161,6 +161,30 @@ def tool_output_from_frame(frame: dict) -> str:
     return str(out)
 
 
+def tool_output_state_from_frame(frame: dict) -> str:
+    """从 `plugin_call_output` 帧的 `content[0].data.state` 取**执行状态**。
+
+    实测真机（2026-12-09）：`plugin_call_output` 会发**两帧** ——
+      ① `status:"in_progress"`、`content:[]`（调用刚开始，还没有结果）；
+      ② `status:"completed"`、`content[0].data.state` 是 `"success"` / `"error"`。
+    所以 `ok` 必须以这里的 state 为准；`state` 缺失时才由调用方回退到 output 文本判断。
+    ★ 取不到（没有 content/data/state、或 state 不是字符串）一律回空串 —— 不猜、不抛异常。
+    """
+    if not isinstance(frame, dict):
+        return ""
+    content = frame.get("content")
+    if not isinstance(content, list) or not content:
+        return ""
+    first = content[0]
+    if not isinstance(first, dict):
+        return ""
+    data = first.get("data")
+    if not isinstance(data, dict):
+        return ""
+    state = data.get("state")
+    return state if isinstance(state, str) else ""
+
+
 def output_text_from_frame(frame: dict) -> str:
     """从官方 `response` 帧的 `output[]` 里取**最终正文**（按顺序拼起来）。
 
