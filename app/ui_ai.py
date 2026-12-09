@@ -35,6 +35,27 @@ from ui.run_page import (
 )
 
 
+# 问答 P2 批 1：左侧会话面板的**最小功能样式**（不做视觉定稿，只保证两栏能并排）。
+# ★ 只负责布局与可读性；配色/动效留给视觉定稿那一批。
+CHAT_P2_CSS = """
+.aichat{display:grid;grid-template-columns:240px 1fr;gap:16px;align-items:start}
+.aisessions{border:1px solid var(--line,#d9e2ec);border-radius:10px;padding:10px}
+.aisess-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px}
+#aisessq{width:100%;box-sizing:border-box;margin-bottom:8px}
+#aisesslist{display:flex;flex-direction:column;gap:6px;max-height:60vh;overflow:auto}
+.aisess-group{font-size:12px;color:var(--muted,#64748b);margin-top:4px}
+.aisess-item{display:flex;align-items:center;gap:6px;padding:6px;border-radius:8px}
+.aisess-item.on{background:rgba(13,113,173,.12)}
+.aisess-main{flex:1;min-width:0}
+.aisess-title{font-size:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;cursor:pointer}
+.aisess-time{font-size:12px;color:var(--muted,#64748b)}
+.aisess-acts{display:flex;gap:4px}
+.aisess-acts button{font-size:12px;padding:2px 6px;border:1px solid var(--line,#d9e2ec);background:transparent;border-radius:6px;cursor:pointer}
+.aiuser{text-align:right}
+.aiassistant{text-align:left}
+@media (max-width:760px){.aichat{grid-template-columns:1fr}}
+"""
+
 
 # ============================================================================
 # ② 内容常量与聊天契约：界面上"说什么"全集中在这一块（改一处即全改）
@@ -409,16 +430,11 @@ function aiConfirmPoll(){
       .catch(function(){});
   }, 3000);
 }
-function aiSid(){
-  try {
-    var k = 'ailab_sid', v = window.localStorage.getItem(k);
-    if (!v){
-      v = 'web-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
-      window.localStorage.setItem(k, v);
-    }
-    return v;
-  } catch (e) { return 'web-anon'; }
-}
+/* ★ P2：sid 一律由服务端在首个 session 事件里给；这里只保存本轮当前会话号。
+   不生成 web- 号、也不写 localStorage（旧键只清理、不续写）。 */
+var AI_SID = null;
+try { window.localStorage.removeItem('ailab_sid'); } catch (e) {}
+function aiSid(){ return AI_SID; }
 function aiQuick(show){
   /* ★ 一开始聊就把"快捷操作"那四张卡收起来（用户反馈：回答下边又出现同样四个按钮 = 重复）。
      空状态才显示它们 —— 它本来就是"不知道问什么时"的入口。 */
@@ -426,6 +442,7 @@ function aiQuick(show){
   if (q) q.style.display = show ? '' : 'none';
 }
 function aiNewChat(){
+  AI_SID = null;                     /* P2：下一条问题交给服务端新建平台会话 */
   try { window.localStorage.removeItem('ailab_sid'); } catch (e) {}
   aiStopTyping();
   var m = document.getElementById('aimsg');
@@ -433,6 +450,138 @@ function aiNewChat(){
   aiQuick(true);                       /* 回到空状态：卡片回来 */
   var el = document.getElementById('aigq');
   if (el){ el.value = ''; el.focus(); }
+}
+/* ── P2 批 1：左侧会话面板（最小功能接线，视觉留给下一批）────────────────────
+   ★ 所有函数对元素做空值保护：面板不在时整块是空操作，不影响老页面。
+   ★ 回放文本一律 textContent / aiEsc，不拿 innerHTML 拼历史原文。 */
+var AISESS_T = null;
+function aiSessQ(){
+  var el = document.getElementById('aisessq');
+  return el ? String(el.value || '') : '';
+}
+function aiSessWhen(ts){
+  /* updated_at 形如 2026-12-09T10:05:00.000002；只取日期与 HH:MM，按本地日分今天/昨天/更早 */
+  var s = String(ts || ''), day = s.slice(0, 10), hm = s.slice(11, 16);
+  var t = new Date(day + 'T00:00:00'), n = new Date();
+  var today = new Date(n.getFullYear(), n.getMonth(), n.getDate());
+  var diff = Math.round((today - t) / 86400000);
+  var group = diff <= 0 ? '今天' : (diff === 1 ? '昨天' : '更早');
+  return {group: group, hm: hm};
+}
+function aiSessMark(){
+  var box = document.getElementById('aisesslist');
+  if (!box || !box.children) return;
+  for (var i = 0; i < box.children.length; i++){
+    var row = box.children[i];
+    if (!row || String(row.className || '').indexOf('aisess-item') !== 0) continue;
+    row.className = 'aisess-item' + (row._sid && row._sid === AI_SID ? ' on' : '');
+  }
+}
+function aiSessRender(sessions){
+  var box = document.getElementById('aisesslist');
+  if (!box) return;
+  box.innerHTML = '';
+  var groups = {'今天': [], '昨天': [], '更早': []};
+  (sessions || []).forEach(function(s){
+    var w = aiSessWhen(s && s.updated_at);
+    groups[w.group].push({s: s || {}, hm: w.hm});
+  });
+  ['今天', '昨天', '更早'].forEach(function(g){
+    if (!groups[g].length) return;
+    var head = document.createElement('div');
+    head.className = 'aisess-group'; head.textContent = g;
+    box.appendChild(head);
+    groups[g].forEach(function(x){
+      var s = x.s;
+      var row = document.createElement('div');
+      row.className = 'aisess-item' + (s.sid && s.sid === AI_SID ? ' on' : '');
+      row._sid = s.sid || '';
+      var main = document.createElement('div'); main.className = 'aisess-main';
+      var title = document.createElement('div'); title.className = 'aisess-title';
+      title.textContent = s.title || s.sid || '会话';
+      title.onclick = function(){ aiSessOpen(s.sid); };
+      var time = document.createElement('div'); time.className = 'aisess-time';
+      time.textContent = x.hm;
+      main.appendChild(title); main.appendChild(time);
+      var acts = document.createElement('div'); acts.className = 'aisess-acts';
+      var rename = document.createElement('button'); rename.type = 'button'; rename.textContent = '改名';
+      rename.onclick = function(e){
+        if (e && e.stopPropagation) e.stopPropagation();
+        aiSessRename(s.sid, s.title || '');
+      };
+      var del = document.createElement('button'); del.type = 'button'; del.textContent = '删';
+      del.onclick = function(e){
+        if (e && e.stopPropagation) e.stopPropagation();
+        aiSessDelete(s.sid);
+      };
+      acts.appendChild(rename); acts.appendChild(del);
+      row.appendChild(main); row.appendChild(acts);
+      box.appendChild(row);
+    });
+  });
+}
+function aiSessLoad(q){
+  var url = '/ai/sessions?limit=100' + (q ? '&q=' + encodeURIComponent(q) : '');
+  return fetch(url)
+    .then(function(r){ if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
+    .then(function(d){ if (d && d.ok) aiSessRender(d.sessions || []); })
+    .catch(function(){});
+}
+function aiSessOpen(sid){
+  if (!sid) return;
+  fetch('/ai/sessions/messages?sid=' + encodeURIComponent(sid))
+    .then(function(r){ if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
+    .then(function(d){
+      if (!d || !d.ok) return;
+      AI_SID = sid;
+      var m = document.getElementById('aimsg');
+      if (m){
+        m.innerHTML = '';
+        (d.messages || []).forEach(function(msg){
+          var el = document.createElement('div');
+          el.className = 'aians ' + (msg.role === 'user' ? 'aiuser' : 'aiassistant');
+          el.textContent = String(msg.text || '');
+          m.appendChild(el);
+        });
+      }
+      aiQuick(false);
+      aiSessMark();
+    }).catch(function(){});
+}
+function aiSessNew(){ aiNewChat(); }
+function aiSessRename(sid, title){
+  var t = window.prompt('新标题', title || '');
+  if (t === null || t === undefined) return;
+  t = String(t).trim();
+  if (!t) return;
+  fetch('/ai/sessions/rename', {method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({sid: sid, title: t})})
+    .then(function(r){ return r.json(); })
+    .then(function(d){ if (d && d.ok) aiSessLoad(aiSessQ()); })
+    .catch(function(){});
+}
+function aiSessDelete(sid){
+  if (!window.confirm('删除这个会话？')) return;
+  fetch('/ai/sessions/delete', {method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({sid: sid})})
+    .then(function(r){ return r.json(); })
+    .then(function(){
+      if (sid === AI_SID) aiNewChat();
+      aiSessLoad(aiSessQ());
+    }).catch(function(){});
+}
+function aiSessBind(){
+  var q = document.getElementById('aisessq');
+  if (q && q.addEventListener){
+    q.addEventListener('input', function(){
+      if (AISESS_T) clearTimeout(AISESS_T);
+      AISESS_T = setTimeout(function(){ AISESS_T = null; aiSessLoad(aiSessQ()); }, 250);
+    });
+  }
+  var n = document.getElementById('aisessnew');
+  if (n && !n.onclick) n.onclick = function(){ aiSessNew(); };
 }
 /* ★ **点发送就清空输入框、焦点还回去** —— 用户 2026-10-16 定的（与其他聊天应用一致）。
    （我先做成了"答完才清"，用户当场纠正：应该是发出去就空。） */
@@ -466,7 +615,9 @@ function aiAsk(){
               + "<div class='aiwhy' id='aiwhy'></div>";
   var box = document.getElementById('aians');
   var got = "", fin = false;
-  fetch('/ai/ask?q=' + encodeURIComponent(q) + '&sid=' + encodeURIComponent(aiSid()))
+  var url = '/ai/ask?q=' + encodeURIComponent(q)
+          + (AI_SID ? ('&sid=' + encodeURIComponent(AI_SID)) : '');
+  fetch(url)
     .then(function(r){
       if (!r.ok || !r.body) throw new Error('HTTP ' + r.status);
       var rd = r.body.getReader(), dec = new TextDecoder(), buf = "";
@@ -491,6 +642,11 @@ function aiAsk(){
                  ★ 不另开元素、也不用手动清理 —— 正文一到 box 就被整段覆盖，
                    所以这里只在"还没吐字"时才写（否则会把已经吐出的半句盖掉）。 */
               if (!got) box.textContent = d.text || "";
+            }
+            else if (ev === 'session'){
+              /* P2：服务端新建平台会话时给 sid。只留在内存里给下一问带上，不展示、不写 localStorage。 */
+              AI_SID = d.sid || AI_SID;
+              aiSessLoad(aiSessQ());
             }
             else if (ev === 'done'){
               fin = true;
@@ -690,6 +846,7 @@ function aiRecCancel(){
   aiRecClose();
 }
 try { aiRecHint(); } catch (e) {}
+try { aiSessBind(); aiSessLoad(''); } catch (e) {}
 """
 
 
@@ -708,6 +865,14 @@ def render_ai_home(root: Path, share_dir) -> bytes:
     #   （不能再"卡片按钮无条件可点、浮层却可能是空串" —— 点下去会静默抛 TypeError）。
     _panel = pick_panel(root)
     body = (
+        # ★ P2：左侧会话面板 + 右侧聊天主区。主区里的 ID/顺序/文案保持原样，只加外壳。
+        f"<div class='aichat'>"
+        f"<aside class='aisessions' id='aisessions'>"
+        f"<div class='aisess-head'><b>会话</b>"
+        f"<button type='button' id='aisessnew'>＋ 新建</button></div>"
+        f"<input id='aisessq' type='search' placeholder='搜索会话…'>"
+        f"<div id='aisesslist'></div></aside>"
+        f"<main class='aimain'>"
         f"<div class='aihero'><h1>{_esc(BRAND)}</h1>"
         f"<p class='sub'>{_esc(SUB)}</p></div>"
         # ★ 助手状态：一行小字，标题与输入框之间（不占导航、不抢注意力）。
@@ -749,8 +914,9 @@ def render_ai_home(root: Path, share_dir) -> bytes:
         f"<button id='aireccancel' type='button' class='btn ghost'>取消</button>"
         f"<button id='airecstop' type='button' class='btn'>结束</button>"
         f"</div></div>"
+        f"</main></div>"
         f"<script>{home_js()}</script>")
-    return shell(root, BRAND, "/neware", body, extra_css=HOME_CSS)
+    return shell(root, BRAND, "/neware", body, extra_css=HOME_CSS + CHAT_P2_CSS)
 
 
 

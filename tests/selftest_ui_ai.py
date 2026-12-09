@@ -560,6 +560,14 @@ def test_home() -> int:
     c.ok("id='aigq'" in home and "请输入您的问题或指令" in home, "有输入框 + 提示语")
     c.ok("id='aisend'" in home and "➤" in home and "border-radius:50%" in home,
          "发送按钮在（圆形 + ➤）")
+    # ★ P2 批 1：左侧会话面板的外壳与关键元素（主区 ID 不许改名，见下面既有断言）
+    for _eid in ("aisessions", "aisessq", "aisessnew", "aisesslist"):
+        c.ok(f"id='{_eid}'" in home, f"★ 左侧会话面板元素 #{_eid} 在", "")
+    c.ok("class='aichat'" in home and "class='aisessions' id='aisessions'" in home
+         and "<main class='aimain'>" in home,
+         "★ 两栏外壳：.aichat 里装 aside 会话栏 + main 主区", "")
+    c.ok(".aichat{display:grid;grid-template-columns:240px 1fr" in home,
+         "★ 两栏布局样式在（240px + 1fr）", "")
     c.ok("快捷操作" in home, "有「快捷操作」区")
     # ★ 顺序（用户 2026-10-16 反馈）：回话区必须**紧挨着输入框**、在"快捷操作"**之前** ——
     #   原来它在四张卡下面，回答看着像卡片的脚注。取值一律在 <body> 之后（CSS 里有同名选择器）。
@@ -3226,6 +3234,7 @@ function boot(frames, opts) {
          不登记就是 null（真浏览器里当然有）。 */
       set: (v) => {
         html = String(v); el._writes += 1;
+        el.children.length = 0;          /* 真 DOM 里重设 innerHTML 会清掉子节点，桩照做 */
         const re = /id='([^']+)'/g; let m;
         while ((m = re.exec(html))) { if (!els[m[1]]) els[m[1]] = makeEl(m[1]); }
       },
@@ -3237,6 +3246,11 @@ function boot(frames, opts) {
   els.aiquick = makeEl('aiquick');
   els.aiconfirm = makeEl('aiconfirm');   /* 待确认条（服务端渲染的空壳） */      /* 服务端渲染的"快捷操作"整块（聊天时收起） */
   els.aisend = makeEl('aisend');
+  /* ---- P2 批 1：左侧会话面板（与 render_ai_home 的 body 同形） ---- */
+  els.aisessions = makeEl('aisessions');
+  els.aisessq = makeEl('aisessq'); els.aisessq.value = '';
+  els.aisesslist = makeEl('aisesslist');
+  els.aisessnew = makeEl('aisessnew');
   /* ---- 语音输入那一组元素（与 render_ai_home 的 body 同形；hidden 是服务端渲染的初值） ---- */
   els.aimic = makeEl('aimic'); els.aimic.hidden = true;
   els.aimichint = makeEl('aimichint'); els.aimichint.hidden = true;
@@ -3258,33 +3272,60 @@ function boot(frames, opts) {
     isSecureContext: !!opts.secure,
     AudioContext: function () {},
     devicePixelRatio: 1,
+    /* P2：改名/删除的交互桩（默认值 = 原标题 / 确认删除） */
+    prompt: (msg, def) => (opts.promptValue !== undefined ? opts.promptValue : def),
+    confirm: () => (opts.confirmValue !== false),
   };
   const nav = { mediaDevices: { getUserMedia: () => thenable({}) } };
   const doc = { getElementById: (id) => els[id] || null, body: {}, createElement: (t) => makeEl('', t) };
+  const asks = [], posts = [];
+  const fetch = (url, opts) => {
+    const u = String(url);
+    opts = opts || {};
+    if (u.indexOf('/ai/ask') === 0) {
+      asks.push(u);
+      const q = frames.slice();
+      return thenable({ ok: true, status: 200, body: { getReader: () => ({ read: () => {
+        marks.push(els.aians ? els.aians.textContent : null);
+        qmarks.push(els.aigq ? els.aigq.value : null);   /* 输入框在每一块之前长什么样 */
+        if (!q.length) return thenable({ done: true });
+        return thenable({ done: false, value: Buffer.from(q.shift(), 'utf8') });
+      } }) } });
+    }
+    /* P2：会话列表 —— 固定 2 条（今天/更早各一条） */
+    if (u.indexOf('/ai/sessions/messages?') === 0) {
+      return thenable({ ok: true, status: 200, json: () => ({ ok: true, messages: [
+        { type: 'msg', role: 'user', text: '旧问题', ts: '2026-12-09T10:00:00.000001' },
+        { type: 'msg', role: 'assistant', text: '旧回答', ts: '2026-12-09T10:00:01.000002' },
+      ] }) });
+    }
+    if (u.indexOf('/ai/sessions?') === 0) {
+      return thenable({ ok: true, status: 200, json: () => ({ ok: true, sessions: [
+        { type: 'meta', sid: 'chat-a', title: '会话甲', device: 'neware_bts_214',
+          created_at: '2026-12-09T10:00:00.000001', updated_at: '2026-12-09T10:05:00.000002' },
+        { type: 'meta', sid: 'chat-b', title: '会话乙', device: 'neware_bts_214',
+          created_at: '2026-12-08T09:00:00.000001', updated_at: '2026-12-08T09:05:00.000002' },
+      ] }) });
+    }
+    if (u.indexOf('/ai/sessions/rename') === 0 || u.indexOf('/ai/sessions/delete') === 0) {
+      posts.push({ url: u, body: opts.body ? String(opts.body) : '' });
+      return thenable({ ok: true, status: 200, json: () => ({ ok: true }) });
+    }
+    /* 退回规则后端那条路（本组用例不该走到它；走到了这里返回一句话，别让桩炸） */
+    return thenable({ ok: true, status: 200, json: () => ({ text: '简版回答', actions: [] }) });
+  };
   const sandbox = {
     window: win, document: doc, console: console, navigator: nav,
     TextDecoder: TextDecoder, JSON: JSON, Date: Date, Math: Math, encodeURIComponent: encodeURIComponent,
     setInterval: () => 0, clearInterval: () => {}, setTimeout: () => 0, clearTimeout: () => {},
-    fetch: (url) => {
-      const u = String(url);
-      if (u.indexOf('/ai/ask') === 0) {
-        const q = frames.slice();
-        return thenable({ ok: true, status: 200, body: { getReader: () => ({ read: () => {
-          marks.push(els.aians ? els.aians.textContent : null);
-          qmarks.push(els.aigq ? els.aigq.value : null);   /* 输入框在每一块之前长什么样 */
-          if (!q.length) return thenable({ done: true });
-          return thenable({ done: false, value: Buffer.from(q.shift(), 'utf8') });
-        } }) } });
-      }
-      /* 退回规则后端那条路（本组用例不该走到它；走到了这里返回一句话，别让桩炸） */
-      return thenable({ ok: true, status: 200, json: () => ({ text: '简版回答', actions: [] }) });
-    },
+    fetch: fetch,
   };
   sandbox.globalThis = sandbox;
   const ctx = vm.createContext(sandbox);
   vm.runInContext(SRC, ctx, { filename: 'home_js_under_test.js' });
   /* ctx 也交出去：桩里要能直接调页面上的函数（如 aiNewChat） */
-  return { els: els, marks: marks, qmarks: qmarks, ctx: ctx, ask: () => ctx.aiAsk() };
+  return { els: els, marks: marks, qmarks: qmarks, ctx: ctx, asks: asks, posts: posts,
+           ask: () => ctx.aiAsk() };
 }
 
 const ev = (name, obj) => 'event: ' + name + '\ndata: ' + JSON.stringify(obj) + '\n\n';
@@ -3339,6 +3380,50 @@ const out = {};
   const e = { key: 'Enter', shiftKey: false, preventDefault: () => { out.enter_prevented = true; } };
   ((h.els.aigq._handlers || {}).keydown || []).forEach((fn) => fn(e));
   out.enter_q_after = h.els.aigq.value;      /* 发出即清空 */
+}
+{ /* ⑨ P2 批 1：sid 生命周期 + 左侧会话列表 / 回放 / 改名 / 删除 */
+  const h = boot([
+    ev('session', { sid: 'chat-test', title: '测试会话' }),
+    ev('delta', { text: '第一答' }),
+    ev('done', { text: '第一答', actions: [] }),
+  ], { promptValue: '新标题' });
+  h.els.aigq.value = '第一问';
+  h.ask();                                 /* 首次：AI_SID 为空，URL 不该带 sid */
+  const first_url = h.asks[0] || '';
+  h.els.aigq.value = '第二问';
+  h.ask();                                 /* session 事件已把 AI_SID 设成 chat-test */
+  const second_url = h.asks[1] || '';
+  h.ctx.aiNewChat();
+  const sid_after_new = h.ctx.aiSid();
+  h.els.aigq.value = '第三问';
+  h.ask();                                 /* 新对话后：URL 又该回到不带 sid */
+  const third_url = h.asks[2] || '';
+  out.sid_life = { first: first_url, second: second_url, third: third_url,
+                   after_new: sid_after_new };
+  /* 列表：session 事件触发 aiSessLoad → 桩返回 2 条 */
+  const list = h.els.aisesslist;
+  let rows = (list.children || []).filter((x) => String(x.className || '').indexOf('aisess-item') === 0);
+  out.sess_list = { count: rows.length,
+                    titles: rows.map((r) => r.children[0].children[0].textContent),
+                    groups: (list.children || []).map((x) => String(x.className || '')) };
+  /* 点第一条标题 → 拉 messages 回放、AI_SID 切到该 sid、列表高亮 */
+  rows[0].children[0].children[0].onclick();
+  out.sess_open = {
+    sid: h.ctx.aiSid(),
+    msgs: (h.els.aimsg.children || []).map((x) => ({ cls: String(x.className || ''),
+                                                      text: x.textContent })),
+    on: rows.map((r) => String(r.className || '').indexOf('on') >= 0),
+  };
+  out.sess_bind = {
+    input_bound: !!((h.els.aisessq._handlers || {}).input || []).length,
+    new_bound: typeof h.els.aisessnew.onclick === 'function',
+  };
+  /* 改名 / 删除：桩记录 POST 的 URL 与 body */
+  h.ctx.aiSessRename('chat-a', '会话甲');
+  out.sess_rename = h.posts.map((p) => p.url + ' ' + p.body);
+  h.ctx.aiSessDelete('chat-a');
+  out.sess_delete = { sid_after: h.ctx.aiSid(),
+                      posts: h.posts.map((p) => p.url + ' ' + p.body) };
 }
 { /* ⑤ 待确认条：有请求就显示（说人话 + 两个按钮），没请求就藏起来 */
   const h = boot([ev('done', { text: '好', actions: [] })]);
@@ -3495,6 +3580,45 @@ def test_home_js_ask_behaviour() -> int:
     c.ok(o["quick_after_new"] == "" and o["msg_after_new"] == "",
          "★ 「开始新对话」把卡片放回来、清掉上一轮回答（回到空状态）",
          "quick=%r msg=%r" % (o["quick_after_new"], o["msg_after_new"]))
+
+    # ---- P2 批 1：sid 生命周期 + 左侧会话面板 ---------------------------------
+    _sl = o["sid_life"]
+    c.ok(_sl["first"].startswith("/ai/ask?q=") and "sid=" not in _sl["first"],
+         "★★ 首次提问的 URL **不带 sid**（服务端新建平台会话）", _sl["first"][:180])
+    c.ok("sid=chat-test" in _sl["second"],
+         "★ 收到 session 事件后再问：URL 带上同一个 sid", _sl["second"][:180])
+    c.ok(_sl["after_new"] is None,
+         "★ aiNewChat() 把内存里的 AI_SID 清掉（不写 localStorage）", repr(_sl["after_new"]))
+    c.ok(_sl["third"].startswith("/ai/ask?q=") and "sid=" not in _sl["third"],
+         "★ aiNewChat() 后再问：URL 又不带 sid", _sl["third"][:180])
+    _ls = o["sess_list"]
+    c.ok(_ls["count"] == 2 and _ls["titles"] == ["会话甲", "会话乙"],
+         "★ aiSessLoad 把 2 条历史会话渲染进 #aisesslist（标题正确）",
+         json.dumps(_ls, ensure_ascii=False))
+    c.ok("aisess-group" in _ls["groups"],
+         "★ 列表按今天/昨天/更早分组（组头已渲染）", str(_ls["groups"]))
+    _op = o["sess_open"]
+    _texts = [m["text"] for m in _op["msgs"]]
+    _clses = [m["cls"] for m in _op["msgs"]]
+    c.ok(_op["sid"] == "chat-a",
+         "★ 点击会话标题后 AI_SID 切到该会话", repr(_op["sid"]))
+    c.ok(_texts == ["旧问题", "旧回答"]
+         and any("aiuser" in x for x in _clses)
+         and any("aiassistant" in x for x in _clses),
+         "★ 回放：user / assistant 两种 class 的消息都进了 #aimsg",
+         json.dumps(_op["msgs"], ensure_ascii=False))
+    c.ok(_op["on"] == [True, False],
+         "★ 当前会话在列表里高亮 .on（其余不高亮）", str(_op["on"]))
+    c.ok(o["sess_bind"]["input_bound"] and o["sess_bind"]["new_bound"],
+         "★ 搜索框 input 事件与「＋ 新建」按钮都已接线", json.dumps(o["sess_bind"]))
+    c.ok(any("/ai/sessions/rename" in x and '"sid":"chat-a"' in x and "新标题" in x
+             for x in o["sess_rename"]),
+         "★ 改名 POST 收到正确的 sid 与新标题", str(o["sess_rename"]))
+    _dl = o["sess_delete"]
+    c.ok(any("/ai/sessions/delete" in x and '"sid":"chat-a"' in x for x in _dl["posts"]),
+         "★ 删除 POST 收到正确的 sid", str(_dl["posts"]))
+    c.ok(_dl["sid_after"] is None,
+         "★ 删除当前会话后 AI_SID 清空", repr(_dl["sid_after"]))
     return c.report()
 
 
