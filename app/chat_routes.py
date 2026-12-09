@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import uuid
 import wave
 from datetime import datetime
 from pathlib import Path
@@ -20,6 +21,7 @@ from pathlib import Path
 import paths
 import agent_client
 import agent_health
+import agent_trace
 import chat_sessions
 import ui_ai
 from dataset_info import page
@@ -37,6 +39,7 @@ ASR_WAIT_S = 10                 # 等锁上限：等不到就回 503「忙」，
 CHAT_BODY_LIMIT = 64 * 1024    # 会话接口的 POST 体上限（64KB）
 
 _CHAT_SAVE_WARNED = False
+_TOOL_SAVE_WARNED = False
 
 AGENT_HEALTH_BASE = (os.environ.get("AGENT_HEALTH_BASE", "").strip()
                      or agent_health.DEFAULT_BASE)
@@ -176,8 +179,22 @@ def _warn_chat_save(exc: BaseException) -> None:
     print(f"[WARN] 会话历史落盘失败（这一轮不记历史，回答照常）："
           f"{type(exc).__name__}: {exc}", file=sys.stderr)
 
+def _warn_tool_save(exc: BaseException) -> None:
+    """工具旁路落盘失败：同样每个进程只喊一次，**绝不打断回答**。"""
+    global _TOOL_SAVE_WARNED
+    if _TOOL_SAVE_WARNED:
+        return
+    _TOOL_SAVE_WARNED = True
+    print(f"[WARN] 工具留痕落盘失败（这一轮不记留痕，回答照常）："
+          f"{type(exc).__name__}: {exc}", file=sys.stderr)
+
 def ai_ask_events(text: str, session_id: str = "", store=None, device: str = "",
                   on_session=None):
+    # ★ 一轮 = 一个 turn_id（时间 + uuid 短串）：旁路与 trace 靠它把"这一问的
+    #   工具调用 / 最终回答"串起来（同一秒内两次提问也不会撞）。
+    turn_id = datetime.now().strftime("%Y%m%d%H%M%S") + "-" + uuid.uuid4().hex[:8]
+    tools_used = 0
+    tool_outputs: list = []          # 批 3 的 Guard 要拿它核对数字（这里只收集）
     meta: dict | None = None
     wanted = (session_id or "").strip()
     kind = chat_sessions.classify_sid(wanted)
@@ -224,17 +241,39 @@ def ai_ask_events(text: str, session_id: str = "", store=None, device: str = "",
             yield ("delta", {"text": ev[1]})
         elif ev[0] == "tool":
             yield ("status", {"text": ev[1]})
+        elif ev[0] == "tool_call":
+            # ★ 一次工具调用的**结构化记账**（批 2）：只写旁路 + trace，**不转发给界面**
+            #   （界面仍只看上面那条 `("tool", 话术)`；参数/返回值不外流）。
+            info = ev[1] if len(ev) > 1 and isinstance(ev[1], dict) else {}
+            tools_used += 1
+            tool_outputs.append(info.get("output"))
+            # 平台会话（有 meta）才落旁路；旧 `web-…` 会话没有平台文件，只进 trace。
+            if store is not None and meta is not None:
+                try:
+                    store.append_tool(meta["sid"], agent_trace.build_tool_record(
+                        info, meta["sid"], turn_id))
+                except Exception as exc:          # noqa: BLE001 —— 留痕失败绝不掐断回答
+                    _warn_tool_save(exc)
+            agent_trace.write_tool(None, agent_sid, turn_id, info)
         elif ev[0] == "done":
             # ★ 先落盘**原文**，再 yield 给前端（actions 是界面附加的，不属于回答正文）
             _save("assistant", ev[1])
+            # ★ trace 记账：先落 assistant，再记"这一轮答完"（tools_used 是事件数）。
+            agent_trace.write_turn(None, agent_sid, turn_id, tools_used=tools_used,
+                                   guard_result=None, kind="answer")
             # ★ 指路按钮**只给回答里真提到的那几条**（`actions_for_text`）——
             #   原来是"无条件给全部四条"，于是回答下面又冒出四个按钮、和页面上
             #   "快捷操作"那四张卡重复（用户 2026-10-16 指出）。答完就没下文的那种
             #   （"10-1 跑了 104 圈"）一条都不给。
-            yield ("done", {"text": ev[1], "actions": ui_ai.actions_for_text(ev[1])})
+            yield ("done", {"text": ev[1], "actions": ui_ai.actions_for_text(ev[1]),
+                            "tools_used": tools_used,
+                            "no_tool_call": tools_used == 0})
         else:
             # 失败也要留痕：历史里写清是哪一类错误，别让这一问凭空消失
             _save("assistant", f"[回答失败] {ev[1]}: {ev[2]}")
+            # error 也是一轮结束：trace 记 answer 行（tools_used 照样带上）。
+            agent_trace.write_turn(None, agent_sid, turn_id, tools_used=tools_used,
+                                   guard_result=None, kind="answer")
             yield ("error", {"code": ev[1], "message": ev[2]})
 
 def agent_health_snapshot(deep: bool = False) -> dict:

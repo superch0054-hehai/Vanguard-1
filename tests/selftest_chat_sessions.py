@@ -26,6 +26,7 @@ from unittest import mock
 
 from _bootstrap import ROOT, TEST_DIR, TMP  # noqa: E402
 
+import agent_trace      # noqa: E402
 import chat_sessions  # noqa: E402
 import console          # noqa: E402
 
@@ -188,6 +189,80 @@ def test_rename(c: Checker) -> None:
     long_title = "题" * 80
     got2 = store.rename(meta["sid"], long_title)
     c.eq(got2["title"], long_title[:60] + "…", "rename 标题同样截 60 字")
+
+
+def test_tool_sidecar(c: Checker) -> None:
+    """批 2：工具旁路（`<sid>.tools.jsonl`）—— 只追加、主会话一字不动、删除跟着走。"""
+    root = fresh("tools")
+    store = chat_sessions.ChatStore(root, clock=TickClock())
+    meta = store.create("工具留痕")
+    sid = meta["sid"]
+    store.append(sid, "user", "问")
+    store.append(sid, "assistant", "答")
+    main_path = root / (sid + ".jsonl")
+    before = main_path.read_bytes()
+
+    rec1 = {"type": "tool", "ts": "t1", "tool": "lab_cell_summary",
+            "args": {"channel": "10-2"}, "ok": True,
+            "output_excerpt": "容量保持率 83.32%"}
+    rec2 = {"type": "tool", "ts": "t2", "tool": "lab_list_datasets",
+            "args": {}, "ok": False, "output_excerpt": ""}
+    c.ok(store.append_tool(sid, rec1) is True, "append_tool 写入成功")
+    store.append_tool(sid, rec2)
+    sidecar = root / (sid + ".tools.jsonl")
+    c.ok(sidecar.is_file(), "★ 旁路文件 <sid>.tools.jsonl 已生成")
+    c.eq(store.tools(sid), [rec1, rec2], "tools() 按写入顺序读回两条")
+    c.eq([(m["role"], m["text"]) for m in store.messages(sid)],
+         [("user", "问"), ("assistant", "答")],
+         "★ 主会话 messages 仍只有 user/assistant")
+    c.eq(main_path.read_bytes(), before, "★ 写旁路不改主 JSONL 一个字节")
+    c.ok(all(json.loads(line).get("type") in ("meta", "msg")
+             for line in main_path.read_text(encoding="utf-8").splitlines()
+             if line.strip()),
+         "主 JSONL 里没有混进 tool 记录")
+
+    # 坏行（不是 JSON / 不是对象）跳过，正常记录顺序不变
+    with open(sidecar, "ab") as f:
+        f.write(b"not json\n[1,2]\n")
+    c.eq([r.get("tool") for r in store.tools(sid)],
+         ["lab_cell_summary", "lab_list_datasets"],
+         "★ 坏行 / 非对象行跳过，正常记录顺序不变")
+
+    # 非法 sid（路径穿越 / 平台号形态不对 / 旧号）一律拒绝，绝不拼路径
+    for bad_sid in ("../../etc/passwd", "chat-../../x", "web-abc123", "chat-ABCDEF12"):
+        rejected = False
+        try:
+            store.append_tool(bad_sid, rec1)
+        except ValueError:
+            rejected = True
+        c.ok(rejected, f"★ append_tool 拒绝非法 sid：{bad_sid}")
+        rejected = False
+        try:
+            store.tools(bad_sid)
+        except ValueError:
+            rejected = True
+        c.ok(rejected, f"★ tools 拒绝非法 sid：{bad_sid}")
+    non_dict = False
+    try:
+        store.append_tool(sid, ["不是对象"])
+    except ValueError:
+        non_dict = True
+    c.ok(non_dict, "append_tool 拒绝非对象记录（不猜）")
+
+    c.eq(store.tools("chat-" + "0" * 32), [],
+         "不存在的会话旁路 → 空列表（不抛）")
+
+    c.ok(store.delete(sid) is True, "delete 返回 True")
+    c.ok(not main_path.exists(), "主文件已删")
+    c.ok(not sidecar.exists(), "★ 旁路随会话一起删")
+    c.ok(store.delete(sid) is False, "重复删除 → False（不抛）")
+
+    # 主文件不在了、旁路是孤儿：delete 仍清掉它（不报错），返回值照旧是 False
+    ghost = "chat-" + "a" * 32
+    ghost_tools = root / (ghost + ".tools.jsonl")
+    ghost_tools.write_text("{}\n", encoding="utf-8")
+    c.ok(store.delete(ghost) is False, "主文件不存在 → False")
+    c.ok(not ghost_tools.exists(), "★ 孤儿旁路也一并清掉")
 
 
 def test_delete(c: Checker) -> None:
@@ -545,23 +620,28 @@ def main() -> int:
     if BASE.exists():
         shutil.rmtree(BASE, ignore_errors=True)
     BASE.mkdir(parents=True, exist_ok=True)
+    trace_dir = TMP / "chat_sessions_trace"
+    shutil.rmtree(trace_dir, ignore_errors=True)
 
     c = Checker()
-    for title, fn in [
-        ("create：sid / 第一行 / 标题截断", test_create),
-        ("append：顺序 / updated_at / 正文截断", test_append),
-        ("list：倒序 / 只读第一行", test_list),
-        ("rename：标题变、消息一条不少", test_rename),
-        ("delete：文件没了、列表不含", test_delete),
-        ("坏行容忍", test_bad_lines),
-        ("并发追加 2×50", test_concurrent),
-        ("ensure：新建 / 沿用 / 非法 sid", test_ensure),
-        ("/ai/ask 落盘", test_ai_ask_persist),
-        ("HTTP 五个接口", test_http_routes),
-    ]:
-        print(BAR)
-        print(title)
-        fn(c)
+    # ★ trace 的默认目录指向 tmp：这套测试里 /ai/ask 会写 trace，别污染 runtime/logs/agent。
+    with mock.patch.object(agent_trace, "_default_log_dir", lambda: trace_dir):
+        for title, fn in [
+            ("create：sid / 第一行 / 标题截断", test_create),
+            ("append：顺序 / updated_at / 正文截断", test_append),
+            ("list：倒序 / 只读第一行", test_list),
+            ("rename：标题变、消息一条不少", test_rename),
+            ("delete：文件没了、列表不含", test_delete),
+            ("工具旁路：写入 / 坏行 / 删除", test_tool_sidecar),
+            ("坏行容忍", test_bad_lines),
+            ("并发追加 2×50", test_concurrent),
+            ("ensure：新建 / 沿用 / 非法 sid", test_ensure),
+            ("/ai/ask 落盘", test_ai_ask_persist),
+            ("HTTP 五个接口", test_http_routes),
+        ]:
+            print(BAR)
+            print(title)
+            fn(c)
     return c.report()
 
 

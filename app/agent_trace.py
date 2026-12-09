@@ -25,6 +25,16 @@ import paths
 _DATASET_ID_RE = re.compile(r"dataset_id=([^\s｜]+)")
 _WARNED = False
 
+# 旁路里允许留下的**参数白名单**：只放查询/定位用的领域键；整段参数（含自由文本、
+# 现场路径）一律不落盘。键名与各工具 schema 对齐（batch 2/6）。
+TOOL_ARG_KEYS = (
+    "channel", "testid", "dataset_id", "instrument",
+    "from_cycle", "to_cycle", "limit", "since", "until",
+    "kind", "scope", "query",
+    "ch_a", "ch_b", "ch_c", "ch_d",
+)
+EXCERPT_LIMIT = 500
+
 
 def digest_args(args) -> str:
     """参数的**稳定指纹**：canonical JSON（键排序、紧凑分隔、保留中文）的 sha256 前 16 位。
@@ -69,6 +79,48 @@ def dataset_ids_from_output(output) -> list[str]:
     return seen
 
 
+def _args_for_digest(info: dict):
+    """指纹用的参数：优先解析后的 `args`；解析失败退回原始字符串（别都撞 null）。"""
+    args = info.get("args")
+    if args is None and info.get("args_raw"):
+        args = info.get("args_raw")
+    return args
+
+
+def filter_tool_args(args) -> dict:
+    """只保留旁路白名单键（`TOOL_ARG_KEYS`）；不是 dict / 没有白名单键 → 空对象。"""
+    if not isinstance(args, dict):
+        return {}
+    return {key: args[key] for key in TOOL_ARG_KEYS if key in args}
+
+
+def build_tool_record(info: dict, session_id: str = "", turn_id: str = "",
+                      ts: str | None = None) -> dict:
+    """拼出**侧写（旁路）**的一行脱敏工具记录 —— 给用户回看的 `*.tools.jsonl`。
+
+    与 `write_tool`（跨会话 trace）共用 `_now/digest_args/dataset_ids_from_output`，
+    但这里的重点是**可读**：参数只留白名单键，返回只留前 500 字摘要。
+    `args_digest` 仍按完整参数算（与 trace 同口径，便于两边对上是同一次调用）。
+    """
+    info = info if isinstance(info, dict) else {}
+    output_text = _output_text(info.get("output"))
+    return {
+        "type": "tool",
+        "ts": ts or _now(),
+        "session_id": str(session_id or ""),
+        "turn_id": str(turn_id or ""),
+        "tool": str(info.get("tool") or ""),
+        "args": filter_tool_args(info.get("args")),
+        "args_digest": digest_args(_args_for_digest(info)),
+        "ok": bool(info.get("ok")),
+        "output_chars": len(output_text),
+        "output_excerpt": output_text[:EXCERPT_LIMIT],
+        "dataset_ids": dataset_ids_from_output(info.get("output")),
+        "dataset_version": info.get("dataset_version") or None,
+        "data_fingerprint": info.get("data_fingerprint") or None,
+    }
+
+
 def _append(log_dir, payload: dict) -> None:
     """按天追加一行 JSONL；任何异常吞掉（目录/写失败只喊一次）。"""
     global _WARNED
@@ -98,10 +150,8 @@ def write_tool(log_dir=None, session_id: str = "", turn_id: str = "",
     ★ 完整 args/output 不落盘：参数只留 16 位指纹，返回只从文本里提 dataset_id。
     """
     info = info if isinstance(info, dict) else {}
-    args = info.get("args")
     # 参数解析失败（args=None）时退回原始字符串做指纹：否则所有坏参数都撞同一个 null。
-    if args is None and info.get("args_raw"):
-        args = info.get("args_raw")
+    args = _args_for_digest(info)
     payload = {
         "ts": _now(),
         "session_id": str(session_id or ""),
@@ -118,16 +168,17 @@ def write_tool(log_dir=None, session_id: str = "", turn_id: str = "",
 
 
 def write_turn(log_dir=None, session_id: str = "", turn_id: str = "",
-               tools_used: int = 0, guard_result=None) -> None:
-    """记**一轮回答**（一行 `kind="answer"`）；Guard 在批 3 接，这里先留参数。
+               tools_used: int = 0, guard_result=None, kind: str = "answer") -> None:
+    """记**一轮回答**（默认一行 `kind="answer"`）；Guard 在批 3 接，这里先留参数。
 
     `guard_result` 原样落盘（只观察的结论）；`tools_used` 是本轮 `tool_call` 事件数。
+    `kind` 允许调用方显式写 `answer`（保留默认，将来若要区分"中断/失败"可扩展）。
     """
     payload = {
         "ts": _now(),
         "session_id": str(session_id or ""),
         "turn_id": str(turn_id or ""),
-        "kind": "answer",
+        "kind": str(kind or "answer"),
         "tools_used": int(tools_used or 0),
         "guard_result": guard_result,
     }

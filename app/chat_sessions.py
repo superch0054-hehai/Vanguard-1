@@ -10,6 +10,9 @@
     第 1 行  {"type":"meta","sid","title","device","created_at","updated_at"}
     之后每行 {"type":"msg","role":"user|assistant","text","ts"}
 
+另有**工具旁路** `<sid>.tools.jsonl`（一行一条 `type=tool` 的脱敏记录）：
+它只是留痕，不进 `messages()`，删除会话时跟着主文件一起 unlink。
+
 设计要点：
 · sid **一律由服务端发**（`chat-<uuid4 hex>`；`web-` 前缀是 agent 侧自己的会话号，别混用）。
   只接受调用方回传的旧 sid；文件名只用校验过的 sid，拒绝路径穿越。
@@ -134,6 +137,13 @@ class ChatStore:
 
     def _path(self, sid: str) -> Path:
         return self.root / (self._check_sid(sid) + ".jsonl")
+
+    def _tool_path(self, sid: str) -> Path:
+        """工具旁路：`<sid>.tools.jsonl` 与主会话**分开**，主 JSONL 一条工具记录都不放。
+
+        ★ 文件名同样只由校验过的 sid 拼出来 —— 旁路也绝不允许路径穿越。
+        """
+        return self.root / (self._check_sid(sid) + ".tools.jsonl")
 
     @staticmethod
     def _first_line_bytes(path: Path) -> bytes:
@@ -267,6 +277,51 @@ class ChatStore:
             self._touch_meta_locked(path, meta)
             return meta
 
+    def append_tool(self, sid: str, record: dict) -> bool:
+        """追加一条**工具留痕**到旁路（一行一条，UTF-8）；主会话 JSONL 一字不动。
+
+        旁路是给用户回看的脱敏行（字段由 `agent_trace.build_tool_record` 生成）；
+        调用方保证 sid 来自已有会话。坏 record（不是 JSON 对象）直接 ValueError，
+        不做猜测式修补 —— 猜出来的“留痕”比没有更糟。
+        """
+        if not isinstance(record, dict):
+            raise ValueError("工具记录必须是 JSON 对象")
+        path = self._tool_path(sid)
+        line = _json_line(record)
+        self._ensure_root()
+        # 与 append 相同的写法：O_APPEND 一次写一行，两个线程不会交错。
+        fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
+        try:
+            os.write(fd, line)
+        finally:
+            os.close(fd)
+        return True
+
+    def tools(self, sid: str) -> list[dict]:
+        """该会话的**全部工具留痕**（顺序 = 文件顺序）；坏行跳过，不抛。
+
+        只读旁路，不碰主 JSONL；`tools()` 不参与历史的 `messages()` 契约。
+        """
+        path = self._tool_path(sid)
+        out: list[dict] = []
+        try:
+            with open(path, "r", encoding="utf-8", errors="replace") as f:
+                for line in f:
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        rec = json.loads(line)
+                    except (json.JSONDecodeError, TypeError, ValueError):
+                        continue
+                    if isinstance(rec, dict):
+                        out.append(rec)
+        except FileNotFoundError:
+            return []
+        except OSError:
+            return []
+        return out
+
     def list(self, limit: int = 500) -> list[dict]:
         """列出会话（updated_at 倒序，最多 500 条）；**每个文件只读第一行**。"""
         try:
@@ -300,14 +355,25 @@ class ChatStore:
             return meta
 
     def delete(self, sid: str) -> bool:
-        """删会话（unlink）；不存在返回 False。"""
+        """删会话（unlink）并**同时删掉工具旁路**；主文件不存在返回 False。
+
+        旁路可能比主文件先/后落盘；删会话时不论主文件在不在都尝试清掉它，
+        免得留下一份没有会话归属的孤儿记录（不存在不报错）。
+        """
         path = self._path(sid)
+        tool_path = self._tool_path(sid)
         with self._lock:
             try:
                 path.unlink()
             except FileNotFoundError:
-                return False
-            return True
+                ok = False
+            else:
+                ok = True
+            try:
+                tool_path.unlink()
+            except FileNotFoundError:
+                pass
+            return ok
 
     def messages(self, sid: str) -> list[dict]:
         """该会话的全部 msg 行（顺序 = 文件顺序）；坏行跳过，不抛。"""

@@ -2032,28 +2032,56 @@ def test_agent_client() -> int:
 
 
 def test_ai_ask_route() -> int:
-    """`/ai/ask` 端到端：真 SSE（chunked）+ 三种事件；假 agent 摆在另一个端口上。
+    """`/ai/ask` 端到端：真 SSE（chunked）+ 工具留痕 / 零调用 / 旧号 / 错误路径。
 
     ★ 用**真的 HTTP**（chunked 编码、逐帧写出）而不是直接调生成器 ——
       "能不能真流式"取决于传输层，这一层出错是看不出来的。
+    ★ 批 2：completed 调用 + plugin_call_output 必须被 chat_routes 的 `tool_call`
+      分支接住（不能再落进 else 当 error）—— 旁路写 1 行、trace 写 tool+answer 两行；
+      纯文本流则 `tools_used=0/no_tool_call=true` 且不产生旁路。
     """
     c = Checker()
-    print(BAR); print("㉝ /ai/ask：真流式问答（假 agent 端到端）"); print(BAR)
+    print(BAR); print("㉝ /ai/ask：真流式问答（假 agent 端到端 + 工具留痕）"); print(BAR)
     import threading
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
     import agent_client as A
 
-    frames = [
-        # 真机同形（见 agent_client 模块头）：先来一帧没有 data 的"开始了"。
-        # ⚠ 批 1 的 agent_client 会给 completed 调用发 `tool_call`，而 chat_routes 的
-        #   tool_call 分支属于批 2 —— 这条路由用例只验 status 转发，所以只放"开始了"
-        #   （它本来就不带 data、不产生调用）；名字→话术的覆盖在 test_agent_client 里。
-        {"object": "message", "type": "plugin_call", "role": "assistant",
-         "status": "in_progress", "content": []},
-        {"object": "content", "type": "text", "delta": True, "text": "我是"},
-        {"object": "content", "type": "text", "delta": True, "text": "电池平台的助手"},
-        {"object": "response", "status": "completed"},
-    ]
+    # 假 agent 的帧表：每个请求前换一次（请求是串行的，不会打架）。
+    frames: list[dict] = []
+    chat_dir = DATA.resolve().parent / "chat_sessions"
+    logs_dir = (TMP / "ui_ai_agent_logs").resolve()
+    logs_err = (TMP / "ui_ai_agent_logs_err").resolve()
+    shutil.rmtree(logs_dir, ignore_errors=True)
+    shutil.rmtree(logs_err, ignore_errors=True)
+
+    def _pc_call(name: str, out=None) -> dict:
+        """真机同形的 plugin_call / plugin_call_output 帧。"""
+        if out is not None:
+            return {"object": "message", "type": "plugin_call_output", "role": "tool",
+                    "status": "completed",
+                    "content": [{"type": "data", "data": {"name": name, "output": out}}]}
+        return {"object": "message", "type": "plugin_call", "role": "assistant",
+                "status": "completed",
+                "content": [{"type": "data",
+                             "data": {"name": name,
+                                      "arguments": "{\"channel\": \"10-2\"}"}}]}
+
+    def _trace_rows(log_root: Path) -> list[dict]:
+        """读该日志目录下所有 agent trace 行（目录可能还没建 → 空）。"""
+        rows: list[dict] = []
+        for p in sorted((Path(log_root) / "agent").glob("*.jsonl")):
+            for line in p.read_text(encoding="utf-8").splitlines():
+                if line.strip():
+                    rows.append(json.loads(line))
+        return rows
+
+    def _make_session(base: str, question: str) -> str:
+        req = urllib.request.Request(
+            base + "/ai/sessions",
+            data=json.dumps({"question": question}).encode("utf-8"),
+            headers={"Content-Type": "application/json"}, method="POST")
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            return json.loads(resp.read().decode("utf-8"))["sid"]
 
     class FakeAgent(BaseHTTPRequestHandler):
         def log_message(self, *a): pass
@@ -2064,7 +2092,7 @@ def test_ai_ask_route() -> int:
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
             self.end_headers()
-            for f in frames:
+            for f in list(frames):
                 self.wfile.write(("data: " + json.dumps(f, ensure_ascii=False) + chr(10) + chr(10)).encode())
                 self.wfile.flush()
 
@@ -2074,12 +2102,28 @@ def test_ai_ask_route() -> int:
     old_base = A.AGENT_BASE
     A.AGENT_BASE = f"http://127.0.0.1:{port}"
     cport = free_port()
-    proc = start_server(cport, env={"AGENT_BASE": A.AGENT_BASE})   # 控制台是子进程，env 传进去
+    # ★ BATTERYLAB_LOGS_DIR 指到 tmp：trace 的断言只看这次运行写出的行，不污染 runtime/logs。
+    proc = start_server(cport, env={"AGENT_BASE": A.AGENT_BASE,
+                                    "BATTERYLAB_LOGS_DIR": str(logs_dir)})
     base = f"http://127.0.0.1:{cport}"
     try:
         if not wait_up(base):
             c.ok(False, "控制台起不来"); return c.report()
-        with urllib.request.urlopen(base + "/ai/ask?q=" + urllib.parse.quote("你是谁") + "&sid=t1",
+
+        # ---- ① 平台会话 + 一次工具调用：SSE 照旧、done 带记账、旁路/trace 各就位 ----
+        sid_a = _make_session(base, "你是谁")
+        frames[:] = [
+            # 真机同形：先来一帧没有 data 的"开始了"（不产生调用），再来 completed。
+            {"object": "message", "type": "plugin_call", "role": "assistant",
+             "status": "in_progress", "content": []},
+            _pc_call("lab-actions__lab_cell_summary"),
+            _pc_call("lab-actions__lab_cell_summary", out="容量保持率 83.32%"),
+            {"object": "content", "type": "text", "delta": True, "text": "我是"},
+            {"object": "content", "type": "text", "delta": True, "text": "电池平台的助手"},
+            {"object": "response", "status": "completed"},
+        ]
+        with urllib.request.urlopen(base + "/ai/ask?q=" + urllib.parse.quote("你是谁")
+                                    + "&sid=" + urllib.parse.quote(sid_a),
                                     timeout=30) as r:
             raw = r.read().decode("utf-8", "replace")
             c.ok(r.headers.get("Content-Type", "").startswith("text/event-stream"),
@@ -2090,10 +2134,15 @@ def test_ai_ask_route() -> int:
         c.ok("event: delta" in raw and '"text": "我是"' in raw, "★ 逐字片段原样转出来", raw[:120])
         c.ok("event: status" in raw and A.TOOL_SAY_FALLBACK in raw,
              "★ 它去查数据 → 先来一条 status（界面上说「正在查…」，不是空等）", raw[:160])
+        c.ok("正在查这颗电芯的数据…" in raw,
+             "★ completed 调用把 status 换成准绳话术（工具名已登记）", raw[:200])
         c.ok(raw.index("event: status") < raw.index("event: delta"),
              "★ status 在正文之前（正文一到就把这句盖掉）", "")
-        c.ok('"channel"' not in raw and "10-2" not in raw.split("event: delta")[0],
-             "★ status 里不带工具参数（现场信息不外流）", raw.split("event: delta")[0][:120])
+        _before_delta = raw.split("event: delta")[0]
+        c.ok('"channel"' not in _before_delta and "10-2" not in _before_delta,
+             "★ status 里不带工具参数（现场信息不外流）", _before_delta[:120])
+        c.ok("event: tool_call" not in raw,
+             "★ tool_call 只做内部记账，不转发给界面（界面仍只有 status/delta/done）")
         c.ok("event: done" in raw, "★ 有 done 事件")
         _done = json.loads(raw.split("event: done")[1].split("data: ", 1)[1].split(chr(10))[0])
         c.ok(_done["text"] == "我是电池平台的助手", "★ done 里是整段回答", str(_done)[:80])
@@ -2104,11 +2153,107 @@ def test_ai_ask_route() -> int:
         c.ok(_ids == [], "★ 答完就没下文的 → 不给指路按钮（不再是重复的四条）", str(_ids))
         c.ok(all(a["id"] in [x["id"] for x in ui_ai.ACTIONS] for a in _done["actions"]),
              "★ 动作永远是**我们自己的**指路动作（agent 决定不了）", str(_ids))
-        # agent 挂了 → 前端能据此降级。
+        c.ok(_done.get("tools_used") == 1 and _done.get("no_tool_call") is False,
+             "★ done 带 tools_used=1 / no_tool_call=false（批 2 零调用标记）", str(_done)[:160])
+
+        # 旁路 1 行（脱敏字段齐全、参数只留白名单、返回只留摘要）
+        sidecar = chat_dir / (sid_a + ".tools.jsonl")
+        c.ok(sidecar.is_file(), "★ 平台会话写了工具旁路", str(sidecar))
+        _tool_rows = ([json.loads(x) for x in sidecar.read_text(encoding="utf-8").splitlines()
+                       if x.strip()] if sidecar.is_file() else [])
+        c.ok(len(_tool_rows) == 1, "旁路恰好 1 条", str(len(_tool_rows)))
+        _rec = _tool_rows[0] if _tool_rows else {}
+        c.ok(set(_rec) == {"type", "ts", "session_id", "turn_id", "tool", "args",
+                           "args_digest", "ok", "output_chars", "output_excerpt",
+                           "dataset_ids", "dataset_version", "data_fingerprint"},
+             "★ 旁路字段齐全（type/tool/args/摘要/数据集指纹）", str(sorted(_rec)))
+        c.ok(_rec.get("type") == "tool" and _rec.get("tool") == "lab_cell_summary"
+             and _rec.get("args") == {"channel": "10-2"} and _rec.get("ok") is True,
+             "★ 旁路：类型/工具名/白名单参数/ok 都对", str(_rec)[:180])
+        c.ok(_rec.get("output_chars") == len("容量保持率 83.32%")
+             and _rec.get("output_excerpt") == "容量保持率 83.32%",
+             "★ 旁路只留返回摘要（output_chars + ≤500 字 excerpt）", str(_rec)[:180])
+        c.ok(_rec.get("dataset_ids") == [] and _rec.get("dataset_version") is None
+             and _rec.get("data_fingerprint") is None,
+             "★ 取不到 dataset_* 就写空/null，不编", str(_rec)[:180])
+        c.ok(_rec.get("session_id") == sid_a and bool(_rec.get("turn_id")),
+             "★ 旁路带会话号与 turn_id", str(_rec)[:180])
+
+        # 主会话仍只有 user/assistant（旁路不混进历史）
+        _main = [json.loads(x) for x in (chat_dir / (sid_a + ".jsonl"))
+                 .read_text(encoding="utf-8").splitlines() if x.strip()]
+        _pairs = [(m.get("role"), m.get("text")) for m in _main if m.get("type") == "msg"]
+        c.ok(_pairs == [("user", "你是谁"), ("assistant", "我是电池平台的助手")],
+             "★ 主 JSONL 仍只有 user/assistant 两条", str(_pairs))
+        c.ok(all(m.get("type") in ("meta", "msg") for m in _main),
+             "★ 主 JSONL 没有混进工具记录")
+
+        # trace：一次 tool + 一次 answer，turn_id 对得上，不存完整返回
+        _rows_a = [row for row in _trace_rows(logs_dir) if row.get("session_id") == sid_a]
+        c.ok([row.get("kind") for row in _rows_a] == ["tool", "answer"],
+             "★ trace 有 tool + answer 两行（顺序：调用在前）", str(_rows_a)[:200])
+        _trow = _rows_a[0] if _rows_a else {}
+        _arow = _rows_a[1] if len(_rows_a) > 1 else {}
+        c.ok(_trow.get("tool") == "lab_cell_summary"
+             and _trow.get("args_digest") == _rec.get("args_digest")
+             and _trow.get("turn_id") == _rec.get("turn_id"),
+             "★ trace tool 行与旁路同一次调用（args_digest / turn_id 一致）", str(_trow)[:200])
+        c.ok(_trow.get("ok") is True and _trow.get("dataset_ids") == []
+             and _trow.get("dataset_version") is None and _trow.get("data_fingerprint") is None,
+             "★ trace tool 行字段正确（取不到 dataset_* 写 null）", str(_trow)[:200])
+        c.ok(_arow.get("tools_used") == 1 and _arow.get("guard_result") is None
+             and _arow.get("turn_id") == _rec.get("turn_id"),
+             "★ trace answer 行：tools_used=1、guard 未接（null）、turn_id 一致",
+             str(_arow)[:200])
+        c.ok("83.32" not in json.dumps(_rows_a, ensure_ascii=False),
+             "★ trace 不存完整返回（摘要只在旁路里）")
+
+        # ---- ② 零调用：普通文本流 → tools_used=0 / no_tool_call=true、旁路为空 ----
+        sid_b = _make_session(base, "零调用")
+        frames[:] = [
+            {"object": "content", "type": "text", "delta": True, "text": "你好"},
+            {"object": "response", "status": "completed"},
+        ]
+        with urllib.request.urlopen(base + "/ai/ask?q=" + urllib.parse.quote("你好")
+                                    + "&sid=" + urllib.parse.quote(sid_b),
+                                    timeout=30) as rb:
+            raw_b = rb.read().decode("utf-8", "replace")
+        _done_b = json.loads(raw_b.split("event: done")[1].split("data: ", 1)[1].split(chr(10))[0])
+        c.ok(_done_b.get("tools_used") == 0 and _done_b.get("no_tool_call") is True,
+             "★ 零调用：tools_used=0 / no_tool_call=true", str(_done_b)[:160])
+        c.ok(not (chat_dir / (sid_b + ".tools.jsonl")).exists(),
+             "★ 零调用不产生旁路文件")
+        _rows_b = [row for row in _trace_rows(logs_dir) if row.get("session_id") == sid_b]
+        _kb = [(row.get("kind"), row.get("tools_used")) for row in _rows_b]
+        c.ok(_kb == [("answer", 0)],
+             "★ 零调用 trace 仍有一行 answer（tools_used=0）", str(_kb))
+
+        # ---- ③ 旧 web- 号：不写旁路，但 trace 照写（含工具行） ----
+        (chat_dir / "t1.tools.jsonl").unlink(missing_ok=True)
+        frames[:] = [
+            _pc_call("lab-actions__lab_cell_summary"),
+            _pc_call("lab-actions__lab_cell_summary", out="旧页面用的返回"),
+            {"object": "content", "type": "text", "delta": True, "text": "旧页面回答"},
+            {"object": "response", "status": "completed"},
+        ]
+        with urllib.request.urlopen(base + "/ai/ask?q=" + urllib.parse.quote("旧问题")
+                                    + "&sid=t1", timeout=30) as rl:
+            raw_l = rl.read().decode("utf-8", "replace")
+        _done_l = json.loads(raw_l.split("event: done")[1].split("data: ", 1)[1].split(chr(10))[0])
+        c.ok(_done_l.get("tools_used") == 1, "旧号这一轮也照常记账（tools_used=1）",
+             str(_done_l)[:120])
+        c.ok(not (chat_dir / "t1.tools.jsonl").exists(),
+             "★ 旧 web- 号不写旁路（没有平台会话文件）")
+        _rows_l = [row for row in _trace_rows(logs_dir) if row.get("session_id") == "t1"]
+        c.ok([row.get("kind") for row in _rows_l] == ["tool", "answer"],
+             "★ 旧号 trace 仍有 tool + answer 两行", str(_rows_l)[:160])
+
+        # ---- ④ agent 挂了 → error 事件，trace 仍记 answer 行 ----
         # ★ 得**另起一个控制台**（AGENT_BASE 是它启动时从环境变量读的，本进程改没用）。
         A.AGENT_BASE = "http://127.0.0.1:9"          # 打不通
         cport2 = free_port()
-        proc2 = start_server(cport2, env={"AGENT_BASE": "http://127.0.0.1:9"})
+        proc2 = start_server(cport2, env={"AGENT_BASE": "http://127.0.0.1:9",
+                                          "BATTERYLAB_LOGS_DIR": str(logs_err)})
         try:
             if not wait_up("http://127.0.0.1:%d" % cport2):
                 c.ok(False, "第二个控制台起不来")
@@ -2123,6 +2268,11 @@ def test_ai_ask_route() -> int:
                 proc2.kill()
         c.ok("event: error" in raw2 and "AGENT_UNREACHABLE" in raw2,
              "★ agent 连不上 → error 事件（前端据此退回规则后端）", raw2[:140])
+        _rows_e = _trace_rows(logs_err)
+        _ke = [(row.get("kind"), row.get("session_id"), row.get("tools_used"))
+               for row in _rows_e]
+        c.ok(_ke == [("answer", "t2", 0)],
+             "★ error 路径 trace 有 answer 行、tools_used 正确", str(_ke)[:180])
     finally:
         A.AGENT_BASE = old_base
         srv.shutdown()
