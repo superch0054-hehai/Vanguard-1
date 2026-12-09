@@ -30,10 +30,19 @@ def render(root: Path, share_dir=None) -> bytes:
              + "</div>")
 
     body = f"""
+<div class="aichat">
+<aside class="aisessions" id="aisessions">
+  <div class="aisess-head"><b>会话</b>
+    <button type="button" id="aisessnew">＋ 新建</button></div>
+  <input id="aisessq" type="search" placeholder="搜索会话…">
+  <div id="aisesslist"></div>
+</aside>
+<main class="aichat-main">
 <div class="qa-page">
   <div class="aihero"><h1>智能问答</h1>
     <p class="sub">统一入口：查设备、数据和报告；只读，不会对测试机发命令。</p></div>
   <div class="aihealth" id="aihealth" role="status" aria-live="polite" hidden></div>
+  <div class="aictx" id="aictx" hidden></div>
   <div class="aigq">
     <button id="aimic" type="button" title="语音输入" aria-label="语音输入" hidden>
       <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor"
@@ -62,6 +71,8 @@ def render(root: Path, share_dir=None) -> bytes:
     </div>
   </div>
 </div>
+</main>
+</div>
 <script>{ui_ai.home_js()}</script>"""
     return layout.page(root, "智能问答", body, "/neware",
-                       extra_css=ui_ai.HOME_CSS + QA_CSS)
+                       extra_css=ui_ai.HOME_CSS + ui_ai.CHAT_P2_CSS + QA_CSS)

@@ -114,6 +114,9 @@ def main() -> int:
         check(all(f'data-nav-group="{k}"' in shell for k in ("devices", "datasets", "reports")),
               "侧栏有设备/数据集/报告折叠组")
         check("famtab" not in shell, "侧栏不再随家族切换")
+        check('id="aisessions"' in shell and 'id="aisessq"' in shell
+              and 'id="aictx"' in shell,
+              "/neware 有会话面板与上下文环空壳")
         check("NCM811 11-05" not in bodies.get("/today", ""),
               "今天页没有原型假实验名")
 
