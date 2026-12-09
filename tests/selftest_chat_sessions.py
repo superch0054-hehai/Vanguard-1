@@ -166,6 +166,38 @@ def test_list(c: Checker) -> None:
     c.eq(len(store.list()), 3, "非会话文件 / 非法 sid 不进列表")
 
 
+def test_search(c: Checker) -> None:
+    """list(q=...)：title / sid 大小写不敏感子串；limit 截断；排序不变。"""
+    root = fresh("search")
+    store = chat_sessions.ChatStore(root, clock=TickClock())
+    a = store.create("正极数据汇总")
+    b = store.create("负极数据汇总")
+    en = store.create("Alpha Report")
+    store.append(a["sid"], "user", "把 A 顶到最前")
+    all_sids = [a["sid"], en["sid"], b["sid"]]
+
+    c.eq([m["sid"] for m in store.list(q="正")], [a["sid"]],
+         "q=正 只命中标题含「正」的会话")
+    c.eq([m["sid"] for m in store.list(q="汇总")], [a["sid"], b["sid"]],
+         "多命中保持 updated_at 倒序")
+    c.eq([m["sid"] for m in store.list(q="   ")], all_sids,
+         "空白 q 视为 None（返回全量）")
+    c.eq([m["sid"] for m in store.list(q="alpha")], [en["sid"]],
+         "英文标题小写查询命中")
+    c.eq([m["sid"] for m in store.list(q="REPORT")], [en["sid"]],
+         "英文标题大写查询同样命中（大小写不敏感）")
+    c.eq([m["sid"] for m in store.list(q=a["sid"])], [a["sid"]],
+         "sid 子串也能搜到")
+    c.eq(store.list(q="不存在"), [], "没有命中 → 空列表")
+    c.eq([m["sid"] for m in store.list(q="汇总", limit=1)], [a["sid"]],
+         "limit 在过滤结果上截断")
+    c.eq(store.list(q="汇总", limit=0), [], "limit=0 → 空列表")
+    c.eq(len(store.list(q="汇总", limit="abc")), 2,
+         "非法 limit 回退 500（不抛）")
+    c.eq([m["sid"] for m in store.list(q=None)], all_sids,
+         "q=None 行为与旧版一致")
+
+
 def test_rename(c: Checker) -> None:
     root = fresh("rename")
     store = chat_sessions.ChatStore(root, clock=TickClock())
@@ -514,6 +546,27 @@ def _req(base: str, method: str, path: str, body=None):
         return exc.code, exc.read()
 
 
+def _req_declared(base: str, method: str, path: str, length: int):
+    """只发请求头、不发 body：用于「声明超长 Content-Length」的断言。
+
+    ★ Windows 上服务端按声明长度直接回 400、不读 body 时，关闭带未读数据的连接
+      可能发 RST，urllib 会偶发 ConnectionAbortedError。只发 headers 就没有未读数据，
+      而服务端本来就是按 `Content-Length` 先拒绝（一个字节都不读）。
+    """
+    import http.client
+    u = urllib.parse.urlsplit(base)
+    conn = http.client.HTTPConnection(u.hostname, u.port, timeout=10)
+    try:
+        conn.putrequest(method, path)
+        conn.putheader("Content-Type", "application/json")
+        conn.putheader("Content-Length", str(length))
+        conn.endheaders()
+        resp = conn.getresponse()
+        return resp.status, resp.read()
+    finally:
+        conn.close()
+
+
 def _sse_events(raw: bytes) -> list[tuple[str, dict]]:
     out: list[tuple[str, dict]] = []
     name = None
@@ -600,8 +653,8 @@ def test_http_routes(c: Checker) -> None:
         code, raw = _req(api.base, "POST", "/ai/sessions", b"{not json")
         c.ok(code == 400 and "error" in json.loads(raw),
              "坏 JSON → 400 + 人话 error", raw[:120])
-        big = b'{"question":"' + b"x" * (70 * 1024) + b'"}'
-        code, raw = _req(api.base, "POST", "/ai/sessions", big)
+        big_len = len(b'{"question":"' + b"x" * (70 * 1024) + b'"}')
+        code, raw = _req_declared(api.base, "POST", "/ai/sessions", big_len)
         c.ok(code == 400 and "64KB" in json.loads(raw).get("error", ""),
              "★ POST body 超过 64KB → 400", raw[:120])
         code, raw = _req(api.base, "GET",
@@ -612,6 +665,50 @@ def test_http_routes(c: Checker) -> None:
                          {"sid": sid_a, "title": "已经删了"})
         c.ok(code == 404 and json.loads(raw).get("ok") is False,
              "改一个不存在的会话 → 404 + ok:false", raw[:120])
+
+
+def test_http_search(c: Checker) -> None:
+    """GET /ai/sessions?q=&limit=：路由层把搜索/截断透传给 ChatStore。"""
+    base = fresh("http_search")
+    data_dir = base / "data"
+    data_dir.mkdir()
+    with ApiServer(data_dir) as api:
+        sids: dict[str, str] = {}
+        for title in ("正极数据汇总", "负极数据汇总", "Alpha Report"):
+            code, raw = _req(api.base, "POST", "/ai/sessions", {"question": title})
+            c.eq(code, 200, f"POST /ai/sessions 准备数据：{title}")
+            sids[title] = json.loads(raw).get("sid", "")
+
+        code, raw = _req(api.base, "GET", "/ai/sessions?q=" + urllib.parse.quote("正"))
+        got = json.loads(raw)
+        c.ok(code == 200 and got.get("ok") is True
+             and [s["sid"] for s in got.get("sessions", [])] == [sids["正极数据汇总"]],
+             "★ /ai/sessions?q= 返回过滤后的会话", raw[:160])
+
+        code, raw = _req(api.base, "GET", "/ai/sessions?q=" + urllib.parse.quote("汇总"))
+        c.eq([s["sid"] for s in json.loads(raw).get("sessions", [])],
+             [sids["负极数据汇总"], sids["正极数据汇总"]],
+             "★ 搜索多命中保持 updated_at 倒序")
+
+        code, raw = _req(api.base, "GET", "/ai/sessions?q=alpha")
+        c.eq([s["sid"] for s in json.loads(raw).get("sessions", [])],
+             [sids["Alpha Report"]], "路由层大小写不敏感")
+
+        code, raw = _req(api.base, "GET", "/ai/sessions?q=")
+        c.eq(len(json.loads(raw).get("sessions", [])), 3, "空 q → 全量")
+
+        code, raw = _req(api.base, "GET",
+                         "/ai/sessions?q=" + urllib.parse.quote("汇总") + "&limit=1")
+        c.eq([s["sid"] for s in json.loads(raw).get("sessions", [])],
+             [sids["负极数据汇总"]], "limit 截断过滤结果")
+
+        code, raw = _req(api.base, "GET", "/ai/sessions?limit=abc")
+        c.ok(code == 200 and len(json.loads(raw).get("sessions", [])) == 3,
+             "★ 非法 limit → 200 + 全量（clamp 回退 500，不 500）", raw[:160])
+
+        code, raw = _req(api.base, "GET", "/ai/sessions?limit=0")
+        c.ok(code == 200 and json.loads(raw).get("sessions") == [],
+             "limit=0 → 200 + 空列表")
 
 
 # ---------------------------------------------------------------------------
@@ -630,6 +727,7 @@ def main() -> int:
             ("create：sid / 第一行 / 标题截断", test_create),
             ("append：顺序 / updated_at / 正文截断", test_append),
             ("list：倒序 / 只读第一行", test_list),
+            ("list 搜索：q / limit / 大小写", test_search),
             ("rename：标题变、消息一条不少", test_rename),
             ("delete：文件没了、列表不含", test_delete),
             ("工具旁路：写入 / 坏行 / 删除", test_tool_sidecar),
@@ -638,6 +736,7 @@ def main() -> int:
             ("ensure：新建 / 沿用 / 非法 sid", test_ensure),
             ("/ai/ask 落盘", test_ai_ask_persist),
             ("HTTP 五个接口", test_http_routes),
+            ("HTTP 会话搜索", test_http_search),
         ]:
             print(BAR)
             print(title)

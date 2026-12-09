@@ -627,7 +627,8 @@ class Handler(BaseHTTPRequestHandler):
             self._json(ui_ai.chat_reply(q.get("q", "")))
         elif path == "/ai/sessions":
             # ★ 历史会话列表（P1 只给接口；P2 侧栏面板来取）。
-            serve_sessions_list(self)
+            #   ?q= 按标题/会话号子串过滤，?limit= 控制条数（由 ChatStore.list clamp）。
+            serve_sessions_list(self, q)
         elif path == "/ai/sessions/messages":
             # ★ 某个会话的全部消息（历史回放）。
             serve_sessions_messages(self, q)

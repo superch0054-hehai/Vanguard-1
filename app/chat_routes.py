@@ -468,10 +468,21 @@ def serve_sessions_create(h):
     h._json({"ok": True, "sid": meta["sid"], "title": meta["title"],
                 "device": meta["device"], "created_at": meta["created_at"]})
 
-def serve_sessions_list(h):
-    """GET /ai/sessions：历史会话（updated_at 倒序）。"""
+def serve_sessions_list(h, q=None):
+    """GET /ai/sessions：历史会话（updated_at 倒序）。
+
+    `q` 按 title / sid 子串过滤（大小写不敏感）；`limit` 缺省 500，
+    非法值交给 `ChatStore.list()` 的 clamp（回退 500，不 500）。
+    """
+    if isinstance(q, dict):
+        search = q.get("q")
+        raw_limit = q.get("limit")
+    else:
+        search = q
+        raw_limit = None
+    limit = 500 if raw_limit is None or str(raw_limit).strip() == "" else raw_limit
     try:
-        sessions = chat_store(h).list()
+        sessions = chat_store(h).list(q=search, limit=limit)
     except OSError as exc:
         h._json({"ok": False, "error": f"读不了会话目录：{exc}"}, 500)
         return

@@ -322,20 +322,30 @@ class ChatStore:
             return []
         return out
 
-    def list(self, limit: int = 500) -> list[dict]:
-        """列出会话（updated_at 倒序，最多 500 条）；**每个文件只读第一行**。"""
+    def list(self, q: str | None = None, limit: int = 500) -> list[dict]:
+        """列出会话（updated_at 倒序，最多 500 条）；**每个文件只读第一行**。
+
+        `q` 非空白时按 `title` / `sid` 做**大小写不敏感的子串**过滤；
+        空白 q 视为 None。先过滤再排序、截断，`limit` 仍按 `LIST_LIMIT` 收紧。
+        """
         try:
             cap = max(0, min(int(limit), LIST_LIMIT))
         except (TypeError, ValueError):
             cap = LIST_LIMIT
         if cap == 0 or not self.root.is_dir():
             return []
+        needle = str(q or "").strip().casefold()
         rows: list[dict] = []
         for path in self.root.glob("*.jsonl"):
             if not SID_RE.match(path.stem):
                 continue
             meta = self._read_meta_path(path)
             if meta is not None:
+                if needle:
+                    haystacks = (str(meta.get("title") or ""),
+                                 str(meta.get("sid") or ""))
+                    if not any(needle in h.casefold() for h in haystacks):
+                        continue
                 rows.append(meta)
         rows.sort(key=lambda m: (str(m.get("updated_at") or ""),
                                  str(m.get("created_at") or ""),
