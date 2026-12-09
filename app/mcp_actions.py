@@ -679,8 +679,8 @@ def tool_cycle_metrics(root: Path, args: dict | None = None) -> ToolResult:
                  f"{version or '—'} ｜ 共 {series.get('total')} 圈（基准第4圈）"]
         if sampled:
             lines.append(
-                f"（按上限等距抽样显示 {len(rows)}/{filtered_total} 圈"
-                f"（已保留首圈、基准第4圈、末圈）；约每 {stride} 圈取 1 圈）")
+                f"（按上限等距抽样显示 {len(rows)}/{filtered_total} 圈；"
+                f"已保留首圈、基准第4圈、末圈）")
         elif from_cycle is not None or to_cycle is not None:
             lines.append(
                 f"（筛选第 {from_cycle if from_cycle is not None else 1}–"
