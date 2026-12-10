@@ -38,39 +38,47 @@ from ui.run_page import (
 # 任务列表改版批 4：左栏任务组 + 会话两态的**最小样式**（不做视觉定稿）。
 # ★ 只负责布局与可读性；配色/动效留给视觉定稿那一批。
 CHAT_P2_CSS = """
-.rail-tasks{padding:2px 4px 6px}
-.rail-new{display:flex;align-items:center;justify-content:space-between;width:100%;
-  border:0;background:transparent;color:var(--brand);font-weight:600;padding:6px 4px;cursor:pointer}
+/* 任务列表：占满 rail 宽度（不吃 .ui-sub 的缩进），长列表内部滚动 */
+#nav-qa{margin-left:0;padding-left:0;border-left:0}
+.rail-tasks{padding:0 2px 6px}
+.rail-new{display:flex;align-items:center;justify-content:space-between;gap:6px;width:100%;
+  white-space:nowrap;border:0;background:transparent;color:var(--brand);font-weight:600;
+  font-size:12px;padding:5px 6px;cursor:pointer}
 .rail-new kbd{font-size:10px;color:var(--mut);border:1px solid var(--line);border-radius:4px;padding:0 3px}
 #rail-search{width:100%;box-sizing:border-box;border:1px solid var(--line);border-radius:6px;
   padding:4px 6px;margin:2px 0 6px;background:transparent}
-.rail-list{display:flex;flex-direction:column;gap:2px;max-height:46vh;overflow:auto}
+.rail-list{display:flex;flex-direction:column;gap:1px;max-height:30vh;overflow:auto}
 .rail-group-label{font-size:10px;color:var(--mut);margin:6px 0 2px;padding-left:2px}
-.rail-task{display:flex;align-items:center;gap:4px;border-radius:6px;padding:3px 4px}
-.rail-task.on{background:rgba(13,113,173,.12);box-shadow:inset 2px 0 0 var(--brand)}
+.rail-task{display:flex;align-items:center;gap:3px;border-radius:6px;padding:2px 4px}
+.rail-task.on{background:var(--brand-tint);box-shadow:inset 2px 0 0 var(--brand)}
 .rail-task-main{flex:1;min-width:0;border:0;background:transparent;text-align:left;
   font-size:12px;color:var(--fg);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;cursor:pointer}
-.rail-act{font-size:10px;border:1px solid var(--line);background:transparent;border-radius:4px;
-  padding:1px 4px;cursor:pointer;opacity:0}
-.rail-task:hover .rail-act{opacity:1}
+.rail-act{display:none;font-size:10px;border:1px solid var(--line);background:transparent;
+  border-radius:4px;padding:0 3px;cursor:pointer}
+.rail-task:hover .rail-act{display:inline-block}
+/* rail 自身可滚：任务组变长时不把设备/数据集/报告顶出视口 */
+.ui-rail{overflow-y:auto}
 .qa-page{display:flex;flex-direction:column;min-height:calc(100vh - 190px)}
 .qa-page.new{justify-content:center}
-.qa-page.chat{justify-content:space-between}
+.qa-page.chat{justify-content:flex-start}
 .qa-new-empty{text-align:center}
 .qa-hello{font-size:20px;font-weight:600;margin-bottom:14px}
-.qa-msgs{overflow:auto;padding:6px 0}
+.qa-msgs{flex:1 1 auto;min-height:0;overflow:auto;text-align:left;padding:8px 0}
 .qa-head{font-size:13px;color:var(--mut);margin:2px 0 8px}
 .qa-composer{display:flex;align-items:flex-end;gap:8px;border:1px solid var(--line);
-  border-radius:12px;padding:8px;background:rgba(255,255,255,.86);backdrop-filter:blur(4px)}
+  border-radius:12px;padding:8px;background:rgba(255,255,255,.86);backdrop-filter:blur(4px);
+  margin-top:10px}
 #aigq{flex:1;resize:none;border:0;outline:0;font:inherit;line-height:1.5;max-height:160px;background:transparent}
-.aiuser{text-align:right}
-.aiassistant{text-align:left}
-/* P2 批 2：每轮一个 .aiturn（问题 + 回答 + 动作 + Guard 提示 + 兜底说明）。
-   只做最小功能样式，视觉定稿留给下一批。 */
+/* 对话气泡：覆盖 HOME_CSS 里“居中 44em”的 .aians */
+.qa-msgs .aians{margin:6px 0;max-width:80%;padding:8px 12px;border-radius:12px;
+  background:var(--surface-2,#f3f4f6);line-height:1.7;white-space:pre-wrap}
+.qa-msgs .aians.aiuser{margin-left:auto;background:#dcf3ff;color:#123}
+.qa-msgs .aians.aiassistant,.qa-msgs .aiturn .aians:not(.aiuser){margin-right:auto}
+.qa-msgs .aido{justify-content:flex-start;margin-top:6px}
+.qa-msgs .aiwhy{text-align:left}
 .aiturn{display:flex;flex-direction:column;gap:6px;margin:0 0 14px}
-.aiguard{font-size:13px;color:#c2410c}
-.aictx{display:flex;align-items:center;gap:6px;font-size:13px;
-  color:var(--muted,#64748b);margin:2px 0 8px}
+.aiguard{font-size:12px;color:#c2410c;margin-top:2px}
+.aictx{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--mut);margin:0 4px}
 .aictx[hidden]{display:none}
 .aictxring{flex:none}
 """
