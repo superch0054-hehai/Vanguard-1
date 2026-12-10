@@ -46,10 +46,10 @@ def render(root: Path, share_dir=None) -> bytes:
     </button>
     <textarea id="aigq" rows="1" autocomplete="off"
               placeholder="输入问题，Enter 发送 · Shift+Enter 换行"></textarea>
-    <span id="aimichint" class="muted" hidden>语音输入需要 HTTPS 或在本机打开</span>
     <span id="aictx" class="aictx" hidden></span>
     <button id="aisend" type="button" title="发送" onclick="aiAsk()">➤</button>
   </div>
+  <div class="qa-hint muted" id="aimichint" hidden>语音输入需要 HTTPS 或在本机打开</div>
   <div class="aiconfirm" id="aiconfirm" hidden></div>
   {panel}
   <div id="airec" hidden role="dialog" aria-label="语音输入">

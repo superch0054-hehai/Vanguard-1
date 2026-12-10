@@ -68,6 +68,7 @@ CHAT_P2_CSS = """
 .qa-composer{display:flex;align-items:flex-end;gap:8px;border:1px solid var(--line);
   border-radius:12px;padding:8px;background:rgba(255,255,255,.86);backdrop-filter:blur(4px);
   margin-top:10px}
+.qa-hint{font-size:10.5px;color:var(--mut);text-align:right;margin:4px 4px 0;white-space:nowrap}
 #aigq{flex:1;resize:none;border:0;outline:0;font:inherit;line-height:1.5;max-height:160px;background:transparent}
 /* 对话气泡：覆盖 HOME_CSS 里“居中 44em”的 .aians */
 .qa-msgs .aians{margin:6px 0;max-width:80%;padding:8px 12px;border-radius:12px;
