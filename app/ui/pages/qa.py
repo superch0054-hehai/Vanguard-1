@@ -62,6 +62,7 @@ def render(root: Path, share_dir=None) -> bytes:
     </div>
   </div>
 </div>
+<script>try {{ localStorage.setItem("ui-nav-open", "qa"); }} catch (e) {{}}</script>
 <script>{ui_ai.home_js()}</script>"""
     return layout.page(root, "任务列表", body, "/neware", qa_tasks=True,
                        extra_css=ui_ai.HOME_CSS + ui_ai.CHAT_P2_CSS + QA_CSS)

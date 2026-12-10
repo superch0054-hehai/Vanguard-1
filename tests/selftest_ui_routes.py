@@ -119,6 +119,8 @@ def main() -> int:
         check('id="rail-list"' in shell and 'id="rail-new"' in shell,
               "任务页有任务组壳（rail-list/rail-new）")
         check('data-nav-group="qa"' in shell, "任务列表是可展开组")
+        check('localStorage.setItem("ui-nav-open", "qa")' in shell,
+              "任务页在 app.js 之前预设展开任务组")
         dev = bodies.get("/neware/devices/bts", "")
         check('id="rail-list"' not in dev, "设备页没有任务组、不请求会话")
         check('id="qa-page"' in shell and 'class="qa-page new"' in shell,
