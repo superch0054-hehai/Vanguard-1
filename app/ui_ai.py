@@ -70,12 +70,13 @@ CHAT_P2_CSS = """
   margin-top:10px}
 .qa-hint{font-size:10.5px;color:var(--mut);text-align:right;margin:4px 4px 0;white-space:nowrap}
 #aigq{flex:1;resize:none;border:0;outline:0;font:inherit;line-height:1.5;max-height:160px;background:transparent}
-/* 对话气泡：覆盖 HOME_CSS 里“居中 44em”的 .aians；每条最多半屏宽 */
-.qa-msgs .aians{margin:6px 0;max-width:50%;padding:8px 12px;border-radius:12px;
-  background:var(--surface-2,#f3f4f6);line-height:1.7;white-space:pre-wrap}
-.qa-msgs .aians.aiuser{margin-left:auto;background:#dcf3ff;color:#123}
+/* 对话：用户是“按文本收缩”的气泡（靠右，最多半屏）；平台回复铺满宽度、不加气泡底 */
+.qa-msgs .aians{margin:8px 0;max-width:100%;padding:0;border-radius:0;
+  background:transparent;line-height:1.75;white-space:pre-wrap}
+.qa-msgs .aians.aiuser{width:fit-content;max-width:50%;margin-left:auto;
+  padding:7px 11px;border-radius:12px;background:#dcf3ff;color:#123}
 .qa-msgs .aians.aiassistant,.qa-msgs .aiturn .aians:not(.aiuser){margin-right:auto}
-@media (max-width:900px){.qa-msgs .aians{max-width:85%}}
+@media (max-width:900px){.qa-msgs .aians.aiuser{max-width:85%}}
 .qa-msgs .aido{justify-content:flex-start;margin-top:6px}
 .qa-msgs .aiwhy{text-align:left}
 .aiturn{display:flex;flex-direction:column;gap:6px;margin:0 0 14px}
