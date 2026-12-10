@@ -28,13 +28,21 @@
 .ui-shell-focus{grid-template-columns:minmax(0,1fr)}
 .ui-rail{position:sticky;top:56px;align-self:start;height:calc(100vh - 56px);
   display:flex;flex-direction:column;gap:2px;padding:18px 14px;
-  border-right:1px solid var(--line);background:var(--surface)}
+  border-right:1px solid var(--line);background:var(--surface-2);
+  box-shadow:inset -1px 0 0 rgba(11,36,52,.04)}
 .ui-rail-title{font-size:10.5px;font-weight:600;color:var(--mut);letter-spacing:.06em;
   padding:0 9px 9px}
 .ui-nav{display:flex;align-items:center;gap:9px;height:36px;padding:0 9px;border-radius:6px;
-  color:var(--fg);font-size:12.5px}
-.ui-nav:hover{background:var(--surface-2);color:var(--ink)}
-.ui-nav.on{background:var(--brand-tint);color:var(--brand);font-weight:600}
+  color:var(--fg);font-size:12.5px;
+  background:linear-gradient(180deg,#fff 0%,#f6f9fc 100%);
+  border:1px solid rgba(11,36,52,.07);
+  box-shadow:0 1px 2px rgba(11,36,52,.07),inset 0 1px 0 rgba(255,255,255,.95);
+  transition:background .12s,box-shadow .12s,border-color .12s}
+.ui-nav:hover{background:var(--surface-2);color:var(--ink);
+  box-shadow:0 2px 4px rgba(11,36,52,.10),inset 0 1px 0 rgba(255,255,255,.9)}
+.ui-nav.on{background:var(--brand-tint);color:var(--brand);font-weight:600;
+  border-color:rgba(13,113,173,.18);
+  box-shadow:0 1px 2px rgba(13,113,173,.12),inset 0 1px 0 rgba(255,255,255,.75)}
 .ui-nav svg{flex:0 0 auto}
 .ui-nav-group{display:flex;flex-direction:column;gap:1px}
 .ui-nav-parent{width:100%;justify-content:flex-start;text-align:left}
@@ -46,9 +54,12 @@
   padding-left:10px;border-left:1px solid var(--line)}
 .ui-sub.open{display:flex}
 .ui-subitem{display:flex;align-items:center;height:30px;padding:0 8px;border-radius:5px;
-  font-size:12px;color:var(--mut)}
-.ui-subitem:hover{background:var(--surface-2);color:var(--ink)}
-.ui-subitem.on{background:var(--brand-tint);color:var(--brand);font-weight:600}
+  font-size:12px;color:var(--mut);
+  transition:background .12s,box-shadow .12s}
+.ui-subitem:hover{background:#fff;color:var(--ink);
+  box-shadow:0 1px 2px rgba(11,36,52,.07),inset 0 1px 0 rgba(255,255,255,.9)}
+.ui-subitem.on{background:var(--brand-tint);color:var(--brand);font-weight:600;
+  box-shadow:0 1px 2px rgba(13,113,173,.10)}
 .ui-rail-grow{flex:1 1 auto}
 .ui-rail-end{color:var(--mut);font-size:11.5px}
 .ui-main{min-width:0;padding:28px 32px 72px}

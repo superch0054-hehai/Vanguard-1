@@ -42,15 +42,22 @@ CHAT_P2_CSS = """
 #nav-qa{margin-left:0;padding-left:0;border-left:0}
 .rail-tasks{padding:0 2px 6px}
 .rail-new{display:flex;align-items:center;justify-content:space-between;gap:6px;width:100%;
-  white-space:nowrap;border:0;background:transparent;color:var(--brand);font-weight:600;
-  font-size:12px;padding:5px 6px;cursor:pointer}
+  white-space:nowrap;color:var(--brand);font-weight:600;font-size:12px;padding:6px 8px;cursor:pointer;
+  border:1px solid rgba(13,113,173,.18);border-radius:8px;
+  background:linear-gradient(180deg,#fff 0%,#eef7fd 100%);
+  box-shadow:0 1px 2px rgba(11,36,52,.08),inset 0 1px 0 rgba(255,255,255,.95)}
+.rail-new:hover{background:linear-gradient(180deg,#fff 0%,#e3f1fb 100%);
+  box-shadow:0 2px 5px rgba(11,36,52,.12),inset 0 1px 0 rgba(255,255,255,.9)}
 .rail-new kbd{font-size:10px;color:var(--mut);border:1px solid var(--line);border-radius:4px;padding:0 3px}
 #rail-search{width:100%;box-sizing:border-box;border:1px solid var(--line);border-radius:6px;
-  padding:4px 6px;margin:2px 0 6px;background:transparent}
+  padding:4px 6px;margin:2px 0 6px;background:#fff;
+  box-shadow:inset 0 1px 2px rgba(11,36,52,.06)}
 .rail-list{display:flex;flex-direction:column;gap:1px;max-height:30vh;overflow:auto}
 .rail-group-label{font-size:10px;color:var(--mut);margin:6px 0 2px;padding-left:2px}
-.rail-task{display:flex;align-items:center;gap:3px;border-radius:6px;padding:2px 4px}
-.rail-task.on{background:var(--brand-tint);box-shadow:inset 2px 0 0 var(--brand)}
+.rail-task{display:flex;align-items:center;gap:3px;border-radius:6px;padding:2px 4px;
+  transition:background .12s,box-shadow .12s}
+.rail-task:hover{background:#fff;box-shadow:0 1px 2px rgba(11,36,52,.07)}
+.rail-task.on{background:var(--brand-tint);box-shadow:inset 2px 0 0 var(--brand),0 1px 2px rgba(13,113,173,.10)}
 .rail-task-main{flex:1;min-width:0;border:0;background:transparent;text-align:left;
   font-size:12px;color:var(--fg);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;cursor:pointer}
 .rail-act{display:none;font-size:10px;border:1px solid var(--line);background:transparent;
@@ -67,7 +74,12 @@ CHAT_P2_CSS = """
 .qa-head{font-size:13px;color:var(--mut);margin:2px 0 8px}
 .qa-composer{display:flex;align-items:flex-end;gap:8px;border:1px solid var(--line);
   border-radius:12px;padding:8px;background:rgba(255,255,255,.86);backdrop-filter:blur(4px);
-  margin-top:10px}
+  margin-top:10px;box-shadow:0 1px 3px rgba(11,36,52,.08),inset 0 1px 0 rgba(255,255,255,.9)}
+#aisend{border:1px solid rgba(13,113,173,.22);border-radius:8px;
+  background:linear-gradient(180deg,#fff 0%,#eaf5fd 100%);
+  box-shadow:0 1px 2px rgba(11,36,52,.10),inset 0 1px 0 rgba(255,255,255,.95);
+  padding:3px 8px;cursor:pointer}
+#aisend:hover{background:linear-gradient(180deg,#fff 0%,#dcedfa 100%)}
 .qa-hint{font-size:10.5px;color:var(--mut);text-align:right;margin:4px 4px 0;white-space:nowrap}
 #aigq{flex:1;resize:none;border:0;outline:0;font:inherit;line-height:1.5;max-height:160px;background:transparent}
 /* 对话：用户是“按文本收缩”的气泡（靠右，最多半屏）；平台回复铺满宽度、不加气泡底 */
