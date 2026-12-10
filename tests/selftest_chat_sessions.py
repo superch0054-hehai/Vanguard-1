@@ -27,6 +27,7 @@ from unittest import mock
 from _bootstrap import ROOT, TEST_DIR, TMP  # noqa: E402
 
 import agent_trace      # noqa: E402
+import chat_routes      # noqa: E402
 import chat_sessions  # noqa: E402
 import console          # noqa: E402
 
@@ -713,6 +714,25 @@ def test_http_search(c: Checker) -> None:
 
 # ---------------------------------------------------------------------------
 
+def test_session_context_text(c: Checker) -> None:
+    """上下文记账：同一会话累计（消息 + 工具摘要），不是只算最后一轮。"""
+    root = fresh("ctx_text")
+    store = chat_sessions.ChatStore(root, clock=TickClock())
+    meta = store.create("第一问")
+    sid = meta["sid"]
+    store.append(sid, "user", "第一问")
+    store.append(sid, "assistant", "第一答")
+    store.append_tool(sid, {"type": "tool", "output_excerpt": "工具结果甲"})
+    text = chat_routes._session_context_text(store, sid, "第二问", "第二答", [])
+    c.ok("第一问" in text and "第一答" in text and "工具结果甲" in text,
+         "★ 累计文本含会话历史与工具摘要")
+    c.ok("第二问" not in text, "当前问题尚未落盘时不在历史里（由 ensure 保证）")
+    c.ok(len(text) > len(chat_routes._context_text("第二问", "第二答", [])),
+         "★ 累计长度大于单轮")
+    c.eq(chat_routes._session_context_text(None, "", "问", "答", ["工具乙"]),
+         "问\n答\n工具乙", "★ 无平台存储时退回单轮（如实降级）")
+
+
 def main() -> int:
     if BASE.exists():
         shutil.rmtree(BASE, ignore_errors=True)
@@ -734,6 +754,7 @@ def main() -> int:
             ("坏行容忍", test_bad_lines),
             ("并发追加 2×50", test_concurrent),
             ("ensure：新建 / 沿用 / 非法 sid", test_ensure),
+            ("上下文累计记账", test_session_context_text),
             ("/ai/ask 落盘", test_ai_ask_persist),
             ("HTTP 五个接口", test_http_routes),
             ("HTTP 会话搜索", test_http_search),

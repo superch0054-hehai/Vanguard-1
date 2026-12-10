@@ -210,6 +210,31 @@ def _context_text(question: str, answer: str, tool_outputs: list) -> str:
     parts.extend(_output_text(out) for out in (tool_outputs or []))
     return "\n".join(parts)
 
+def _session_context_text(store, sid: str, question: str, answer: str,
+                          tool_outputs: list) -> str:
+    """会话累计的上下文估算文本：**整个会话**的消息 + 工具返回摘要。
+
+    ★ 为什么不能只算这一轮：子环要反映“这个会话用了多少上下文”，
+      单轮估算会随回答长短上下跳（实测 2%→8%→2%），看起来像被清零。
+    ★ 旧 `web-…` 会话没有平台存储 → 退回单轮估算（如实降级，不编累计）。
+    """
+    parts: list[str] = []
+    if store is not None and sid:
+        try:
+            for msg in store.messages(sid):
+                text = msg.get("text") if isinstance(msg, dict) else ""
+                if text:
+                    parts.append(str(text))
+            for rec in store.tools(sid):
+                excerpt = rec.get("output_excerpt") if isinstance(rec, dict) else ""
+                if excerpt:
+                    parts.append(str(excerpt))
+        except (OSError, ValueError):
+            parts = []
+    if not parts:
+        return _context_text(question, answer, tool_outputs)
+    return "\n".join(parts)
+
 def _append_context_log(record: dict) -> None:
     """上下文告警落一行 `runtime/logs/agent/context.jsonl`（best-effort，绝不打断回答）。"""
     global _CONTEXT_LOG_WARNED
@@ -297,9 +322,10 @@ def ai_ask_events(text: str, session_id: str = "", store=None, device: str = "",
             # ★ 领域 Guard（批 3）：只核对数字来源，**不改 ev[1]、不阻断**；
             #   结论同时给前端（done.guard）和 trace（guard_result）。
             guard = agent_guard.verify_answer(text, ev[1], tool_outputs, tools_used)
-            # ★ 上下文记账（批 5）：估算这一轮的问题 + 回答 + 工具返回。
+            # ★ 上下文记账（批 5）：按**会话累计**（消息 + 工具摘要）估算，不再只算最后一轮。
             #   读不到模型端口 → level=unknown（不猜、不挡回答）；warn 才落一行日志。
-            context = context_budget.check(_context_text(text, ev[1], tool_outputs))
+            context = context_budget.check(_session_context_text(
+                store, meta["sid"] if meta is not None else "", text, ev[1], tool_outputs))
             if context["level"] == "warn":
                 _append_context_log({
                     "ts": datetime.now().astimezone().isoformat(timespec="seconds"),
