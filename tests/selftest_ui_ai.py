@@ -606,8 +606,13 @@ def test_home() -> int:
     _dark = _dark_blocks(home)
     c.ok("--bg:" in _dark and "--ink:" in _dark,
          "★ 深色模式给了整页底色与标题墨色（否则标题在白底上变白、看不见）")
-    c.ok(home.count("#0b2d45") == 1,
-         "★ 标题色只在 :root 里定义一次，其余一律 var(--ink)", str(home.count("#0b2d45")))
+    # 2026-12-11 主题改版：不再钉死某个色号（那会逼着换配色时改测试），
+    # 改成从 :root 里读 --ink 的实际值，再断言它只出现一次 —— 断言的仍是原来那件事。
+    _ink_m = re.search(r"--ink:(#[0-9a-fA-F]{6})", home)
+    _ink = _ink_m.group(1) if _ink_m else ""
+    c.ok(bool(_ink) and home.count(_ink) == 1,
+         "★ 标题色只在 :root 里定义一次，其余一律 var(--ink)",
+         f"{_ink} × {home.count(_ink)}" if _ink else "没找到 --ink")
     # 一大三小的对齐：大卡要撑满整行、三张小卡保持内容高度。
     # ⚠ 这条只是"防手滑改回去"的警戒线 —— 真正的效果（左右齐不齐、有没有留白）只能肉眼看：
     #   2026-10-15 真机截图才发现大卡比右列矮 85px、右下空一块。

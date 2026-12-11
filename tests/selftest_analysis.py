@@ -225,7 +225,11 @@ def test_render() -> int:
         c.ok('id="an-cmp"' in body and 'id="an-cmp" disabled' in body,
              "★ 没选对比时「显示对比」开关在但被禁用（不隐藏，说明能力在）")
         c.ok('src="/assets/echarts.min.js"' in body, "★ 图表用本地 ECharts（已有路由）")
-        c.ok("http://" not in html and "https://" not in html,
+        # 2026-12-11：主题的噪点纹理是内联 data:image/svg+xml，SVG 规范要求带
+        # xmlns="http://www.w3.org/2000/svg"；那是命名空间标识，不是网络请求。
+        # 先剔除它再扫，断言的仍是"没有外链资源"。
+        _no_svg_ns = html.replace("http://www.w3.org/2000/svg", "")
+        c.ok("http://" not in _no_svg_ns and "https://" not in _no_svg_ns,
              "★ 页面不引任何外部资源（盒子外网不通）")
         c.ok("<style" not in body, "★★ body 里没有内联 <style>（样式只进 ui_ai.ANALYSIS_CSS）")
         c.ok("echarts.connect" in body and "getDataURL" in body,

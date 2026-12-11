@@ -10,8 +10,10 @@ from ..css import GRID_EMBED_CSS
 
 
 EMBED_CSS = """
-.gridpage.grid-embed{background:#f1f5f9;color:#1e293b;border:1px solid var(--line);
-  border-radius:var(--r);padding:18px 20px;margin:0}
+/* 2026-12-11：外面这层不再铺自己的灰底，露出平台的雾蓝底 + 噪点 */
+.gridpage.grid-embed{background:transparent;color:var(--fg);
+  border:1px solid var(--line);border-radius:var(--r);padding:18px 20px;margin:0;
+  box-shadow:0 1px 2px rgba(11,58,105,.04),inset 0 1px 0 rgba(255,255,255,.55)}
 .gridpage.grid-embed .shell{max-width:none;margin:0;padding:0 0 8px}
 .gridpage.grid-embed header{padding-bottom:18px}
 .gridpage.grid-embed h1{font-size:26px}
