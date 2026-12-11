@@ -23,6 +23,7 @@ import agent_client
 import agent_guard
 import agent_health
 import agent_trace
+import answer_receipt
 import chat_sessions
 import context_budget
 import ui_ai
@@ -256,6 +257,7 @@ def ai_ask_events(text: str, session_id: str = "", store=None, device: str = "",
     turn_id = datetime.now().strftime("%Y%m%d%H%M%S") + "-" + uuid.uuid4().hex[:8]
     tools_used = 0
     tool_outputs: list = []          # 批 3 的 Guard 拿它核对回答里的数字（只收集）
+    tool_infos: list = []            # 数据回执：工具名/参数/返回（只收集，不转发给界面）
     meta: dict | None = None
     wanted = (session_id or "").strip()
     kind = chat_sessions.classify_sid(wanted)
@@ -308,6 +310,7 @@ def ai_ask_events(text: str, session_id: str = "", store=None, device: str = "",
             info = ev[1] if len(ev) > 1 and isinstance(ev[1], dict) else {}
             tools_used += 1
             tool_outputs.append(info.get("output"))
+            tool_infos.append(info)
             # 平台会话（有 meta）才落旁路；旧 `web-…` 会话没有平台文件，只进 trace。
             if store is not None and meta is not None:
                 try:
@@ -317,15 +320,20 @@ def ai_ask_events(text: str, session_id: str = "", store=None, device: str = "",
                     _warn_tool_save(exc)
             agent_trace.write_tool(None, agent_sid, turn_id, info)
         elif ev[0] == "done":
-            # ★ 先落盘**原文**，再 yield 给前端（actions 是界面附加的，不属于回答正文）
-            _save("assistant", ev[1])
-            # ★ 领域 Guard（批 3）：只核对数字来源，**不改 ev[1]、不阻断**；
+            # ★ 数据回执（2026-12-11 B 方案）：工具字段由平台拼，模型只写结论 + 下一步。
+            #   回执是**附加证据**，不进 Guard 的"模型回答"（数字来源本来就是工具）。
+            answer = ev[1]
+            receipt = answer_receipt.build_receipt(tool_infos)
+            body = answer + (("\n\n" + receipt) if receipt else "")
+            # ★ 先落盘**原文 + 回执**，再 yield 给前端（actions 是界面附加的，不属于回答正文）
+            _save("assistant", body)
+            # ★ 领域 Guard（批 3）：只核对数字来源，**不改 answer、不阻断**；
             #   结论同时给前端（done.guard）和 trace（guard_result）。
-            guard = agent_guard.verify_answer(text, ev[1], tool_outputs, tools_used)
+            guard = agent_guard.verify_answer(text, answer, tool_outputs, tools_used)
             # ★ 上下文记账（批 5）：按**会话累计**（消息 + 工具摘要）估算，不再只算最后一轮。
             #   读不到模型端口 → level=unknown（不猜、不挡回答）；warn 才落一行日志。
             context = context_budget.check(_session_context_text(
-                store, meta["sid"] if meta is not None else "", text, ev[1], tool_outputs))
+                store, meta["sid"] if meta is not None else "", text, body, tool_outputs))
             if context["level"] == "warn":
                 _append_context_log({
                     "ts": datetime.now().astimezone().isoformat(timespec="seconds"),
@@ -342,7 +350,11 @@ def ai_ask_events(text: str, session_id: str = "", store=None, device: str = "",
             #   原来是"无条件给全部四条"，于是回答下面又冒出四个按钮、和页面上
             #   "快捷操作"那四张卡重复（用户 2026-10-16 指出）。答完就没下文的那种
             #   （"10-1 跑了 104 圈"）一条都不给。
-            yield ("done", {"text": ev[1], "actions": ui_ai.actions_for_text(ev[1]),
+            # 回执以 delta 追加到界面（客户端已累积正文，done.text 不会重复显示）；
+            # 指路按钮仍只依据**模型正文**，避免回执里的词触发多余按钮。
+            if receipt:
+                yield ("delta", {"text": "\n\n" + receipt})
+            yield ("done", {"text": body, "actions": ui_ai.actions_for_text(answer),
                             "tools_used": tools_used,
                             "no_tool_call": tools_used == 0,
                             "guard": guard,

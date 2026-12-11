@@ -496,6 +496,56 @@ def test_ai_ask_persist(c: Checker) -> None:
     c.eq([e[0] for e in evs5], ["delta", "done"], "store=None 保持旧契约")
 
 
+def test_ai_ask_receipt(c: Checker) -> None:
+    """数据回执（B 方案）：工具字段由平台拼，模型正文之后追加，并随回答落盘。"""
+    root = fresh("aireceipt")
+    store = chat_sessions.ChatStore(root, clock=TickClock())
+    digest = ("通道 10-1（测试编号 385）：共 109 圈；"
+              "首圈放电容量 0.1 mAh，末圈 0.1 mAh；"
+              "容量保持率 89.41%（基线：第 4 圈）；"
+              "首次库伦效率 99.0%；内阻 DCIR 首→末 1 → 2 mΩ。")
+    answer = "10-1 当前 109 圈，容量保持率 89.41%。下一步可以看逐圈曲线或生成 SOH 报告。"
+
+    def fake_frames(text, sid=""):
+        yield ("tool", "正在查这颗电芯的数据…")
+        yield ("tool_call", {"tool": "lab_cell_summary", "args": {"channel": "10-1"},
+                             "output": digest, "ok": True})
+        yield ("delta", answer)
+        yield ("done", answer)
+
+    with mock.patch.object(console.agent_client, "frames", side_effect=fake_frames):
+        evs = list(console.ai_ask_events("10-1 保持率多少", "", store=store))
+
+    c.eq([e[0] for e in evs], ["session", "status", "delta", "delta", "done"],
+         "★ 回执作为第二段 delta 追加在模型正文之后")
+    receipt = evs[3][1].get("text", "")
+    c.ok("—— 数据回执 ——" in receipt and "109 圈" in receipt and "第 4 圈" in receipt,
+         "★ 回执含依据与口径（数字来自工具返回）", receipt[:80])
+    c.ok("89.41%" in receipt and "仅 10-1" in receipt, "回执含保持率与范围")
+    done = evs[-1][1]
+    c.ok("—— 数据回执 ——" in done.get("text", ""), "done.text 含回执（CLI/测试也拿得到）")
+    c.eq(done.get("tools_used"), 1, "工具计数仍为 1")
+    c.ok(all("回执" not in (a.get("title") or "") for a in done.get("actions", [])),
+         "指路按钮不受回执文字影响")
+
+    sid = evs[0][1].get("sid", "")
+    assistant = [m for m in store.messages(sid) if m["role"] == "assistant"][-1]
+    c.ok("—— 数据回执 ——" in assistant["text"] and answer in assistant["text"],
+         "★ 回执随回答一起落盘（刷新历史还在）")
+
+    # 工具失败：没有回执，正文照常落盘
+    def fake_fail(text, sid=""):
+        yield ("tool_call", {"tool": "lab_cell_summary", "args": {"channel": "10-1"},
+                             "output": "", "ok": False})
+        yield ("delta", "这个我查不到。")
+        yield ("done", "这个我查不到。")
+
+    with mock.patch.object(console.agent_client, "frames", side_effect=fake_fail):
+        evs2 = list(console.ai_ask_events("10-9 呢", sid, store=store))
+    c.eq([e[0] for e in evs2], ["delta", "done"], "工具失败：不追加回执")
+    c.ok("数据回执" not in evs2[-1][1].get("text", ""), "失败调用不编回执")
+
+
 # ---------------------------------------------------------------------------
 # HTTP 路由（同进程起一个 127.0.0.1 临时端口，不碰盒子）
 # ---------------------------------------------------------------------------
@@ -756,6 +806,7 @@ def main() -> int:
             ("ensure：新建 / 沿用 / 非法 sid", test_ensure),
             ("上下文累计记账", test_session_context_text),
             ("/ai/ask 落盘", test_ai_ask_persist),
+            ("/ai/ask 数据回执", test_ai_ask_receipt),
             ("HTTP 五个接口", test_http_routes),
             ("HTTP 会话搜索", test_http_search),
         ]:

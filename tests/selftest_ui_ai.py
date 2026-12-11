@@ -2373,8 +2373,12 @@ def test_ai_ask_route() -> int:
              "★ tool_call 只做内部记账，不转发给界面（界面仍只有 status/delta/done）")
         c.ok("event: done" in raw, "★ 有 done 事件")
         _done = json.loads(raw.split("event: done")[1].split("data: ", 1)[1].split(chr(10))[0])
-        c.ok(_done["text"] == _answer_a,
-             "★★ done 里是整段回答，且 Guard 不改正文（逐字一致）", str(_done)[:80])
+        # 2026-12-11 数据回执（B 方案）：done.text = 模型正文 + 平台拼的回执；
+        # “Guard 不改正文”仍成立 —— 正文必须以模型原文开头、一个字不改。
+        c.ok(_done["text"].startswith(_answer_a)
+             and "—— 数据回执 ——" in _done["text"]
+             and "83.32%" in _done["text"],
+             "★★ done 正文逐字不改，后附平台数据回执（字段来自工具返回）", str(_done)[:120])
         # ★ 指路按钮 = 回答里**真提到**的那几条（不是无条件全给）——
         #   用户 2026-10-16 反馈"下面又有四个小按钮，难道不重复"。
         #   这句回答里没有"数据/报告/在跑"这类词 → 一条都不给。
@@ -2446,8 +2450,10 @@ def test_ai_ask_route() -> int:
         _main = [json.loads(x) for x in (chat_dir / (sid_a + ".jsonl"))
                  .read_text(encoding="utf-8").splitlines() if x.strip()]
         _pairs = [(m.get("role"), m.get("text")) for m in _main if m.get("type") == "msg"]
-        c.ok(_pairs == [("user", "你是谁"), ("assistant", _answer_a)],
-             "★ 主 JSONL 仍只有 user/assistant 两条", str(_pairs))
+        c.ok(len(_pairs) == 2 and _pairs[0] == ("user", "你是谁")
+             and _pairs[1][0] == "assistant" and _pairs[1][1].startswith(_answer_a)
+             and "—— 数据回执 ——" in _pairs[1][1],
+             "★ 主 JSONL 仍只有 user/assistant 两条（assistant 带数据回执）", str(_pairs)[:160])
         c.ok(all(m.get("type") in ("meta", "msg") for m in _main),
              "★ 主 JSONL 没有混进工具记录")
 
