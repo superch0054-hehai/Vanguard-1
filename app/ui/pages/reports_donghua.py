@@ -42,7 +42,7 @@ def render(root: Path, online: bool, jobs=None) -> bytes:
                 op = '<span class="muted">—</span>'
             rows.append(
                 f'<tr><td><b>{c.esc(name)}</b><br>'
-                f'<span class="muted mono" style="font-size:10px">{c.esc(jid or "—")}</span></td>'
+                f'<span class="muted mono mono-xs">{c.esc(jid or "—")}</span></td>'
                 f'<td class="mono">{c.esc(job.get("created") or "—")}</td>'
                 f'<td>{_status(job.get("status"))}</td><td>{op}</td></tr>')
         body = (head + '<div class="section-head"><h2>全部任务</h2>'

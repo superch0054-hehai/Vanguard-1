@@ -514,8 +514,12 @@ def _usable_cycles(steps: list[dict[str, Any]],
     # ★ 进行中（finished=False）→ **剔除末圈**：它还在写，容量必然偏小。
     #   与报告同一口径（`report_pack`：`done[:-1] if kind == "live"`）。
     #   不剔就会出现"最新容量骤降"的假象（实测 10-1/282：43.95% vs 真实 ~94%）。
+    #   ★ 只剔**确实位于最后**的那一圈：先充后放的全电池进行到「新一圈正在充电、
+    #     尚未放电」时，末圈本来就没有放电（不在 usable 里）；若照旧剔 usable[-1]，
+    #     会把上一圈完整数据误删，算出虚假的 100% 保持率（2026-12-11 回归用例）。
     dropped = None
-    if finished is False and len(usable) >= 2:
+    if (finished is False and len(usable) >= 2
+            and usable[-1][0] == len(cycles)):
         dropped = usable[-1][0]
         usable = usable[:-1]
     return usable, dropped

@@ -376,12 +376,12 @@ function aiPaint(st){
   var err = document.getElementById('aierr');
   if (err){
     if (st.state === 'failed'){
-      err.style.display = 'block';
+      err.hidden = false;
       err.textContent = '分析失败，报告没有生成。请看下面的日志，排好问题后可以重新开始。';
     } else if (st.state === 'cancelled'){
-      err.style.display = 'block';
+      err.hidden = false;
       err.textContent = '任务已取消，报告没有生成。';
-    } else { err.style.display = 'none'; }
+    } else { err.hidden = true; }
   }
   /* ★ 换步了 → 本步的蠕动起点归零（与 aiPct 里的 AIRUN_STAGE0 配对）。 */
   if (st.stage !== AIRUN_LASTSTAGE){ AIRUN_LASTSTAGE = st.stage; AIRUN_STAGE0 = aiNow(); }
@@ -591,7 +591,7 @@ def render_ai_run(root: Path, share_dir, query: dict) -> bytes:
         f"<span class='ppct' id='aipct'>0%</span>"
         f"<button type='button' class='aicancel' id='aicancel' onclick='aiCancel()'>取消任务</button></div>"
         f"{module_bar()}{secs}"
-        f"<div id='aierr' class='aierr' style='display:none'></div>"
+        f"<div id='aierr' class='aierr' hidden></div>"
         f"<div class='aistall' id='aistall' hidden></div>"
         f"<div id='ailink' class='ailink'></div>"
         f"<button type='button' class='aijump' id='aijump' onclick='aiJump()'>↓ 回到最新</button>"

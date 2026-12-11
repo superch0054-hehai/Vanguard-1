@@ -1,0 +1,604 @@
+<!doctype html>
+<html lang="zh-CN" data-zcode-design>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>平台 UI 方向发散 → 定调</title>
+<style>
+/* ============================================================
+   四个方向共用同一份 DOM，差别只在令牌（间距/圆角/阴影/密度/色）
+   与少量结构规则。A/B/C 是发散，D 是定调版。
+   所有数字都是示例数据，只用于方向对比。
+   ============================================================ */
+:root{
+  --mist:#e8f1f9; --mist-2:#f0f6fc; --line:#d6e4f0; --line-2:#c1d7e8;
+  --ink:#0c3a63; --fg:#17324c; --mut:#52697c;
+  --brand:#0b6fd8; --brand-2:#095fc0; --brand-tint:#e1effd;
+  --lake:#edc25a; --lake-2:#d9a93b; --lake-deep:#8a6210; --lake-tint:#fbf1d6;
+  --ok:#16804b; --ok-tint:#e8f6ee; --warn:#9a6700; --warn-tint:#fdf4e0;
+  --bad:#b42318; --bad-tint:#fdecea;
+  --sans:ui-sans-serif,-apple-system,"Segoe UI","Microsoft YaHei","PingFang SC",sans-serif;
+  --mono:"Cascadia Mono","Consolas","SFMono-Regular",monospace;
+}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{font:14px/1.6 var(--sans);color:var(--fg);background:#dbe6f1;
+  -webkit-font-smoothing:antialiased;font-variant-numeric:tabular-nums}
+h1,h2,h3,p{margin-top:0}
+a{color:var(--brand-2);text-decoration:none}
+svg{display:block}
+
+/* ---------- 顶部切换条（原型专用，不属于任何方向） ---------- */
+.proto-bar{position:sticky;top:0;z-index:50;display:flex;align-items:center;gap:16px;
+  padding:10px 20px;background:#0c2f55;color:#eaf4ff}
+.proto-bar b{font-size:14px;font-weight:600}
+.proto-tabs{display:flex;gap:6px;margin-left:auto;flex-wrap:wrap}
+.proto-tabs button{font:inherit;font-size:13px;color:#cfe3f7;background:rgba(255,255,255,.08);
+  border:1px solid rgba(255,255,255,.2);border-radius:999px;padding:5px 14px;cursor:pointer}
+.proto-tabs button.on{background:#fff;color:#0c2f55;border-color:#fff;font-weight:600}
+.proto-note{font-size:11px;color:#9fb9d4}
+.stage{padding:20px}
+.v{max-width:1360px;margin:0 auto 28px}
+.v[hidden]{display:none}
+.v-label{display:flex;align-items:baseline;gap:10px;margin:0 0 10px;padding:0 2px}
+.v-label b{font-size:15px;color:#0c2f55}
+.v-label span{font-size:12px;color:#4b6479}
+
+/* ================= 方向令牌 ================= */
+/* A 雾面舒展：现状路线，玻璃 + 柔和阴影 + 舒展密度 */
+.v[data-variant="A"]{
+  --bg:linear-gradient(180deg,#f4f9fe 0%,#e9f2fa 46%,#e3eef8 100%);
+  --surface:#fff; --surface-2:#f0f6fc;
+  --topbar-bg:linear-gradient(180deg,rgba(248,252,255,.94),rgba(232,242,251,.88));
+  --topbar-line:#c1d7e8; --topbar-blur:blur(14px) saturate(150%);
+  --mark-bg:linear-gradient(145deg,#3d97f2,#0b6fd8 58%,#0957b3);
+  --rail-w:192px; --rail-bg:linear-gradient(180deg,rgba(255,255,255,.58),rgba(227,239,249,.68));
+  --rail-line:#c1d7e8; --rail-pad:20px 16px; --rail-gap:2px;
+  --nav-h:36px; --fs-nav:13px; --fs-sub:12px; --sub-h:32px;
+  --rail-item-bg:linear-gradient(180deg,#fff,#f3f8fd); --rail-item-border:rgba(214,228,240,.8);
+  --rail-item-shadow:0 1px 2px rgba(11,58,105,.06),inset 0 1px 0 rgba(255,255,255,.95);
+  --rail-active-bg:linear-gradient(180deg,#eff7ff,#dcecfd);
+  --rail-active-shadow:inset 3px 0 0 var(--brand),0 3px 10px -6px rgba(11,111,216,.4);
+  --r:12px; --r-sm:8px; --r-lg:16px;
+  --card-bg:linear-gradient(180deg,#fff,#fbfdff); --card-border:#d6e4f0;
+  --card-shadow:0 1px 2px rgba(11,58,105,.05),0 12px 32px -26px rgba(11,58,105,.45),
+    inset 0 1px 0 rgba(255,255,255,.95);
+  --btn-h:34px; --btn-bg:linear-gradient(180deg,#2f8bef,#0b6fd8 52%,#0a60c2);
+  --btn-border:#0a62c7;
+  --btn-shadow:0 8px 20px -10px rgba(11,111,216,.65),inset 0 1px 0 rgba(255,255,255,.36);
+  --btn2-bg:linear-gradient(180deg,#fff,#f5fafe); --btn2-border:#c1d7e8;
+  --row-h:44px; --fs-table:13px; --fs-label:11px;
+  --table-head-bg:linear-gradient(180deg,#f4f9fe,#eaf3fb); --table-border:#d6e4f0;
+  --m-bg:linear-gradient(180deg,#f0f6fc,#e8f1f9); --m-border:transparent;
+  --kpi-num:20px; --hero-size:20px; --hero-align:center;
+  --main-pad:28px 32px 40px; --screen-gap:32px; --pad:16px; --gap:12px;
+}
+/* B 紧凑专业：仪器面板感，无模糊无渐变，靠线框和密度说话 */
+.v[data-variant="B"]{
+  --bg:#f4f6f8; --surface:#fff; --surface-2:#eef2f6;
+  --topbar-bg:#fff; --topbar-line:#d8dee6; --topbar-blur:none;
+  --mark-bg:#0c2f55;
+  --rail-w:176px; --rail-bg:#fff; --rail-line:#d8dee6; --rail-pad:12px 8px; --rail-gap:0;
+  --nav-h:30px; --fs-nav:12px; --fs-sub:12px; --sub-h:28px;
+  --rail-item-bg:transparent; --rail-item-border:transparent; --rail-item-shadow:none;
+  --rail-active-bg:#e8f1fb; --rail-active-shadow:inset 2px 0 0 var(--brand);
+  --r:6px; --r-sm:6px; --r-lg:8px;
+  --card-bg:#fff; --card-border:#d8dee6; --card-shadow:none;
+  --btn-h:30px; --btn-bg:#0b6fd8; --btn-border:#0b6fd8; --btn-shadow:none;
+  --btn2-bg:#fff; --btn2-border:#c3ccd6;
+  --row-h:32px; --fs-table:12px; --fs-label:11px;
+  --table-head-bg:#eef2f6; --table-border:#dde3ea;
+  --m-bg:#fff; --m-border:#dde3ea;
+  --kpi-num:18px; --hero-size:18px; --hero-align:left;
+  --main-pad:16px 20px 24px; --screen-gap:20px; --pad:12px; --gap:8px;
+}
+/* C 概览卡片：数字优先、卡片更大、彩色顶边，管理层视角 */
+.v[data-variant="C"]{
+  --bg:linear-gradient(180deg,#f4f9fe 0%,#e9f2fa 46%,#e3eef8 100%);
+  --surface:#fff; --surface-2:#f0f6fc;
+  --topbar-bg:linear-gradient(180deg,rgba(248,252,255,.94),rgba(232,242,251,.88));
+  --topbar-line:#c1d7e8; --topbar-blur:blur(14px) saturate(150%);
+  --mark-bg:linear-gradient(145deg,#3d97f2,#0b6fd8 58%,#0957b3);
+  --rail-w:200px; --rail-bg:rgba(255,255,255,.5); --rail-line:#d6e4f0;
+  --rail-pad:20px 12px; --rail-gap:4px;
+  --nav-h:40px; --fs-nav:13px; --fs-sub:12px; --sub-h:34px;
+  --rail-item-bg:transparent; --rail-item-border:transparent; --rail-item-shadow:none;
+  --rail-active-bg:#fff;
+  --rail-active-shadow:0 6px 16px -10px rgba(11,111,216,.5),inset 0 0 0 1px rgba(11,111,216,.18);
+  --r:16px; --r-sm:10px; --r-lg:20px;
+  --card-bg:#fff; --card-border:#e1ebf5;
+  --card-shadow:0 2px 8px rgba(11,58,105,.06),0 28px 60px -36px rgba(11,58,105,.55);
+  --btn-h:38px; --btn-bg:linear-gradient(180deg,#2f8bef,#0b6fd8 52%,#0a60c2);
+  --btn-border:#0a62c7;
+  --btn-shadow:0 10px 24px -10px rgba(11,111,216,.7),inset 0 1px 0 rgba(255,255,255,.4);
+  --btn2-bg:#fff; --btn2-border:#c1d7e8;
+  --row-h:48px; --fs-table:13px; --fs-label:11px;
+  --table-head-bg:transparent; --table-border:#e3ecf5;
+  --m-bg:#f4f9fe; --m-border:transparent;
+  --kpi-num:28px; --hero-size:24px; --hero-align:center;
+  --main-pad:28px 32px 40px; --screen-gap:36px; --pad:20px; --gap:16px;
+}
+/* D 定调版：A 的底子 + B 的侧栏去卡片 + C 的数字优先 */
+.v[data-variant="D"]{
+  --bg:linear-gradient(180deg,#f4f9fe 0%,#e9f2fa 46%,#e3eef8 100%);
+  --surface:#fff; --surface-2:#f0f6fc;
+  --topbar-bg:linear-gradient(180deg,rgba(248,252,255,.94),rgba(232,242,251,.88));
+  --topbar-line:#c1d7e8; --topbar-blur:blur(14px) saturate(150%);
+  --mark-bg:linear-gradient(145deg,#3d97f2,#0b6fd8 58%,#0957b3);
+  --rail-w:184px; --rail-bg:linear-gradient(180deg,rgba(255,255,255,.5),rgba(227,239,249,.6));
+  --rail-line:#d6e4f0; --rail-pad:20px 12px; --rail-gap:2px;
+  --nav-h:34px; --fs-nav:13px; --fs-sub:12px; --sub-h:30px;
+  --rail-item-bg:transparent; --rail-item-border:transparent; --rail-item-shadow:none;
+  --rail-active-bg:var(--brand-tint); --rail-active-shadow:inset 3px 0 0 var(--brand);
+  --r:12px; --r-sm:8px; --r-lg:16px;
+  --card-bg:linear-gradient(180deg,#fff,#fbfdff); --card-border:#d6e4f0;
+  --card-shadow:0 1px 2px rgba(11,58,105,.05),0 12px 32px -26px rgba(11,58,105,.45),
+    inset 0 1px 0 rgba(255,255,255,.95);
+  --btn-h:34px; --btn-bg:linear-gradient(180deg,#2f8bef,#0b6fd8 52%,#0a60c2);
+  --btn-border:#0a62c7;
+  --btn-shadow:0 8px 20px -10px rgba(11,111,216,.65),inset 0 1px 0 rgba(255,255,255,.36);
+  --btn2-bg:linear-gradient(180deg,#fff,#f5fafe); --btn2-border:#c1d7e8;
+  --row-h:44px; --fs-table:13px; --fs-label:11px;
+  --table-head-bg:linear-gradient(180deg,#eef6fd,#e3eef8); --table-border:#d6e4f0;
+  --m-bg:linear-gradient(180deg,#f0f6fc,#e8f1f9); --m-border:transparent;
+  --kpi-num:20px; --hero-size:20px; --hero-align:center;
+  --main-pad:28px 32px 40px; --screen-gap:32px; --pad:16px; --gap:12px;
+}
+
+/* ================= 外壳 ================= */
+.app{border-radius:14px;overflow:hidden;background:var(--bg);
+  border:1px solid rgba(11,58,105,.14);box-shadow:0 24px 60px -30px rgba(8,45,86,.45)}
+.topbar{display:flex;align-items:center;gap:12px;min-height:56px;padding:8px 20px;
+  background:var(--topbar-bg);border-bottom:1px solid var(--topbar-line);
+  backdrop-filter:var(--topbar-blur)}
+.mark{width:28px;height:28px;border-radius:var(--r-sm);display:grid;place-items:center;
+  color:#fff;font-size:13px;font-weight:700;background:var(--mark-bg)}
+.topbar b{font-size:14px;color:var(--ink);font-weight:600}
+.grow{flex:1}
+.search{display:inline-flex;align-items:center;gap:6px;height:32px;padding:0 10px;
+  border:1px solid var(--line-2);border-radius:var(--r-sm);color:var(--mut);
+  font-size:12px;background:var(--surface)}
+.search kbd{font:10px/1 var(--mono);border:1px solid var(--line);border-radius:4px;padding:2px 5px}
+.svc{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--mut)}
+.dot{width:7px;height:7px;border-radius:50%;background:var(--ok)}
+.shell{display:grid;grid-template-columns:var(--rail-w) minmax(0,1fr)}
+.rail{display:flex;flex-direction:column;gap:var(--rail-gap);padding:var(--rail-pad);
+  background:var(--rail-bg);border-right:1px solid var(--rail-line);min-height:520px}
+.rail-title{font-size:10px;letter-spacing:.14em;color:var(--mut);padding:0 8px 8px;
+  text-transform:uppercase}
+.nav{display:flex;align-items:center;gap:8px;height:var(--nav-h);padding:0 10px;
+  border-radius:var(--r-sm);color:var(--fg);font-size:var(--fs-nav);
+  background:var(--rail-item-bg);border:1px solid var(--rail-item-border);
+  box-shadow:var(--rail-item-shadow);text-decoration:none;width:100%;text-align:left}
+.nav svg{width:16px;height:16px;flex:0 0 auto}
+.nav.on{background:var(--rail-active-bg);color:var(--brand-2);font-weight:600;
+  box-shadow:var(--rail-active-shadow)}
+.nav.end{color:var(--mut);font-size:12px;background:transparent;border-color:transparent;
+  box-shadow:none}
+.nav-group{display:flex;flex-direction:column;gap:2px}
+.caret{margin-left:auto;color:var(--mut)}
+.sub{display:flex;flex-direction:column;gap:2px;margin:2px 0 4px 26px;padding-left:10px;
+  border-left:1px solid var(--line)}
+.subitem{display:flex;align-items:center;height:var(--sub-h);padding:0 8px;
+  border-radius:var(--r-sm);font-size:var(--fs-sub);color:var(--mut)}
+.subitem.on{background:var(--brand-tint);color:var(--brand-2);font-weight:600;
+  box-shadow:inset 2px 0 0 var(--lake)}
+.rail-grow{flex:1}
+.main{min-width:0;padding:var(--main-pad)}
+.screen{margin-bottom:var(--screen-gap)}
+.screen:last-child{margin-bottom:0}
+
+/* ================= 任务列表 ================= */
+.hero{text-align:var(--hero-align);margin-bottom:var(--gap)}
+.hero h2{font-size:var(--hero-size);line-height:1.3;color:var(--ink);margin:0;font-weight:650}
+.rule{display:block;width:48px;height:3px;margin:10px auto 0;border-radius:2px;
+  background:linear-gradient(90deg,var(--brand),var(--lake))}
+.v[data-variant="B"] .rule{display:none}
+.sec-t{font-size:13px;font-weight:650;color:var(--ink);
+  margin:var(--gap) 0;text-align:var(--hero-align)}
+.cards{display:grid;grid-template-columns:1.15fr 1fr;gap:var(--gap)}
+.card-main{background:var(--card-bg);border:1px solid var(--card-border);
+  border-radius:var(--r-lg);padding:var(--pad);box-shadow:var(--card-shadow);
+  display:flex;flex-direction:column;justify-content:space-between;min-height:172px}
+.side3{display:grid;gap:var(--gap)}
+.mini{background:var(--card-bg);border:1px solid var(--card-border);border-radius:var(--r);
+  padding:var(--pad);box-shadow:var(--card-shadow)}
+.cardh{display:flex;align-items:center;gap:8px}
+.cardh b{font-size:13px;color:var(--ink)}
+.card-main .cardh b{font-size:16px}
+.ico{width:26px;height:26px;border-radius:var(--r-sm);display:grid;place-items:center;
+  color:var(--brand);background:var(--brand-tint)}
+.cardd{font-size:12px;color:var(--mut);margin-top:8px;line-height:1.6}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;
+  height:var(--btn-h);padding:0 14px;border-radius:var(--r-sm);font-size:13px;
+  border:1px solid var(--btn2-border);background:var(--btn2-bg);color:var(--fg);
+  text-decoration:none;white-space:nowrap}
+.btn.primary{background:var(--btn-bg);border-color:var(--btn-border);color:#fff;
+  font-weight:600;box-shadow:var(--btn-shadow)}
+.btn.block{width:100%}
+.composer{display:flex;align-items:center;gap:8px;margin-top:var(--gap);padding:10px;
+  border:1px solid var(--line-2);border-radius:var(--r-lg);background:var(--surface);
+  box-shadow:var(--card-shadow)}
+.composer .ph{flex:1;color:var(--mut);font-size:13px}
+.send{width:34px;height:32px;border-radius:var(--r-sm);background:var(--btn-bg);
+  color:#fff;display:grid;place-items:center;font-size:13px}
+
+/* ================= 页头 / 区块 / 表格 ================= */
+.page-head{display:flex;align-items:flex-start;justify-content:space-between;gap:16px;
+  margin-bottom:var(--gap)}
+.v[data-variant="D"] .page-head{border-bottom:1px solid var(--line);padding-bottom:var(--pad)}
+.page-head h1{font-size:26px;line-height:1.15;letter-spacing:-.02em;color:var(--ink);
+  margin:0;font-weight:650}
+.page-head .sub{font-size:12px;color:var(--mut);margin:8px 0 0}
+.page-actions{display:flex;gap:8px;flex:0 0 auto}
+.section-head{display:flex;align-items:baseline;justify-content:space-between;
+  margin:0 0 12px}
+.section-head h2{position:relative;font-size:16px;color:var(--ink);margin:0;
+  padding-left:12px;font-weight:600}
+.section-head h2::before{content:"";position:absolute;left:0;top:3px;bottom:3px;width:3px;
+  border-radius:2px;background:linear-gradient(180deg,var(--brand) 62%,var(--lake) 62%)}
+.count{font-size:11px;color:var(--mut)}
+.table-wrap{border:1px solid var(--card-border);border-radius:var(--r);
+  background:var(--surface);box-shadow:var(--card-shadow);overflow:hidden}
+table{width:100%;border-collapse:collapse}
+th{font-size:var(--fs-label);color:var(--mut);text-align:left;font-weight:600;
+  padding:10px 16px;background:var(--table-head-bg);
+  border-bottom:1px solid var(--table-border);white-space:nowrap}
+td{font-size:var(--fs-table);height:var(--row-h);padding:0 16px;color:var(--fg);
+  border-top:1px solid var(--table-border);white-space:nowrap}
+.num{font-family:var(--mono);text-align:right}
+.v[data-variant="B"] th,.v[data-variant="B"] td{border-right:1px solid var(--table-border)}
+.v[data-variant="B"] th:last-child,.v[data-variant="B"] td:last-child{border-right:0}
+.pill{display:inline-flex;align-items:center;gap:6px;height:24px;padding:0 10px;
+  border-radius:999px;font-size:11px;border:1px solid var(--line);
+  background:var(--surface-2);color:var(--mut)}
+.v[data-variant="B"] .pill{border-radius:4px}
+.pill i{width:6px;height:6px;border-radius:50%;background:currentColor}
+.pill.ok{background:var(--ok-tint);color:var(--ok);border-color:rgba(22,128,75,.28)}
+.pill.warn{background:var(--warn-tint);color:var(--warn);border-color:rgba(154,103,0,.28)}
+
+/* ================= 运行台 ================= */
+.stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:var(--gap);
+  margin-bottom:var(--gap)}
+.stat{background:var(--card-bg);border:1px solid var(--card-border);border-radius:var(--r);
+  padding:var(--pad);box-shadow:var(--card-shadow)}
+.v[data-variant="C"] .stat{border-top:3px solid var(--brand)}
+.v[data-variant="C"] .stat:nth-child(2){border-top-color:var(--ok)}
+.v[data-variant="C"] .stat:nth-child(3){border-top-color:var(--lake-2)}
+.v[data-variant="C"] .stat:nth-child(4){border-top-color:var(--bad)}
+.stat span{font-size:12px;color:var(--mut)}
+.stat b{display:block;font-size:var(--kpi-num);line-height:1.2;margin-top:6px;color:var(--ink)}
+.stat:nth-child(2) b{color:var(--ok)}
+.stat:nth-child(3) b{color:var(--warn)}
+.stat:nth-child(4) b{color:var(--bad)}
+.channels{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:var(--gap)}
+.ch{position:relative;background:var(--card-bg);border:1px solid var(--card-border);
+  border-radius:var(--r);padding:var(--pad);padding-left:calc(var(--pad) + 4px);
+  box-shadow:var(--card-shadow);overflow:hidden}
+.ch::before{content:"";position:absolute;left:0;top:0;bottom:0;width:4px;background:var(--ok)}
+.ch.warn::before{background:var(--warn)}
+.ch.off::before{background:#b9cde0}
+.ch-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.ch-name{font-size:16px;font-weight:600;color:var(--ink)}
+.ch-sub{font-size:11px;color:var(--mut);margin-top:4px;white-space:nowrap;
+  overflow:hidden;text-overflow:ellipsis}
+.ch-metrics{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:12px 0}
+.m{background:var(--m-bg);border:1px solid var(--m-border);border-radius:var(--r-sm);
+  padding:8px}
+.m span{display:block;font-size:11px;color:var(--mut)}
+.m b{display:block;font-size:14px;color:var(--ink);margin-top:2px}
+.ch-foot{display:flex;justify-content:space-between;font-size:10px;color:var(--mut);
+  border-top:1px solid var(--table-border);padding-top:8px}
+
+/* ================= 空态 ================= */
+.empty{text-align:center;padding:40px 24px;border:1px dashed var(--line-2);
+  border-radius:var(--r);background:var(--surface)}
+.empty .art{display:none;margin:0 auto 8px}
+.empty .empty-ico{display:grid;place-items:center;width:40px;height:40px;margin:0 auto 8px;
+  border-radius:999px;color:var(--brand);background:var(--brand-tint)}
+.v[data-variant="D"] .empty .art{display:block}
+.v[data-variant="D"] .empty .empty-ico{display:none}
+.empty b{display:block;font-size:14px;color:var(--ink)}
+.empty p{margin:4px 0 0;font-size:12px;color:var(--mut)}
+
+/* ================= 定调说明 ================= */
+.decision{max-width:1360px;margin:0 auto 40px;padding:20px 24px;border-radius:14px;
+  background:#fff;border:1px solid rgba(11,58,105,.14);color:var(--fg)}
+.decision h2{font-size:16px;color:var(--ink);margin:0 0 10px}
+.decision ul{margin:0;padding-left:18px;font-size:13px;line-height:1.8}
+.decision li b{color:var(--ink)}
+@media(max-width:1100px){
+  .channels{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .stats{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+</style>
+</head>
+<body>
+<header class="proto-bar">
+  <b>平台 UI 方向发散 → 定调</b>
+  <span class="proto-note">示例数据，仅用于方向对比</span>
+  <nav class="proto-tabs">
+    <button data-v="A">A 雾面舒展</button>
+    <button data-v="B">B 紧凑专业</button>
+    <button data-v="C">C 概览卡片</button>
+    <button data-v="D" class="on">D 定调版</button>
+    <button data-v="ALL">四联对比</button>
+  </nav>
+</header>
+
+<main class="stage">
+
+<section class="v" data-variant="A" hidden>
+  <div class="v-label"><b>A 雾面舒展</b><span>现状路线：玻璃、柔和阴影、舒展密度</span></div>
+</section>
+
+<section class="v" data-variant="B" hidden>
+  <div class="v-label"><b>B 紧凑专业</b><span>仪器面板感：线框、高密度、等宽数字</span></div>
+</section>
+
+<section class="v" data-variant="C" hidden>
+  <div class="v-label"><b>C 概览卡片</b><span>数字优先：卡片更大、彩色顶边、管理视角</span></div>
+</section>
+
+<section class="v" data-variant="D">
+  <div class="v-label"><b>D 定调版</b><span>A 的底子 + B 的侧栏 + C 的数字优先</span></div>
+  <div class="app">
+    <header class="topbar">
+      <span class="mark">河</span><b>河海电池智能分析平台</b>
+      <span class="grow"></span>
+      <span class="search">搜索或跳转 <kbd>/</kbd></span>
+      <span class="svc"><i class="dot"></i>服务正常 · 10 秒前</span>
+    </header>
+    <div class="shell">
+      <aside class="rail">
+        <div class="rail-title">平台</div>
+        <a class="nav on" href="#">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a8 8 0 0 1-8 8H7l-4 3v-7a8 8 0 1 1 18-4z"/></svg>
+          <span>任务列表</span>
+        </a>
+        <div class="nav-group">
+          <a class="nav" href="#">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+            <span>设备</span>
+            <span class="caret"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"/></svg></span>
+          </a>
+          <div class="sub">
+            <a class="subitem on" href="#">新威</a>
+            <a class="subitem" href="#">新威 214（80 通道）</a>
+            <a class="subitem" href="#">东华</a>
+          </div>
+        </div>
+        <div class="nav-group">
+          <a class="nav" href="#">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
+            <span>数据集</span>
+            <span class="caret"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"/></svg></span>
+          </a>
+        </div>
+        <div class="nav-group">
+          <a class="nav" href="#">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M9 13h6M9 17h4"/></svg>
+            <span>报告</span>
+            <span class="caret"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"/></svg></span>
+          </a>
+        </div>
+        <span class="rail-grow"></span>
+        <a class="nav end" href="#">← 回到首页</a>
+      </aside>
+      <main class="main">
+
+        <section class="screen">
+          <div class="hero">
+            <h2>想查什么？</h2><i class="rule"></i>
+            <p class="sec-t">快捷操作</p>
+          </div>
+          <div class="cards">
+            <div class="card-main">
+              <div>
+                <div class="cardh">
+                  <span class="ico"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M9 13h6M9 17h4"/></svg></span>
+                  <b>生成 SOH 分析报告</b>
+                </div>
+                <p class="cardd">读取最新数据 → 计算指标 → 大模型撰写判断 → 校验 → 生成完整报告。约 1~2 分钟，过程可见。</p>
+              </div>
+              <a class="btn primary block" href="#">开始分析</a>
+            </div>
+            <div class="side3">
+              <div class="mini">
+                <div class="cardh">
+                  <span class="ico"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19V5M4 19h16M7 15l4-4 3 3 5-6"/></svg></span>
+                  <b>电池数据总览</b>
+                </div>
+                <p class="cardd">逐圈曲线、容量与库伦效率</p>
+              </div>
+              <div class="mini">
+                <div class="cardh">
+                  <span class="ico"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h4l2-5 3 10 2.5-5H21"/></svg></span>
+                  <b>运行台</b>
+                </div>
+                <p class="cardd">八通道实时看板</p>
+              </div>
+              <div class="mini">
+                <div class="cardh">
+                  <span class="ico"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8"/><path d="M12 8v4l3 2"/></svg></span>
+                  <b>历史报告</b>
+                </div>
+                <p class="cardd">打开或下载最近生成的报告</p>
+              </div>
+            </div>
+          </div>
+          <div class="composer">
+            <span class="ph">输入问题，Enter 发送 · Shift+Enter 换行</span>
+            <span class="send"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h15M13 6l6 6-6 6"/></svg></span>
+          </div>
+        </section>
+
+        <section class="screen">
+          <header class="page-head">
+            <div>
+              <h1>数据集 · 新威 8 通道</h1>
+              <p class="sub">只读界面：老设备（27-188-*）的采集数据只读，不会对测试机发命令</p>
+            </div>
+            <div class="page-actions">
+              <a class="btn" href="#">分析工作台</a>
+              <a class="btn primary" href="#">去看板</a>
+            </div>
+          </header>
+          <div class="section-head"><h2>全部数据集</h2><span class="count">27 个</span></div>
+          <div class="table-wrap">
+            <table>
+              <thead><tr>
+                <th>数据集</th><th>通道</th><th>测试号</th><th>状态</th>
+                <th>圈数</th><th>保持率</th><th>采集时间</th><th>操作</th>
+              </tr></thead>
+              <tbody>
+                <tr><td><a href="#">10-6 / 390</a></td><td>10-6</td><td class="num">390</td>
+                  <td><span class="pill ok"><i></i>已采完</span></td><td class="num">78</td>
+                  <td class="num">108.7%</td><td>2026-12-11 15:42</td><td><a href="#">分析 →</a></td></tr>
+                <tr><td><a href="#">10-4 / 388</a></td><td>10-4</td><td class="num">388</td>
+                  <td><span class="pill ok"><i></i>已采完</span></td><td class="num">78</td>
+                  <td class="num">105.7%</td><td>2026-12-11 14:28</td><td><a href="#">分析 →</a></td></tr>
+                <tr><td><a href="#">10-7 / 410</a></td><td>10-7</td><td class="num">410</td>
+                  <td><span class="pill warn"><i></i>采集中</span></td><td class="num">0</td>
+                  <td class="num">—</td><td>2026-12-11 14:27</td><td><a href="#">分析 →</a></td></tr>
+                <tr><td><a href="#">10-3 / 387</a></td><td>10-3</td><td class="num">387</td>
+                  <td><span class="pill warn"><i></i>采集中</span></td><td class="num">85</td>
+                  <td class="num">91.2%</td><td>2026-12-11 14:27</td><td><a href="#">分析 →</a></td></tr>
+                <tr><td><a href="#">10-1 / 385</a></td><td>10-1</td><td class="num">385</td>
+                  <td><span class="pill warn"><i></i>采集中</span></td><td class="num">104</td>
+                  <td class="num">89.8%</td><td>2026-12-11 14:27</td><td><a href="#">分析 →</a></td></tr>
+                <tr><td><a href="#">10-8 / 288</a></td><td>10-8</td><td class="num">288</td>
+                  <td><span class="pill ok"><i></i>已采完</span></td><td class="num">239</td>
+                  <td class="num">96.7%</td><td>2026-12-10 15:13</td><td><a href="#">分析 →</a></td></tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        <section class="screen">
+          <header class="page-head">
+            <div>
+              <h1>新威电池测试 · 通道总览</h1>
+              <p class="sub">八个通道，八个格子。采集器每 10 秒读取设备</p>
+            </div>
+            <div class="page-actions">
+              <span class="pill"><i></i>已读取采集器快照</span>
+              <a class="btn primary" href="#">立即刷新</a>
+            </div>
+          </header>
+          <div class="stats">
+            <div class="stat"><span>监控通道</span><b>8</b></div>
+            <div class="stat"><span>正常运行</span><b>6</b></div>
+            <div class="stat"><span>警告 / 停止</span><b>2</b></div>
+            <div class="stat"><span>异常 / 离线</span><b>0</b></div>
+          </div>
+          <div class="section-head"><h2>通道实时信息</h2><span class="count">8 路 · 每 1 秒读取采集器快照</span></div>
+          <div class="channels">
+            <div class="ch">
+              <div class="ch-head"><span class="ch-name">10-1</span><span class="pill ok"><i></i>运行中</span></div>
+              <p class="ch-sub">385 · 恒流充电 · 已 24:05</p>
+              <div class="ch-metrics">
+                <div class="m"><span>电压</span><b>3.7205</b></div>
+                <div class="m"><span>容量</span><b>0.1 mAh</b></div>
+                <div class="m"><span>容量保持率</span><b>89.78 %</b></div>
+                <div class="m"><span>圈数</span><b>107</b></div>
+              </div>
+              <div class="ch-foot"><span>更新于 209 秒前</span><a href="#">分析 →</a></div>
+            </div>
+            <div class="ch">
+              <div class="ch-head"><span class="ch-name">10-2</span><span class="pill ok"><i></i>运行中</span></div>
+              <p class="ch-sub">386 · 恒流充电 · 已 03:14</p>
+              <div class="ch-metrics">
+                <div class="m"><span>电压</span><b>3.5968</b></div>
+                <div class="m"><span>容量</span><b>0 mAh</b></div>
+                <div class="m"><span>容量保持率</span><b>86.67 %</b></div>
+                <div class="m"><span>圈数</span><b>46</b></div>
+              </div>
+              <div class="ch-foot"><span>更新于 209 秒前</span><a href="#">分析 →</a></div>
+            </div>
+            <div class="ch warn">
+              <div class="ch-head"><span class="ch-name">10-4</span><span class="pill"><i></i>已完成</span></div>
+              <p class="ch-sub">388 · — · 已 00:00</p>
+              <div class="ch-metrics">
+                <div class="m"><span>电压</span><b>2.8889</b></div>
+                <div class="m"><span>容量</span><b>0 mAh</b></div>
+                <div class="m"><span>容量保持率</span><b>105.74 %</b></div>
+                <div class="m"><span>圈数</span><b>1</b></div>
+              </div>
+              <div class="ch-foot"><span>更新于 209 秒前</span><a href="#">分析 →</a></div>
+            </div>
+            <div class="ch">
+              <div class="ch-head"><span class="ch-name">10-5</span><span class="pill ok"><i></i>运行中</span></div>
+              <p class="ch-sub">389 · 恒流放电 · 已 3:08:14</p>
+              <div class="ch-metrics">
+                <div class="m"><span>电压</span><b>2.6085</b></div>
+                <div class="m"><span>容量</span><b>0.1 mAh</b></div>
+                <div class="m"><span>容量保持率</span><b>105.11 %</b></div>
+                <div class="m"><span>圈数</span><b>66</b></div>
+              </div>
+              <div class="ch-foot"><span>更新于 209 秒前</span><a href="#">分析 →</a></div>
+            </div>
+          </div>
+        </section>
+
+        <section class="screen">
+          <div class="section-head"><h2>报告库</h2><span class="count">0 份</span></div>
+          <div class="empty">
+            <svg class="art" viewBox="0 0 120 84" width="120" height="84" fill="none"
+                 stroke="#0b6fd8" stroke-width="2" stroke-linecap="round"
+                 stroke-linejoin="round" aria-hidden="true">
+              <rect x="26" y="8" width="68" height="64" rx="8"/>
+              <path d="M38 26h44M38 38h44M38 50h28"/>
+              <circle cx="94" cy="68" r="10" fill="#fff"/>
+              <path d="M89 68h10" stroke="#d9a93b" stroke-width="2.4"/>
+            </svg>
+            <div class="empty-ico">
+              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
+            </div>
+            <b>还没有报告</b>
+            <p>回问答页生成一次 SOH 报告后，这里会出现。</p>
+          </div>
+        </section>
+
+      </main>
+    </div>
+  </div>
+</section>
+
+</main>
+
+<aside class="decision">
+  <h2>定调：D = A 的底子 + B 的侧栏 + C 的数字优先</h2>
+  <ul>
+    <li><b>取 A 的底子</b>：雾蓝渐变底、玻璃顶栏、柔和阴影、钴蓝渐变按钮。已经上线、长时间看屏不累，不推翻。</li>
+    <li><b>取 B 的侧栏</b>：导航去掉“白卡片”按钮，改成平铺 + 选中态一条钴蓝竖条。框架让位给内容，页面安静一档。</li>
+    <li><b>取 B 的表格</b>：表头加重一档、数字等宽；密度保持舒展（行高 44），不为了塞数据牺牲可读。</li>
+    <li><b>取 C 的数字优先</b>：指标数字保持显示级 20、标签 11（不新增字号档）；<b>不做</b>彩色顶边和顶部概览大带（要新数据源，超出 UI 定调范围）。</li>
+    <li><b>取 C 的空态</b>：空态换成一张线稿图，不再只是一个小图标。</li>
+    <li><b>不做</b>：第二种字体、新的装饰色、超过 3 层阴影、深色高对比边框、每处各写一套动效时长。</li>
+  </ul>
+</aside>
+
+<script>
+(function () {
+  var src = document.querySelector('.v[data-variant="D"] .app');
+  document.querySelectorAll('.v').forEach(function (sec) {
+    if (sec.querySelector('.app')) return;
+    sec.appendChild(src.cloneNode(true));
+  });
+  var tabs = document.querySelectorAll('.proto-tabs button');
+  function show(v) {
+    document.querySelectorAll('.v').forEach(function (s) {
+      s.hidden = (v !== 'ALL' && s.getAttribute('data-variant') !== v);
+    });
+    tabs.forEach(function (b) { b.classList.toggle('on', b.getAttribute('data-v') === v); });
+    window.scrollTo(0, 0);
+  }
+  tabs.forEach(function (b) {
+    b.addEventListener('click', function () { show(b.getAttribute('data-v')); });
+  });
+  show('D');
+})();
+</script>
+</body>
+</html>

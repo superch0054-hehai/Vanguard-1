@@ -5,10 +5,12 @@
   var toastEl = null;
   var toastTimer = 0;
 
-  function toast(text) {
+  /* kind：ok / bad / info（只改左边那条色条，文字样式不变） */
+  function toast(text, kind) {
     toastEl = toastEl || document.getElementById("ui-toast");
     if (!toastEl) return;
     toastEl.textContent = String(text || "");
+    toastEl.className = "ui-toast" + (kind ? " " + kind : "");
     toastEl.hidden = false;
     clearTimeout(toastTimer);
     toastTimer = setTimeout(function () { toastEl.hidden = true; }, 2600);

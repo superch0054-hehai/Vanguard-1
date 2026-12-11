@@ -43,11 +43,12 @@ def render(root: Path) -> bytes:
 </section>
 <section class="block">
   <div class="section-head"><h2>表单</h2></div>
-  <div class="card" style="max-width:560px">
+  <div class="card narrow">
     <label class="field">名称<input class="inp" value="示例"></label>
   </div>
 </section>"""
     extra = """
+.card.narrow{max-width:560px}
 .field{display:flex;flex-direction:column;gap:5px;font-size:11px;color:var(--mut)}
 .inp{height:32px;border:1px solid var(--line-2);border-radius:6px;background:var(--surface);
   color:var(--fg);padding:0 9px;font:12px var(--mono)}

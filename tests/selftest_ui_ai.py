@@ -619,8 +619,12 @@ def test_home() -> int:
     # ⚠ 只查 `.aicards{…}` 这条规则本身 —— 别拿整页找关键字：CSS 注释里也写着 align-items:start
     #   （第一版就这么写的，于是恒红，等于把注释当证据）。
     _cards = re.search(r"\.aicards\{[^}]*\}", home)
+    # 2026-12-11 舒适度改版：gap 改走 --sp-3，不再钉死 10px。
+    # 断言的仍是"大卡不设 align-items:start + 小卡列按内容高度排列"这两件事。
+    _aside = re.search(r"\.aiside3\{[^}]*\}", home)
     c.ok(_cards is not None and "align-items:start" not in _cards.group(0)
-         and ".aiside3{display:grid;gap:10px;align-content:start}" in home,
+         and _aside is not None and "display:grid" in _aside.group(0)
+         and "align-content:start" in _aside.group(0),
          "★ 一大三小：大卡撑满整行、小卡保持内容高度（改了要重新肉眼验一遍）")
     return c.report()
 
@@ -749,9 +753,10 @@ def test_pick_panel() -> int:
     for role in ("a", "b", "c", "d"):
         c.ok(f"id='pick_{role}'" in home, f"下拉 {role} 在")
     c.ok("value='10-1' selected" in home, "★ 默认值已填好并选中（10-1）")
-    # ⚠ 不能用裸 "display:none"：CSS 的 .aimask 里也有这一串，那样等于恒真。
-    #   要钉的是**行内**那一条（浮层默认收起）。
-    c.ok("id='aimask' style='display:none'" in home, "★ 浮层默认收起（不挡首页）")
+    # 2026-12-11：浮层默认收起从行内 style 改成 `.aimask` 规则（仓库规则测试禁止行内 style）。
+    # 只认 `.aimask{...display:none}` 这一条，不用裸 display:none（那会恒真）。
+    _mask = re.search(r"\.aimask\{[^}]*display:none", home)
+    c.ok(_mask is not None and "id='aimask'" in home, "★ 浮层默认收起（不挡首页）")
     c.ok("fetch('/ai/run?" in home and "method:'POST'" in home, "★ 确认后真的 POST /ai/run")
     c.ok("四个通道必须各不相同" in home, "前端有「不许重复」提示")
     c.ok("暂无数据，无法开始" not in home, "★ 有数据时不显示「暂无数据」")
@@ -3071,10 +3076,10 @@ const out = {};
   const h = boot();
   paint(h, { state: 'failed', stage: -1, stages: STAGES, lines: ['开始了'], n: 1 });
   out.failed = { now: h.els.ainow.textContent, cls: h.els.ainow.className,
-                 err: h.els.aierr.style.display, errText: h.els.aierr.textContent };
+                 err: h.els.aierr.hidden, errText: h.els.aierr.textContent };
   const h2 = boot();
   paint(h2, { state: 'cancelled', stage: 3, stages: STAGES, lines: [], n: 0 });
-  out.cancelled = { now: h2.els.ainow.textContent, err: h2.els.aierr.style.display };
+  out.cancelled = { now: h2.els.ainow.textContent, err: h2.els.aierr.hidden };
 }
 { /* ⑨ 完成态：报告链接浮出（打开 / 下载 dl=1） */
   const h = boot();
@@ -4198,9 +4203,9 @@ def test_run_js_behaviour() -> int:
          "★ 收尾那批行也完整铺满（不再逐字追）", str(o["done"]["tl7"]))
     # ⑧ failed / cancelled
     c.ok(o["failed"]["now"] == "出错了 —— 请看下面的日志" and o["failed"]["cls"].endswith("bad")
-         and o["failed"]["err"] == "block" and "报告没有生成" in o["failed"]["errText"],
+         and o["failed"]["err"] is False and "报告没有生成" in o["failed"]["errText"],
          "★ failed 大声显示（红字 + 红横幅）", json.dumps(o["failed"], ensure_ascii=False))
-    c.ok(o["cancelled"] == {"now": "已取消（报告没有生成）", "err": "block"},
+    c.ok(o["cancelled"] == {"now": "已取消（报告没有生成）", "err": False},
          "★ cancelled 也大声显示", str(o["cancelled"]))
     # ⑨ 完成后两个入口
     # ⚠ 这里是 JS 拼出来的**字符串**（还没经过浏览器解析），所以连接符是裸 `&`，

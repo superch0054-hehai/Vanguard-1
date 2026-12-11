@@ -50,11 +50,39 @@ def metric(label: str, value: str, unit: str = "", tone: str = "") -> str:
             f'<b class="metric-v">{esc(value)}{unit_html}</b></div>')
 
 
+# 空态线稿（定调：空态要有一张图领读，不只是一个小图标）。
+# 线条走 currentColor（钴蓝），徽标底色走 --surface，重音一笔用湖泊黄 / 成功绿。
+_ART_OPEN = ('<svg viewBox="0 0 120 84" width="120" height="84" fill="none" '
+             'stroke="currentColor" stroke-width="2" stroke-linecap="round" '
+             'stroke-linejoin="round" aria-hidden="true">')
+_EMPTY_ART = {
+    "doc": _ART_OPEN
+           + '<rect x="26" y="8" width="68" height="64" rx="8"/>'
+           + '<path d="M38 26h44M38 38h44M38 50h28"/>'
+           + '<circle class="badge" cx="94" cy="68" r="10"/>'
+           + '<path class="accent" d="M89 68h10" stroke-width="2.4"/></svg>',
+    "tray": _ART_OPEN
+            + '<path d="M20 36h80v28a8 8 0 0 1-8 8H28a8 8 0 0 1-8-8z"/>'
+            + '<path d="M20 36l10-18h60l10 18"/>'
+            + '<path d="M46 54h28" stroke-dasharray="4 6" opacity=".55"/>'
+            + '<circle class="badge" cx="96" cy="26" r="9"/>'
+            + '<path class="accent" d="M92 26h8" stroke-width="2.4"/></svg>',
+    "check": _ART_OPEN
+             + '<circle cx="60" cy="42" r="24"/>'
+             + '<path class="good" d="M49 42l8 8 15-17" stroke-width="2.6"/></svg>',
+}
+
+
 def empty(title: str, text: str = "", action: str = "", icon_name: str = "") -> str:
-    ico = f'<div class="empty-ico">{icon(icon_name or "folder", 22)}</div>' if icon_name else ""
+    """空态：线稿图 + 标题 + 说明 + 可选动作。
+
+    icon_name 现在只用来挑线稿：report / doc → 文档；check → 对勾；其余 → 托盘。
+    """
+    kind = {"report": "doc", "doc": "doc", "check": "check"}.get(icon_name, "tray")
+    art = f'<div class="empty-art">{_EMPTY_ART[kind]}</div>'
     text_html = f'<p>{esc(text)}</p>' if text else ""
     act_html = f'<div class="empty-act">{action}</div>' if action else ""
-    return (f'<div class="empty">{ico}<b>{esc(title)}</b>{text_html}{act_html}</div>')
+    return (f'<div class="empty">{art}<b>{esc(title)}</b>{text_html}{act_html}</div>')
 
 
 def card(body: str, cls: str = "") -> str:

@@ -45,7 +45,7 @@ def render(root: Path, online: bool, catalog=None, datasets=None) -> bytes:
         scanned = summary.get("scanned_at") or "—"
         meta = (f'扫描于 {c.esc(scanned)} · {int(summary.get("files") or 0)} 个文件 / '
                 f'{int(summary.get("roots") or 0)} 个实验目录')
-        body = (head + f'<p class="muted" style="font-size:11px">{meta}</p>'
+        body = (head + f'<p class="muted meta-sm">{meta}</p>'
                 + f'<div class="section-head"><h2>实验目录</h2>'
                   f'<span class="count">{len(datasets)} 个</span></div>'
                 + c.table(["数据集", "ID", "文件", "大小", "原始缓存"], rows))

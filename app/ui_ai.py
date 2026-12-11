@@ -40,38 +40,44 @@ from ui.run_page import (
 CHAT_P2_CSS = """
 /* 任务列表：占满 rail 宽度（不吃 .ui-sub 的缩进），长列表内部滚动 */
 #nav-qa{margin-left:0;padding-left:0;border-left:0}
-.rail-tasks{padding:0 2px 6px}
+.rail-tasks{padding:0 2px var(--sp-2)}
 /* 新建任务：整页唯一一块湖泊黄 —— 它是“要你动手”的入口，10% 的注意力花在这里 */
-.rail-new{display:flex;align-items:center;justify-content:space-between;gap:6px;width:100%;
-  white-space:nowrap;color:var(--ink);font-weight:600;font-size:12px;padding:6px 8px;cursor:pointer;
-  border:1px solid color-mix(in srgb,var(--lake-2) 45%,var(--line));border-radius:8px;
+.rail-new{display:flex;align-items:center;justify-content:space-between;gap:var(--sp-2);
+  width:100%;white-space:nowrap;color:var(--ink);font-weight:600;font-size:var(--fs-sm);
+  padding:var(--sp-2) var(--sp-3);cursor:pointer;
+  border:1px solid color-mix(in srgb,var(--lake-2) 45%,var(--line));border-radius:var(--r-sm);
   background:linear-gradient(180deg,#fffdf6 0%,#fbf0d6 100%);
   box-shadow:0 1px 2px rgba(169,121,28,.10),inset 3px 0 0 var(--lake),
-    inset 0 1px 0 rgba(255,255,255,.95)}
+    inset 0 1px 0 rgba(255,255,255,.95);
+  transition:background var(--dur-1),border-color var(--dur-1),box-shadow var(--dur-1)}
 .rail-new:hover{background:linear-gradient(180deg,#fffef9 0%,#f9e9c4 100%);
   border-color:var(--lake-2);
   box-shadow:0 4px 12px -8px rgba(217,169,59,.65),inset 3px 0 0 var(--lake-2),
     inset 0 1px 0 rgba(255,255,255,.9)}
-.rail-new kbd{font-size:10px;color:var(--mut);
+.rail-new:active{transform:translateY(1px)}
+.rail-new kbd{font-size:var(--fs-micro);color:var(--mut);
   border:1px solid color-mix(in srgb,var(--lake-2) 35%,var(--line));
-  border-radius:4px;padding:0 3px;background:rgba(255,255,255,.55)}
-#rail-search{width:100%;box-sizing:border-box;border:1px solid var(--line-2);border-radius:7px;
-  padding:4px 6px;margin:2px 0 6px;background:linear-gradient(180deg,#fff,#f7fbff);
-  box-shadow:inset 0 1px 2px rgba(11,58,105,.07)}
-#rail-search:focus{outline:none;border-color:color-mix(in srgb,var(--brand) 55%,var(--line));
+  border-radius:var(--r-xs);padding:0 4px;background:rgba(255,255,255,.55)}
+#rail-search{width:100%;box-sizing:border-box;height:32px;border:1px solid var(--line-2);
+  border-radius:var(--r-sm);padding:0 var(--sp-2);margin:var(--sp-1) 0 var(--sp-2);
+  background:linear-gradient(180deg,#fff,#f7fbff);color:var(--fg);
+  font-size:var(--fs-sm);box-shadow:inset 0 1px 2px rgba(11,58,105,.07)}
+#rail-search:focus{outline:none;border-color:var(--brand);
   box-shadow:0 0 0 3px color-mix(in srgb,var(--brand) 14%,transparent),
     inset 0 1px 2px rgba(11,58,105,.05)}
-.rail-list{display:flex;flex-direction:column;gap:1px;max-height:30vh;overflow:auto}
-.rail-group-label{font-size:10px;color:var(--mut);margin:6px 0 2px;padding-left:2px}
-.rail-task{display:flex;align-items:center;gap:3px;border-radius:6px;padding:2px 4px;
-  transition:background .12s,box-shadow .12s}
+.rail-list{display:flex;flex-direction:column;gap:2px;max-height:30vh;overflow:auto}
+.rail-group-label{font-size:var(--fs-micro);color:var(--mut);
+  margin:var(--sp-2) 0 2px;padding-left:2px}
+.rail-task{display:flex;align-items:center;gap:var(--sp-1);border-radius:var(--r-sm);
+  padding:var(--sp-1) 6px;transition:background var(--dur-1),box-shadow var(--dur-1)}
 .rail-task:hover{background:rgba(255,255,255,.85);box-shadow:0 1px 2px rgba(11,58,105,.07)}
 .rail-task.on{background:var(--brand-tint);
   box-shadow:inset 2px 0 0 var(--brand),0 1px 2px rgba(11,111,216,.12)}
 .rail-task-main{flex:1;min-width:0;border:0;background:transparent;text-align:left;
-  font-size:12px;color:var(--fg);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;cursor:pointer}
-.rail-act{display:none;font-size:10px;border:1px solid var(--line);background:transparent;
-  border-radius:4px;padding:0 3px;cursor:pointer}
+  font-size:var(--fs-sm);color:var(--fg);overflow:hidden;text-overflow:ellipsis;
+  white-space:nowrap;cursor:pointer}
+.rail-act{display:none;font-size:var(--fs-micro);border:1px solid var(--line);
+  background:transparent;border-radius:var(--r-xs);padding:0 4px;cursor:pointer}
 .rail-task:hover .rail-act{display:inline-block}
 /* rail 自身可滚：任务组变长时不把设备/数据集/报告顶出视口 */
 .ui-rail{overflow-y:auto}
@@ -79,45 +85,52 @@ CHAT_P2_CSS = """
 .qa-page.new{justify-content:center}
 .qa-page.chat{justify-content:flex-start}
 .qa-new-empty{text-align:center}
-.qa-hello{font-size:22px;font-weight:650;color:var(--ink);margin-bottom:14px}
+.qa-hello{font-size:var(--fs-display);font-weight:650;color:var(--ink);
+  line-height:var(--lh-title);margin-bottom:var(--sp-4)}
 /* 首页那句“想查什么？”下面一小段钴蓝→湖泊黄的短线：整页唯一的装饰性黄 */
-.qa-hello::after{content:"";display:block;width:46px;height:3px;margin:10px auto 0;
-  border-radius:2px;background:linear-gradient(90deg,var(--brand),var(--lake))}
-.qa-msgs{flex:1 1 auto;min-height:0;overflow:auto;text-align:left;padding:8px 0}
-.qa-head{font-size:13px;color:var(--mut);margin:2px 0 8px}
-.qa-composer{display:flex;align-items:flex-end;gap:8px;border:1px solid var(--glass-line);
-  border-radius:14px;padding:8px;
+.qa-hello::after{content:"";display:block;width:48px;height:3px;
+  margin:var(--sp-3) auto 0;border-radius:2px;
+  background:linear-gradient(90deg,var(--brand),var(--lake))}
+.qa-msgs{flex:1 1 auto;min-height:0;overflow:auto;text-align:left;padding:var(--sp-2) 0}
+.qa-head{font-size:var(--fs-sm);color:var(--mut);margin:var(--sp-1) 0 var(--sp-2)}
+.qa-composer{display:flex;align-items:flex-end;gap:var(--sp-2);
+  border:1px solid var(--glass-line);border-radius:var(--r-lg);padding:var(--sp-3);
   background:linear-gradient(180deg,rgba(255,255,255,.93),rgba(242,249,255,.88));
-  backdrop-filter:blur(10px);margin-top:10px;
-  box-shadow:0 2px 4px rgba(11,58,105,.06),0 22px 48px -34px rgba(11,58,105,.55),
-    inset 0 1px 0 #fff;
-  transition:border-color .15s,box-shadow .15s}
-.qa-composer:focus-within{border-color:color-mix(in srgb,var(--brand) 55%,var(--line));
-  box-shadow:0 0 0 3px color-mix(in srgb,var(--brand) 13%,transparent),
-    0 22px 48px -34px rgba(11,58,105,.55),inset 0 1px 0 #fff}
-#aisend{border:1px solid #0a62c7;border-radius:9px;color:#fff;
+  backdrop-filter:blur(10px);margin-top:var(--sp-3);box-shadow:var(--shadow-2);
+  transition:border-color var(--dur-1),box-shadow var(--dur-1)}
+.qa-composer:focus-within{border-color:color-mix(in srgb,var(--brand) 60%,var(--line));
+  box-shadow:0 0 0 3px color-mix(in srgb,var(--brand) 13%,transparent),var(--shadow-2)}
+#aisend{border:1px solid #0a62c7;border-radius:var(--r-sm);color:#fff;
+  height:32px;min-width:34px;padding:0 var(--sp-3);cursor:pointer;
   background:linear-gradient(180deg,#2f8bef 0%,#0b6fd8 52%,#0a60c2 100%);
   box-shadow:0 6px 14px -8px rgba(11,111,216,.65),inset 0 1px 0 rgba(255,255,255,.35);
-  padding:3px 10px;cursor:pointer}
-#aisend:hover{filter:brightness(1.06);
+  transition:filter var(--dur-1),box-shadow var(--dur-1),transform 80ms}
+#aisend:not(:disabled):hover{filter:brightness(1.06);
   box-shadow:0 8px 18px -8px rgba(11,111,216,.7),inset 0 1px 0 rgba(255,255,255,.4)}
-.qa-hint{font-size:10.5px;color:var(--mut);text-align:right;margin:4px 4px 0;white-space:nowrap}
-#aigq{flex:1;resize:none;border:0;outline:0;font:inherit;line-height:1.5;max-height:160px;background:transparent}
+#aisend:active{transform:translateY(1px)}
+#aisend:disabled{opacity:.45;cursor:not-allowed;filter:saturate(.35);
+  box-shadow:none}
+.qa-hint{font-size:var(--fs-label);color:var(--mut);text-align:right;
+  margin:var(--sp-1) var(--sp-1) 0;white-space:nowrap}
+#aigq{flex:1;resize:none;border:0;outline:0;font:inherit;
+  line-height:var(--lh-ui);max-height:160px;background:transparent}
 /* 对话：用户是“按文本收缩”的气泡（靠右，最多半屏）；平台回复铺满宽度、不加气泡底 */
-.qa-msgs .aians{margin:8px 0;max-width:100%;padding:0;border-radius:0;
-  background:transparent;line-height:1.75;white-space:pre-wrap}
+.qa-msgs .aians{margin:var(--sp-2) 0;max-width:100%;padding:0;border-radius:0;
+  background:transparent;font-size:var(--fs-body);line-height:1.7;white-space:pre-wrap}
 /* 用户气泡：亮钴蓝实心 + 顶部高光。平台回复仍是全宽无底，保持“读文章”的节奏 */
-.qa-msgs .aians.aiuser{width:fit-content;max-width:50%;margin-left:auto;
-  padding:8px 12px;border-radius:14px 14px 4px 14px;color:#fff;
+.qa-msgs .aians.aiuser{width:fit-content;max-width:52%;margin-left:auto;
+  padding:var(--sp-2) var(--sp-3);border-radius:var(--r-lg) var(--r-lg) 4px var(--r-lg);
+  color:#fff;
   background:linear-gradient(160deg,#2f8bef 0%,#0b6fd8 62%,#0a60c2 100%);
   box-shadow:0 8px 18px -12px rgba(11,111,216,.7),inset 0 1px 0 rgba(255,255,255,.28)}
 .qa-msgs .aians.aiassistant,.qa-msgs .aiturn .aians:not(.aiuser){margin-right:auto}
 @media (max-width:900px){.qa-msgs .aians.aiuser{max-width:85%}}
-.qa-msgs .aido{justify-content:flex-start;margin-top:6px}
+.qa-msgs .aido{justify-content:flex-start;margin-top:var(--sp-2)}
 .qa-msgs .aiwhy{text-align:left}
-.aiturn{display:flex;flex-direction:column;gap:6px;margin:0 0 14px}
-.aiguard{font-size:12px;color:var(--warn);margin-top:2px}
-.aictx{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--mut);margin:0 4px}
+.aiturn{display:flex;flex-direction:column;gap:var(--sp-2);margin:0 0 var(--sp-4)}
+.aiguard{font-size:var(--fs-sm);color:var(--warn);margin-top:2px}
+.aictx{display:flex;align-items:center;gap:var(--sp-2);font-size:var(--fs-sm);
+  color:var(--mut);margin:0 var(--sp-1)}
 .aictx[hidden]{display:none}
 .aictxring{flex:none}
 /* 深色：奶油黄换成深琥珀，钴蓝按钮换成浅钴蓝（深色下才压得住） */
@@ -129,12 +142,10 @@ CHAT_P2_CSS = """
   .rail-new:hover{background:linear-gradient(180deg,#332c1a 0%,#2a2415 100%);
     border-color:var(--lake-2)}
   .rail-new kbd{background:rgba(255,255,255,.06)}
-  #rail-search{background:linear-gradient(180deg,#132235,#0f1c2b);border-color:var(--line-2)}
+  #rail-search{background:linear-gradient(180deg,#14263a,#0f1c2b);border-color:var(--line-2)}
   .rail-task:hover{background:rgba(255,255,255,.06)}
-  .qa-composer{background:linear-gradient(180deg,rgba(19,34,53,.96),rgba(15,28,43,.93));
-    border-color:var(--line-2);
-    box-shadow:0 2px 4px rgba(0,0,0,.3),0 22px 48px -34px rgba(0,0,0,.85),
-      inset 0 1px 0 rgba(255,255,255,.05)}
+  .qa-composer{background:linear-gradient(180deg,rgba(21,37,53,.96),rgba(15,28,43,.93));
+    border-color:var(--line-2);box-shadow:var(--shadow-2)}
   #aisend{background:linear-gradient(180deg,#8cc8ff 0%,#5aa9ff 52%,#4a97ea 100%);
     border-color:#5aa9ff;color:var(--on-brand);
     box-shadow:0 6px 14px -8px rgba(90,169,255,.5),inset 0 1px 0 rgba(255,255,255,.45)}
@@ -333,7 +344,7 @@ def pick_panel(root: Path) -> str:
         f"<label class='aipk'>{_esc(_ROLE_LABEL[k])}"
         f"<select id='pick_{k}'>{opts(DEFAULT_PICK[k])}</select></label>"
         for k in ("a", "b", "c", "d"))
-    return (f"<div class='aimask' id='aimask' style='display:none'>"
+    return (f"<div class='aimask' id='aimask'>"
             f"<div class='aidlg' role='dialog' aria-label='确认这次对比的四个通道'>"
             f"<h3>确认这次对比的四个通道</h3>"
             f"<div class='airows'>{rows}</div>"
