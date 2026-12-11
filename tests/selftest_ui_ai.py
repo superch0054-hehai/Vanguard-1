@@ -3744,19 +3744,21 @@ const out = {};
   h.ctx.aiConfirmRender({ ch_a: '10-1', ch_b: '10-2', ch_c: '10-3', ch_d: '10-4' }, true);
   out.confirm_same_again = { before: _w0, after: h.els.aiconfirm._writes };
 }
-{ /* ⑥ 语音输入：非安全上下文（HTTP 且不是本机）→ 不支持、话筒藏、提示露出 */
+{ /* ⑥ 语音输入：非安全上下文（HTTP 且不是本机）→ 话筒仍在但置灰，提示露出 */
   const h = boot([], {secure: false});
   out.rec_nonsecure = {
     supported: h.ctx.aiRecSupported(),
     mic_hidden: !!h.els.aimic.hidden,
+    mic_off: h.els.aimic.getAttribute('data-off'),
     hint_hidden: !!h.els.aimichint.hidden,
   };
 }
-{ /* ⑦ 安全上下文 → 话筒出现、提示藏起来，三个按钮都绑好了 */
+{ /* ⑦ 安全上下文 → 话筒可点、提示藏起来，三个按钮都绑好了 */
   const h = boot([], {secure: true});
   out.rec_secure = {
     supported: h.ctx.aiRecSupported(),
     mic_hidden: !!h.els.aimic.hidden,
+    mic_off: h.els.aimic.getAttribute('data-off'),
     hint_hidden: !!h.els.aimichint.hidden,
     mic_bound: typeof h.els.aimic.onclick === 'function',
     stop_bound: typeof h.els.airecstop.onclick === 'function',
@@ -4116,13 +4118,15 @@ def test_home_voice_input() -> int:
         c.ok(False, "★ 桩 DOM 里跑 home_js() 的语音输入不崩", str(exc))
         return c.report()
     _ns = o["rec_nonsecure"]
-    c.ok(_ns["supported"] is False and _ns["mic_hidden"] is True and _ns["hint_hidden"] is False,
-         "★★ 非安全上下文：aiRecSupported() 为假、话筒藏起来、提示露出来",
+    c.ok(_ns["supported"] is False and _ns["mic_hidden"] is False
+         and _ns["mic_off"] == "1" and _ns["hint_hidden"] is False,
+         "★★ 非安全上下文：aiRecSupported() 为假，话筒仍在但置灰，提示露出来",
          json.dumps(_ns, ensure_ascii=False))
     _sec = o["rec_secure"]
-    c.ok(_sec["supported"] is True and _sec["mic_hidden"] is False and _sec["hint_hidden"] is True
+    c.ok(_sec["supported"] is True and _sec["mic_hidden"] is False
+         and _sec["mic_off"] != "1" and _sec["hint_hidden"] is True
          and _sec["mic_bound"] and _sec["stop_bound"] and _sec["cancel_bound"],
-         "★ 安全上下文：话筒出现、提示藏起来、三个按钮都绑好",
+         "★ 安全上下文：话筒可点、提示藏起来、三个按钮都绑好",
          json.dumps(_sec, ensure_ascii=False))
     _a1, _a2, _a3 = o["rec_apply_empty"], o["rec_apply_append"], o["rec_apply_blank"]
     c.ok(_a1["value"] == "你好" and _a1["asked"] == 0,

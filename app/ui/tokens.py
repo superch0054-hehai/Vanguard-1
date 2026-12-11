@@ -24,7 +24,7 @@ TOKENS_CSS = r"""
   /* 晨雾蓝（60%）：底、面、线 */
   --mist-50:#f7fbff; --mist-100:#eff6fc; --mist-200:#e3eef8; --mist-300:#d3e4f2;
   --mist-400:#bdd6ea; --mist-500:#a8c6de;
-  --bg:#e8f1f9; --surface:#ffffff; --surface-2:#f0f6fc; --surface-3:#e2eef8;
+  --bg:#e0ecf7; --surface:#ffffff; --surface-2:#f0f6fc; --surface-3:#e2eef8;
   --line:#d6e4f0; --line-2:#c1d7e8;
   /* 亮钴蓝（30%）：品牌、链接、主按钮、选中 */
   --cobalt-50:#f0f7ff; --cobalt-100:#e1effd; --cobalt-200:#c6dffb; --cobalt-300:#9cc9f8;
@@ -128,10 +128,10 @@ html{-webkit-text-size-adjust:100%}
 body{margin:0;background-color:var(--bg);color:var(--fg);
   background-image:
     var(--grain),
-    radial-gradient(1100px 620px at 12% -8%,rgba(255,255,255,.95),rgba(255,255,255,0) 62%),
-    radial-gradient(900px 540px at 88% 2%,rgba(176,213,244,.55),rgba(176,213,244,0) 60%),
-    radial-gradient(1200px 820px at 50% 110%,rgba(255,255,255,.7),rgba(255,255,255,0) 64%),
-    linear-gradient(180deg,#f4f9fe 0%,#e9f2fa 46%,#e3eef8 100%);
+    radial-gradient(1100px 620px at 12% -8%,rgba(255,255,255,.86),rgba(255,255,255,0) 62%),
+    radial-gradient(900px 540px at 88% 2%,rgba(164,204,240,.62),rgba(164,204,240,0) 60%),
+    radial-gradient(1200px 820px at 50% 110%,rgba(255,255,255,.58),rgba(255,255,255,0) 64%),
+    linear-gradient(180deg,#eef7fd 0%,#e2eef9 46%,#d9e9f5 100%);
   background-repeat:repeat,no-repeat,no-repeat,no-repeat,no-repeat;
   background-size:160px 160px,auto,auto,auto,auto;
   font:var(--fs-body)/var(--lh-body) var(--sans);

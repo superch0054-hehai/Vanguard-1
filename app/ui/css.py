@@ -13,7 +13,7 @@ SHELL_CSS = """
    旧页面不加载 assets/ui/app.css，所以外壳自己带一份完整变量与雾蓝底。
    --fg = 正文色；--ink = 标题墨色。★ 不要改名：测试与设计文档都引用 --ink。 */
 :root{color-scheme:light;
-      --bg:#e8f1f9;--panel:#fff;--panel-2:#f0f6fc;--fg:#17324c;--mut:#52697c;
+      --bg:#e0ecf7;--panel:#fff;--panel-2:#f0f6fc;--fg:#17324c;--mut:#52697c;
       --line:#d6e4f0;--line-2:#c1d7e8;
       --ok:#16804b;--warn:#9a6700;--bad:#b42318;
       --ok-tint:#e8f6ee;--warn-tint:#fdf4e0;--bad-tint:#fdecea;
@@ -44,10 +44,10 @@ SHELL_CSS = """
 body{margin:0;background-color:var(--bg);color:var(--fg);
      background-image:
        var(--grain),
-       radial-gradient(1100px 620px at 12% -8%,rgba(255,255,255,.95),rgba(255,255,255,0) 62%),
-       radial-gradient(900px 540px at 88% 2%,rgba(176,213,244,.55),rgba(176,213,244,0) 60%),
-       radial-gradient(1200px 820px at 50% 110%,rgba(255,255,255,.7),rgba(255,255,255,0) 64%),
-       linear-gradient(180deg,#f4f9fe 0%,#e9f2fa 46%,#e3eef8 100%);
+       radial-gradient(1100px 620px at 12% -8%,rgba(255,255,255,.86),rgba(255,255,255,0) 62%),
+       radial-gradient(900px 540px at 88% 2%,rgba(164,204,240,.62),rgba(164,204,240,0) 60%),
+       radial-gradient(1200px 820px at 50% 110%,rgba(255,255,255,.58),rgba(255,255,255,0) 64%),
+       linear-gradient(180deg,#eef7fd 0%,#e2eef9 46%,#d9e9f5 100%);
      background-repeat:repeat,no-repeat,no-repeat,no-repeat,no-repeat;
      background-size:160px 160px,auto,auto,auto,auto;
      font:var(--fs-body)/var(--lh-body) ui-sans-serif,-apple-system,"Segoe UI","Microsoft YaHei",sans-serif;
