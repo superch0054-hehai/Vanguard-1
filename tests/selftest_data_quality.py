@@ -222,5 +222,66 @@ class ContentVersionTest(unittest.TestCase):
         self.assertEqual(DC.content_version({"fingerprint": "x"}), "")
 
 
+class CollectorHookTest(unittest.TestCase):
+    """采集端接入：指纹/体检并入**同一条** manifest 记录（不追加第二行）。"""
+
+    def _collector(self, tmp: Path):
+        import collector as C
+        cfg = C.Config()
+        cfg.data_dir = tmp / "data"
+        cfg.data_dir.mkdir(parents=True, exist_ok=True)
+        return C.Collector(cfg)
+
+    def test_annotate_record_returns_short_fields(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            ddir = make_bucket(Path(tmp))
+            col = self._collector(Path(tmp))
+            ann = col._annotate_record(ddir)
+            self.assertEqual(len(ann["fingerprint"]["detail_sha256"]), 12)
+            self.assertEqual(len(ann["fingerprint"]["steps_sha256"]), 12)
+            self.assertEqual(ann["fingerprint"]["detail_rows"], 30)
+            self.assertEqual(ann["quality"]["verdict"], "PASS")
+
+    def test_manifest_upsert_merges_into_one_record(self) -> None:
+        """★ 关键不变量：一次采集只写一条记录，指纹/体检是并入而不是追加。"""
+        import collector as C
+        from neware_client import parse_channel
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ddir = make_bucket(root)
+            col = self._collector(root)
+            ch = parse_channel("27-188-10-1")
+            ann = col._annotate_record(ddir)
+            col._manifest_upsert(ch, "999", ddir, [], "BARCODE", complete=True,
+                                 detail_count=30, annotation=ann)
+            lines = (col.root / "manifest.jsonl").read_text(encoding="utf-8").strip().splitlines()
+            self.assertEqual(len(lines), 1, "一次 upsert 只能有一行")
+            rec = json.loads(lines[0])
+            self.assertEqual(rec["key"], "27-188-10-1|999")
+            self.assertIn("fingerprint", rec)
+            self.assertIn("quality", rec)
+
+    def test_disabled_returns_empty(self) -> None:
+        import os
+        with tempfile.TemporaryDirectory() as tmp:
+            ddir = make_bucket(Path(tmp))
+            col = self._collector(Path(tmp))
+            old = os.environ.get(DQ.ENV_DISABLE)
+            os.environ[DQ.ENV_DISABLE] = "0"
+            try:
+                self.assertEqual(col._annotate_record(ddir), {})
+            finally:
+                if old is None:
+                    os.environ.pop(DQ.ENV_DISABLE, None)
+                else:
+                    os.environ[DQ.ENV_DISABLE] = old
+
+    def test_bad_dir_never_raises(self) -> None:
+        """桶目录不存在 —— 只返回空 dict，不抛（采集流程不能被它打断）。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            col = self._collector(Path(tmp))
+            self.assertEqual(col._annotate_record(Path(tmp) / "nope"), {})
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

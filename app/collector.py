@@ -52,6 +52,7 @@ from dataclasses import dataclass, field, asdict
 from datetime import datetime, timedelta
 from pathlib import Path
 
+import data_quality
 import paths
 from typing import Any
 
@@ -783,6 +784,7 @@ class Collector:
         #   `_bucket_locked=True` = 调用方已经持有这个桶的锁（O_EXCL 不可重入）。
         ddir = dataset_dir(self.root, ch, testid)
         lock_cm = contextlib.nullcontext() if _bucket_locked else self._bucket_lock(ddir)
+        record: dict[str, Any] | None = None
         try:
             with lock_cm:
                 ddir.mkdir(parents=True, exist_ok=True)
@@ -825,6 +827,12 @@ class Collector:
                     # 丢掉就只能回头从 steps.csv 重算。曲线在 soh_preview 里已截断为前 20 圈。
                     "soh": soh,
                 }
+                # 指纹与体检**并入同一条记录**（不再追加第二行）：
+                #   manifest 的不变量是"一次采集一条记录"，多写一行会让
+                #   `len(manifest.load_all())` 之类的既有判断变形（首次实现被
+                #   selftest_collector 当场抓到）。代价是哈希/体检在锁内做一次，
+                #   只发生在"这轮结束"时，且体检有行数上限兜底。
+                record.update(self._annotate_record(ddir))
                 self.manifest.append(record)
                 self.collected.add(key)
                 # 桶状态：整份拉完 = 这轮已结束（报告据此决定要不要剔除被截断的末圈）
@@ -838,6 +846,21 @@ class Collector:
             + (f"  容量保持率 {soh.get('capacity_retention_pct')}%"
                if soh.get("available") else ""))
         return True
+
+    def _annotate_record(self, ddir: Path) -> dict[str, Any]:
+        """算这个桶的**短指纹 + 体检摘要**，供并入 manifest 那一条记录。
+
+        ★ 只返回、不写 manifest：记录由调用方写，保证"一次采集一条"。
+        ★ 任何异常都返回空 dict 并记 WARN —— 指纹/体检是增强信息，
+          绝不能因为它把采集搞失败。
+        """
+        if data_quality.disabled():
+            return {}
+        try:
+            return data_quality.analyze_for_record(ddir)
+        except Exception as exc:                    # noqa: BLE001 - 增强信息不许拖垮采集
+            log(f"  [指纹] {ddir.name}：分析失败（{type(exc).__name__}: {exc}），跳过", "WARN")
+            return {}
 
     def _wait_upload_complete(self, ch: Channel, testid: str,
                               interval: float = 15.0) -> bool:
@@ -1246,7 +1269,8 @@ class Collector:
     def _manifest_upsert(self, ch: Channel, testid: str, ddir: Path,
                          steps: list[dict[str, Any]], barcode: str,
                          complete: bool,
-                         detail_count: int | None = None) -> None:
+                         detail_count: int | None = None,
+                         annotation: dict[str, Any] | None = None) -> dict[str, Any]:
         """在索引（manifest.jsonl）里记一笔 —— **字段与 collect() 的记录完全一致**。
 
         为什么必须同格式：下游（make_share 的 summary、报告）会读 `soh`、`barcode`
@@ -1259,7 +1283,7 @@ class Collector:
         #   与报告、页面同一口径。增量那条路（complete 可能为 False）也走这里。
         soh = soh_preview(steps, finished=complete) if steps else {"available": False,
                                                                   "reason": "无工步层数据"}
-        self.manifest.append({
+        record = {
             "key": key, "channel": ch.key, "testid": testid,
             "devtype": ch.devtype, "devid": ch.devid,
             "subdevid": ch.subdevid, "chlid": ch.chlid,
@@ -1273,7 +1297,11 @@ class Collector:
             "dir": str(ddir),
             "parser_version": f"collector {VERSION}",
             "soh": soh,
-        })
+        }
+        if annotation:
+            record.update(annotation)
+        self.manifest.append(record)
+        return record
         self.collected.add(key)
 
     def finish_pass(self, ch: Channel, expected_testid: str | None = None) -> bool:
@@ -1316,6 +1344,7 @@ class Collector:
         if total > 0 and got >= total:
             # ★ 写水位/manifest 必须持锁（别的进程可能正在增量写这个桶）。
             #   锁内**重新数** got —— 锁外那次只是初判，别让旧值写进水位。
+            rec: dict[str, Any] | None = None
             try:
                 with self._bucket_lock(pdir):
                     got = self._count_rows(pdir / "detail.csv")
@@ -1325,9 +1354,10 @@ class Collector:
                     #   而且从结果上看不出来（正是 2026-10-19 那一类错的形状）。
                     steps = self._refresh_steps(ch, testid, pdir)
                     self._write_progress(pdir, testid, got, total, finished=True)
-                    self._manifest_upsert(ch, testid, pdir, steps,
-                                          self._barcode_of(ch), complete=complete,
-                                          detail_count=got)
+                    rec = self._manifest_upsert(ch, testid, pdir, steps,
+                                                self._barcode_of(ch), complete=complete,
+                                                detail_count=got,
+                                                annotation=self._annotate_record(pdir))
             except BucketBusy as exc:
                 log(f"  [桶] {ch.key}（测试 {testid}）：另一个进程正在写这个桶"
                     f"（{exc}），本轮跳过", "ERROR")
@@ -1555,6 +1585,7 @@ class Collector:
             return "more"
 
         pdir = self.bucket_dir(cu.ch, cu.testid)
+        rec: dict[str, Any] | None = None
         try:
             # ★ 提交前复核：下载期间可能有别的进程写同一个桶。
             #   水位/测试号和开始时不一致 → 丢弃本轮下载（重来比重复追加安全）。
@@ -1579,9 +1610,10 @@ class Collector:
                 self._write_progress(pdir, cu.testid, cu.wm + n_added, cu.count,
                                      finished=cu.complete)
                 # 桶一出现就要在索引里 —— 否则报告/Agent 看不到这轮测试
-                self._manifest_upsert(cu.ch, cu.testid, pdir, steps,
-                                      self._barcode_of(cu.ch), complete=cu.complete,
-                                      detail_count=cu.wm + n_added)
+                rec = self._manifest_upsert(
+                    cu.ch, cu.testid, pdir, steps, self._barcode_of(cu.ch),
+                    complete=cu.complete, detail_count=cu.wm + n_added,
+                    annotation=(self._annotate_record(pdir) if cu.complete else None))
                 log(f"  [桶] {cu.ch.key}：测试 {cu.testid} 新增 {n_added} 行"
                     f"（{cu.wm} → {cu.count}）"
                     + ("　已传完" if cu.complete else ""))

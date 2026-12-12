@@ -202,7 +202,7 @@ def check_bucket(ddir: Path, max_rows: int = QUALITY_MAX_ROWS) -> dict[str, Any]
             steps = figures.load_steps(ddir / STEPS_FILE)
         if (ddir / DETAIL_FILE).exists():
             detail = figures.load_detail(ddir / DETAIL_FILE)
-    except (OSError, UnicodeDecodeError, Exception) as exc:   # noqa: BLE001 - 坏文件也要给结论
+    except Exception as exc:            # noqa: BLE001 - 坏文件（编码/格式/IO）也要给结论
         return {
             "schema": 1, "verdict": "FAIL", "reason": "unreadable",
             "detail": f"读桶失败：{type(exc).__name__}: {exc}",
@@ -257,6 +257,36 @@ def write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
     tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=1) + "\n",
                    encoding="utf-8")
     os.replace(tmp, path)
+
+
+def analyze_for_record(ddir: Path, max_rows: int = QUALITY_MAX_ROWS) -> dict[str, Any]:
+    """给 manifest 用的**短摘要**：只保留 12 位哈希与体检计数，不含 items。
+
+    与 `analyze_bucket` 的分工：
+    * `analyze_bucket` = 完整的、要落盘的两份 JSON（给人/给 CLI 看）；
+    * `analyze_for_record` = 塞进索引一条记录的两小段（给下游机器读）。
+
+    ★ 不落盘、不写桶：调用方（collector）负责把它并入那唯一一条 manifest 记录。
+    ★ 目录不存在就直接返回 `{}` —— 对着空气算出一堆 WARN 只会误导下游。
+    """
+    ddir = Path(ddir)
+    if not ddir.is_dir():
+        return {}
+    fp = fingerprint_bucket(ddir)
+    q = check_bucket(ddir, max_rows=max_rows)
+    detail = str(fp.get("detail_sha256") or "")
+    steps = str(fp.get("steps_sha256") or "")
+    return {
+        "fingerprint": {
+            "detail_sha256": detail[:12],
+            "steps_sha256": steps[:12],
+            "detail_rows": fp.get("detail_rows", 0),
+        },
+        "quality": {
+            "verdict": q.get("verdict"),
+            "summary": q.get("summary") or {},
+        },
+    }
 
 
 def analyze_bucket(ddir: Path, write: bool = True,
