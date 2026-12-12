@@ -1,0 +1,198 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""data_quality 的离线测试：指纹稳定、体检生效、坏文件不炸、上限会跳过。
+
+全部离线：用临时目录现造桶，不连设备、不写仓库里的 runtime/data。
+"""
+from __future__ import annotations
+
+import csv
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+from _bootstrap import APP_DIR  # noqa: E402  （把 app/ 放进 sys.path）
+
+import data_quality as DQ  # noqa: E402
+
+STEP_COLS = ["seqid", "stepid", "cycleid", "steptype",
+             "startvolt", "endvolt", "startcurr", "cap", "eng", "dcir"]
+DETAIL_COLS = ["seqid", "stepid", "cycleid", "steptype", "testtime", "atime",
+               "volt", "curr", "cap", "eng", "dcir"]
+
+
+def make_bucket(root: Path, cycles: int = 3, points: int = 5,
+                reverse_current: bool = False, with_detail: bool = True,
+                finished: bool = True) -> Path:
+    """造一个结构正确的桶：dc(放电,负电流) → cc(充电,正电流)，时间单调递增。"""
+    ddir = root / "channel=27-188-10-1" / "testid=999"
+    ddir.mkdir(parents=True, exist_ok=True)
+
+    steps: list[dict] = []
+    detail: list[dict] = []
+    seq = 0
+    minute = 0
+    for cyc in range(cycles):
+        for kind, sign, v0, v1 in (("dc", -1, 1.2, 0.005), ("cc", 1, 0.005, 1.2)):
+            if reverse_current:
+                sign = -sign
+            stepid = len(steps) + 1
+            for i in range(points):
+                seq += 1
+                minute += 1
+                frac = (i + 1) / points
+                detail.append({
+                    "seqid": seq, "stepid": stepid, "cycleid": cyc, "steptype": kind,
+                    "testtime": i * 1000,
+                    "atime": f"2026-12-12 10:{minute // 60:02d}:{minute % 60:02d}",
+                    "volt": round(v0 + (v1 - v0) * frac, 4),
+                    "curr": sign * 1e-4,
+                    "cap": round(0.0005 * frac, 8),
+                    "eng": round(0.0002 * frac, 8),
+                    "dcir": 5.0 if kind == "dc" else "",
+                })
+            steps.append({
+                "seqid": seq, "stepid": stepid, "cycleid": cyc, "steptype": kind,
+                "startvolt": v0, "endvolt": v1, "startcurr": sign * 1e-4,
+                "cap": 0.0005, "eng": 0.0002,
+                "dcir": 5.0 if kind == "dc" else "",
+            })
+
+    _write_csv(ddir / "steps.csv", STEP_COLS, steps)
+    if with_detail:
+        _write_csv(ddir / "detail.csv", DETAIL_COLS, detail)
+    (ddir / "progress.json").write_text(json.dumps({
+        "testid": "999", "rows_collected": len(detail),
+        "total_on_device": len(detail), "finished": finished,
+    }, ensure_ascii=False), encoding="utf-8")
+    return ddir
+
+
+def _write_csv(path: Path, cols: list[str], rows: list[dict]) -> None:
+    with path.open("w", newline="", encoding="utf-8-sig") as fh:
+        w = csv.DictWriter(fh, fieldnames=cols)
+        w.writeheader()
+        w.writerows(rows)
+
+
+class FingerprintTest(unittest.TestCase):
+    def test_fingerprint_is_stable(self) -> None:
+        """同一个桶连算两次，两份指纹必须完全一致（否则"哪一版"无从谈起）。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            ddir = make_bucket(Path(tmp))
+            a = DQ.fingerprint_bucket(ddir)
+            b = DQ.fingerprint_bucket(ddir)
+            self.assertEqual(a["detail_sha256"], b["detail_sha256"])
+            self.assertEqual(a["steps_sha256"], b["steps_sha256"])
+            self.assertEqual(len(a["detail_sha256"]), 64)
+            self.assertEqual(a["detail_rows"], 30)
+            self.assertEqual(a["contract_version"], "1.0")
+
+    def test_detail_changes_steps_stays(self) -> None:
+        """追加一行明细：detail 指纹必变，steps 指纹不动（分清"数据变了"与"只重下了工步层"）。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            ddir = make_bucket(Path(tmp))
+            before = DQ.fingerprint_bucket(ddir)
+            with (ddir / "detail.csv").open("a", newline="", encoding="utf-8") as fh:
+                w = csv.writer(fh)
+                w.writerow([999, 6, 2, "cc", 4000, "2026-12-12 10:59:00",
+                            1.2, 1e-4, 0.0005, 0.0002, ""])
+            after = DQ.fingerprint_bucket(ddir)
+            self.assertNotEqual(before["detail_sha256"], after["detail_sha256"])
+            self.assertEqual(before["steps_sha256"], after["steps_sha256"])
+            self.assertEqual(after["detail_rows"], before["detail_rows"] + 1)
+
+    def test_missing_detail_is_null_not_crash(self) -> None:
+        """只有工步层的老桶：不崩，明细相关字段为 None/0，体检仍能给结论。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            ddir = make_bucket(Path(tmp), with_detail=False)
+            fp = DQ.fingerprint_bucket(ddir)
+            self.assertIsNone(fp["detail_sha256"])
+            self.assertEqual(fp["detail_rows"], 0)
+            self.assertIsNotNone(fp["steps_sha256"])
+            q = DQ.check_bucket(ddir)
+            self.assertIn(q["verdict"], ("PASS", "WARN", "FAIL"))
+
+
+class QualityTest(unittest.TestCase):
+    def test_clean_bucket_passes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            ddir = make_bucket(Path(tmp))
+            q = DQ.check_bucket(ddir)
+            self.assertEqual(q["verdict"], "PASS", q.get("items"))
+            self.assertEqual(q["summary"]["failed"], 0)
+            self.assertGreaterEqual(q["summary"]["total"], 7)
+            self.assertTrue(q["checks_version"].startswith("dq-"))
+
+    def test_reversed_current_fails(self) -> None:
+        """电流符号反了 → MUST 判 FAIL，且能点名是哪一项。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            ddir = make_bucket(Path(tmp), reverse_current=True)
+            q = DQ.check_bucket(ddir)
+            self.assertEqual(q["verdict"], "FAIL")
+            failed = [i for i in q["items"] if i["verdict"] == "FAIL"]
+            self.assertTrue(failed)
+            names = " ".join(i["name"] for i in failed)
+            self.assertIn("电流符号", names)
+
+    def test_too_many_rows_is_skipped(self) -> None:
+        """明细超过上限 → SKIPPED + too_large，而不是硬算把进程拖死。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            ddir = make_bucket(Path(tmp))
+            q = DQ.check_bucket(ddir, max_rows=5)
+            self.assertEqual(q["verdict"], "SKIPPED")
+            self.assertEqual(q["reason"], "too_large")
+            self.assertEqual(q["items"], [])
+
+
+class PersistTest(unittest.TestCase):
+    def test_analyze_writes_two_files(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            ddir = make_bucket(Path(tmp))
+            res = DQ.analyze_bucket(ddir)
+            self.assertTrue((ddir / "fingerprint.json").is_file())
+            self.assertTrue((ddir / "quality.json").is_file())
+            back_fp = json.loads((ddir / "fingerprint.json").read_text(encoding="utf-8"))
+            back_q = json.loads((ddir / "quality.json").read_text(encoding="utf-8"))
+            self.assertEqual(back_fp["detail_sha256"], res["fingerprint"]["detail_sha256"])
+            self.assertEqual(back_q["verdict"], res["quality"]["verdict"])
+            # 落盘后能读回来，且与重新计算的一致
+            self.assertIsNotNone(DQ.read_fingerprint(ddir))
+            self.assertIsNotNone(DQ.read_quality(ddir))
+
+    def test_no_write_leaves_bucket_untouched(self) -> None:
+        """--no-write 只算不写：桶里不该多出任何文件。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            ddir = make_bucket(Path(tmp))
+            before = sorted(p.name for p in ddir.iterdir())
+            DQ.analyze_bucket(ddir, write=False)
+            after = sorted(p.name for p in ddir.iterdir())
+            self.assertEqual(before, after)
+
+    def test_corrupt_quality_returns_none(self) -> None:
+        """坏文件不许抛异常 —— 调用方按"没有体检结论"处理。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            ddir = make_bucket(Path(tmp))
+            (ddir / "quality.json").write_text("{ not json", encoding="utf-8")
+            self.assertIsNone(DQ.read_quality(ddir))
+            self.assertIsNone(DQ.read_fingerprint(ddir))
+
+    def test_disable_flag(self) -> None:
+        """BATTERYLAB_QUALITY=0 时 disabled() 为真（采集侧据此整段跳过）。"""
+        import os
+        old = os.environ.get(DQ.ENV_DISABLE)
+        try:
+            os.environ[DQ.ENV_DISABLE] = "0"
+            self.assertTrue(DQ.disabled())
+            os.environ[DQ.ENV_DISABLE] = "1"
+            self.assertFalse(DQ.disabled())
+        finally:
+            if old is None:
+                os.environ.pop(DQ.ENV_DISABLE, None)
+            else:
+                os.environ[DQ.ENV_DISABLE] = old
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
