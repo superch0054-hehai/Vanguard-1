@@ -70,4 +70,4 @@ ssh ty1200 'cd ~/batterylab && bash scripts/dh_service.sh restart'
 - 看板快照：`runtime/data/grid_live.json`（运行时缓存，不是数据资产）
 - 日志：`runtime/logs/`；状态/租约：`runtime/state/`；备份：`runtime/backups/`
 
-口径、字段、单位与合并契约见 `AGENTS.md` 的「五之二、边端数据契约」。
+口径、字段、单位与合并契约见 [`docs/数据契约.md`](docs/数据契约.md)（唯一真相是 `app/data_contract.py`）。
