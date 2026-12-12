@@ -212,6 +212,27 @@ def dataset_id_for_record(rec: dict[str, Any],
     return dataset_id if is_valid_dataset_id(dataset_id) else ""
 
 
+def content_version(rec: dict[str, Any]) -> str:
+    """内容版本：优先 manifest 里持久化的指纹（前 12 位），回退 `dataset_version()`。
+
+    ★ 为什么指纹优先：`collected_at` 每次 manifest upsert 都会刷新，
+      增量期间版本每 tick 都在变 —— 它不是"哪一版数据"，只是"最后一次记录时间"。
+      指纹（`data_quality.fingerprint_bucket` 算的 detail_sha256）只在数据真的变了才变。
+
+    ★ 兼容：老记录没有 `fingerprint` 字段，此时退回 `dataset_version()`，
+      与加这个函数之前的行为一致（不改变既有调用方的结果）。
+    """
+    if not isinstance(rec, dict):
+        return ""
+    fp = rec.get("fingerprint")
+    if isinstance(fp, dict):
+        for key in ("detail_sha256", "steps_sha256"):
+            value = _text(fp.get(key))
+            if value:
+                return value[:12]
+    return dataset_version(rec)
+
+
 def dataset_version(rec: dict[str, Any]) -> str:
     """数据集版本：优先 `collected_at`，没有就用 `step_count`，都没有返回空串。"""
     if not isinstance(rec, dict):
@@ -236,4 +257,5 @@ __all__ = [
     "instrument_for_channel",
     "dataset_id_for_record",
     "dataset_version",
+    "content_version",
 ]

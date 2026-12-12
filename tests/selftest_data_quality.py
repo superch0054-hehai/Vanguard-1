@@ -194,5 +194,33 @@ class PersistTest(unittest.TestCase):
                 os.environ[DQ.ENV_DISABLE] = old
 
 
+class ContentVersionTest(unittest.TestCase):
+    """`data_contract.content_version`：指纹优先，没有指纹就回退采集时间。"""
+
+    def test_prefers_detail_fingerprint(self) -> None:
+        import data_contract as DC
+        rec = {"collected_at": "2026-12-12T10:00:00",
+               "fingerprint": {"detail_sha256": "a" * 64, "steps_sha256": "b" * 64}}
+        self.assertEqual(DC.content_version(rec), "a" * 12)
+
+    def test_falls_back_to_steps_fingerprint(self) -> None:
+        import data_contract as DC
+        rec = {"collected_at": "2026-12-12T10:00:00",
+               "fingerprint": {"detail_sha256": None, "steps_sha256": "b" * 64}}
+        self.assertEqual(DC.content_version(rec), "b" * 12)
+
+    def test_without_fingerprint_uses_collected_at(self) -> None:
+        """老记录没有 fingerprint → 与加这个函数之前的行为一致（不改变既有结果）。"""
+        import data_contract as DC
+        rec = {"collected_at": "2026-12-12T10:00:00"}
+        self.assertEqual(DC.content_version(rec), "2026-12-12T10:00:00")
+        self.assertEqual(DC.content_version(rec), DC.dataset_version(rec))
+
+    def test_garbage_input_is_empty(self) -> None:
+        import data_contract as DC
+        self.assertEqual(DC.content_version(None), "")          # type: ignore[arg-type]
+        self.assertEqual(DC.content_version({"fingerprint": "x"}), "")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

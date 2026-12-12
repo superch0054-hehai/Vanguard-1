@@ -70,6 +70,11 @@ def _dataset_meta_for_record(rec: dict) -> dict:
     version = data_contract.dataset_version(rec)
     if version:
         meta["dataset_version"] = version
+    # 内容版本（指纹优先）—— 与 dataset_version 并存，不替换：
+    # 前者是"数据是哪一版"，后者是"最后一次记录时间"，两者含义不同。
+    content = data_contract.content_version(rec)
+    if content:
+        meta["content_version"] = content
     return meta
 
 
@@ -705,6 +710,9 @@ def tool_cycle_metrics(root: Path, args: dict | None = None) -> ToolResult:
                 "warnings": warnings}
         if version:
             meta["dataset_version"] = version
+        content = data_contract.content_version(rec) if isinstance(rec, dict) else ""
+        if content:
+            meta["content_version"] = content
         text = _render()
         payload = {"meta": meta, "data": _data()}
         text_ok = len(text.encode("utf-8")) <= _CYCLE_TEXT_MAX_BYTES
