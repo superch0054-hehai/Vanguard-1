@@ -259,14 +259,18 @@ def write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
     os.replace(tmp, path)
 
 
-def analyze_for_record(ddir: Path, max_rows: int = QUALITY_MAX_ROWS) -> dict[str, Any]:
+def analyze_for_record(ddir: Path, max_rows: int = QUALITY_MAX_ROWS,
+                       write: bool = True) -> dict[str, Any]:
     """给 manifest 用的**短摘要**：只保留 12 位哈希与体检计数，不含 items。
 
     与 `analyze_bucket` 的分工：
     * `analyze_bucket` = 完整的、要落盘的两份 JSON（给人/给 CLI 看）；
     * `analyze_for_record` = 塞进索引一条记录的两小段（给下游机器读）。
 
-    ★ 不落盘、不写桶：调用方（collector）负责把它并入那唯一一条 manifest 记录。
+    ★ 只返回摘要；但 `write=True`（默认）时会把**完整结果**顺手写进桶的
+      `fingerprint.json` / `quality.json` —— 这样桶是自描述的：
+      被整桶复制到共享目录时，体检结论跟着一起走，不用再跑一遍 CLI。
+    ★ 计算只做一次（复用同一份 fp/q），不会为了落盘重算。
     ★ 目录不存在就直接返回 `{}` —— 对着空气算出一堆 WARN 只会误导下游。
     """
     ddir = Path(ddir)
@@ -274,6 +278,12 @@ def analyze_for_record(ddir: Path, max_rows: int = QUALITY_MAX_ROWS) -> dict[str
         return {}
     fp = fingerprint_bucket(ddir)
     q = check_bucket(ddir, max_rows=max_rows)
+    if write:
+        try:
+            write_json_atomic(ddir / FINGERPRINT_FILE, fp)
+            write_json_atomic(ddir / QUALITY_FILE, q)
+        except OSError:
+            pass                      # 落盘失败不影响返回摘要（manifest 照写）
     detail = str(fp.get("detail_sha256") or "")
     steps = str(fp.get("steps_sha256") or "")
     return {

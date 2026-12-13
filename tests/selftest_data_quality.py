@@ -241,6 +241,11 @@ class CollectorHookTest(unittest.TestCase):
             self.assertEqual(len(ann["fingerprint"]["steps_sha256"]), 12)
             self.assertEqual(ann["fingerprint"]["detail_rows"], 30)
             self.assertEqual(ann["quality"]["verdict"], "PASS")
+            # 落盘也在这一步完成：桶是自描述的，整桶复制时结论跟着走
+            self.assertTrue((ddir / "fingerprint.json").is_file())
+            self.assertTrue((ddir / "quality.json").is_file())
+            back = json.loads((ddir / "quality.json").read_text(encoding="utf-8"))
+            self.assertEqual(back["verdict"], "PASS")
 
     def test_manifest_upsert_merges_into_one_record(self) -> None:
         """★ 关键不变量：一次采集只写一条记录，指纹/体检是并入而不是追加。"""
@@ -281,6 +286,7 @@ class CollectorHookTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             col = self._collector(Path(tmp))
             self.assertEqual(col._annotate_record(Path(tmp) / "nope"), {})
+            self.assertFalse((Path(tmp) / "nope").exists())
 
 
 if __name__ == "__main__":
