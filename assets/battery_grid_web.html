@@ -295,7 +295,13 @@
     function ageText(iso) {
       const s = ageSeconds(iso);
       if (s === null) return "暂无实时数据";
-      return s < 2 ? "更新于 刚刚" : "更新于 " + s + " 秒前";
+      return s < 2 ? "更新于 刚刚" : "更新于 " + humanAge(s);
+    }
+    function humanAge(s) {
+      if (s >= 86400) return Math.floor(s / 86400) + " 天前";
+      if (s >= 3600) return Math.floor(s / 3600) + " 小时前";
+      if (s >= 60) return Math.floor(s / 60) + " 分钟前";
+      return s + " 秒前";
     }
     function tickAges() {
       document.querySelectorAll(".ch-age[data-at]").forEach(el => {
@@ -304,7 +310,7 @@
       const snap = document.querySelector(".snap-age[data-at]");
       if (snap) {
         const s = ageSeconds(snap.dataset.at);
-        snap.textContent = s === null ? "" : "快照 " + s + " 秒前";
+        snap.textContent = s === null ? "" : "快照 " + humanAge(s);
       }
     }
 
@@ -540,7 +546,12 @@
                           ? "—" : value(item.soh) + " %");
       metric("圈数", txt(item.cycleId));
 
-      if (item.message) addText(wrapper, "p", item.message, "ch-note");
+      if (item.message) {
+        // 断连原因只在页头提示条说一次；80 张卡片重复四行红字会把版面撑爆。
+        const note = String(item.message).startsWith("设备未连接")
+          ? "设备未连接" : item.message;
+        addText(wrapper, "p", note, "ch-note");
+      }
 
       const alerts = Array.isArray(item.alerts) ? item.alerts : [];
       if (alerts.length) {
