@@ -149,7 +149,7 @@ def search_dialog() -> str:
     entries = [
         ("任务列表", "/neware", "查新威和东华的数据与报告"),
         ("设备 · 新威", "/neware/devices/bts", "BTS 八通道"),
-        ("设备 · 新威 214", "/neware/devices/bts214", "BTS 80 通道 · 10 个单元"),
+        ("设备 · 新威 214", "/neware/devices/bts214", "BTS 80 通道 · 45 ℃ / 60 ℃ / 低温"),
         ("设备 · 东华", "/neware/devices/dh", "DH7006B 电化学表征"),
         ("数据集 · 新威 8 通道", "/neware/datasets/neware", "老设备 27-188-* 的采集数据"),
         ("数据集 · 新威 214", "/neware/datasets/neware214", "80 通道设备的归档数据（本期通常为空）"),

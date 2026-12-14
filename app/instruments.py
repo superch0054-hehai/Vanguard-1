@@ -61,6 +61,9 @@ class InstrumentSpec:
     # testid 补查每个 tick 最多花多少秒。实测 inquiredf ≈ 265 ms/路，
     # 16 路要 4.2 秒，正好卡在 5 秒 tick 边沿 —— 有预算就不会把 tick 拖爆。
     testid_budget_s: float = 3.0
+    # 可选：页面按“温度分区”分组（如 45 ℃ = 单元 1–4）。空 = 按小位机分单元。
+    # 这是**展示分组**，不改变采集/核对用的 channels 清单。
+    zones: tuple[tuple[str, tuple[int, ...]], ...] = ()
 
 
 def channel_key(devtype: int, devid: int, subdevid: int, chlid: int) -> str:
@@ -158,6 +161,27 @@ def _infer_layout(channels: tuple[str, ...]) -> tuple[int, int]:
     return (len(unique_subs), next(iter(per_sub.values())))
 
 
+def _as_zones(value: Any, field: str) -> tuple[tuple[str, tuple[int, ...]], ...]:
+    """`zones: [{"label": "45 ℃", "units": [1,2,3,4]}, ...]` → 元组形式。"""
+    if value is None:
+        return ()
+    if not isinstance(value, (list, tuple)):
+        raise RegistryError(f"{field} 必须是数组，收到 {value!r}")
+    out: list[tuple[str, tuple[int, ...]]] = []
+    for index, zone in enumerate(value):
+        if not isinstance(zone, dict):
+            raise RegistryError(f"{field}[{index}] 必须是对象，收到 {zone!r}")
+        label = str(zone.get("label") or "").strip()
+        if not label:
+            raise RegistryError(f"{field}[{index}] 缺少 label")
+        units = zone.get("units")
+        if not isinstance(units, (list, tuple)) or not units:
+            raise RegistryError(f"{field}[{index}].units 必须是非空整数数组")
+        parsed = tuple(_as_int(item, f"{field}[{index}].units") for item in units)
+        out.append((label, parsed))
+    return tuple(out)
+
+
 def _spec_from_dict(device: dict[str, Any], index: int) -> InstrumentSpec:
     instrument_id = device.get("instrument_id")
     if not isinstance(instrument_id, str) or not instrument_id.strip():
@@ -211,6 +235,7 @@ def _spec_from_dict(device: dict[str, Any], index: int) -> InstrumentSpec:
             f"{instrument_id}.testid_burst_per_tick", 16) or 16,
         testid_budget_s=_as_float(device.get("testid_budget_s"),
                                   f"{instrument_id}.testid_budget_s", 3.0),
+        zones=_as_zones(device.get("zones"), f"{instrument_id}.zones"),
     )
 
 
@@ -342,6 +367,51 @@ def groups(spec: InstrumentSpec) -> list[tuple[str, list[str]]]:
     for subdevid in sorted(by_sub):
         ordered = [ch for _, ch in sorted(by_sub[subdevid], key=lambda item: item[0])]
         out.append((f"单元 {subdevid}", ordered))
+    return out
+
+
+def _unit_span(units: Iterable[int]) -> str:
+    """`[1,2,3,4]` → 「单元 1–4」；不连续就逐个列。"""
+    ordered = list(units)
+    if ordered == list(range(ordered[0], ordered[-1] + 1)) and len(ordered) > 1:
+        return f"单元 {ordered[0]}–{ordered[-1]}"
+    return "单元 " + "、".join(str(u) for u in ordered)
+
+
+def display_groups(spec: InstrumentSpec) -> list[tuple[str, list[str]]]:
+    """**页面**分组：配置了 `zones` 就按温度分区，否则按小位机（单元）。
+
+    214 现场是三个温区（45 ℃ / 60 ℃ / 低温），按单元平铺会让同温区被拆成
+    好几段；这里只改展示，采集/核对仍以 `spec.channels` 为准。
+
+    配置写错要**当场报错**，不能静默少画通道：
+    单元重号、单元不存在都抛 `RegistryError`；没被任何分区覆盖的单元
+    单独成组排在最后（不丢通道）。
+    """
+    if not spec.zones:
+        return groups(spec)
+    by_sub: dict[int, list[str]] = {}
+    for name, channels in groups(spec):
+        by_sub[int(name.split()[1])] = channels
+
+    seen: set[int] = set()
+    out: list[tuple[str, list[str]]] = []
+    for label, units in spec.zones:
+        rows: list[str] = []
+        for unit in units:
+            if unit in seen:
+                raise RegistryError(
+                    f"{spec.instrument_id} 的单元 {unit} 同时出现在多个温度分区")
+            if unit not in by_sub:
+                raise RegistryError(
+                    f"{spec.instrument_id} 的温度分区「{label}」引用了不存在的"
+                    f"单元 {unit}（通道清单只有单元 {sorted(by_sub)}）")
+            seen.add(unit)
+            rows.extend(by_sub[unit])
+        out.append((f"{label}（{_unit_span(units)}）", rows))
+
+    for unit in sorted(set(by_sub) - seen):
+        out.append((f"单元 {unit}", by_sub[unit]))
     return out
 
 

@@ -1297,8 +1297,9 @@
       if (IS_FLAT) return;
       const sub = $("sub");
       if (sub) {
-        sub.textContent = TOTAL_CHANNELS + " 个通道，按 " + CFG.groups.length +
-          " 个单元分组。采集器定时读取设备；本页只读。";
+        sub.textContent = TOTAL_CHANNELS + " 个通道，" +
+          (CFG.groupHint || ("按 " + CFG.groups.length + " 个单元分组")) +
+          "。采集器定时读取设备；本页只读。";
       }
       const foot = $("foot");
       if (foot) {

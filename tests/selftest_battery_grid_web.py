@@ -885,9 +885,11 @@ class GridConfigRenderTests(unittest.TestCase):
         import paths
         specs = instruments.load_registry(Path(paths.CONFIG_DIR) / "devices.json")
         spec = next(s for s in specs if s.instrument_id == "neware_bts_214")
+        # 与 device_bts214 注入的配置一致：按温度分区（不是 10 个单元）。
         return {"instrument": "neware_bts_214", "refreshMs": 2000, "control": False,
+                "groupHint": "按温度分区（45 ℃ 32 路 · 60 ℃ 32 路 · 低温 16 路）",
                 "groups": [{"name": name, "channels": list(chs)}
-                           for name, chs in instruments.groups(spec)]}
+                           for name, chs in instruments.display_groups(spec)]}
 
     def _run(self, mode, rows, rows2=None, cfg=None):
         rows_path = self.dir / f"rows_{mode}.json"
@@ -917,19 +919,21 @@ class GridConfigRenderTests(unittest.TestCase):
         rows = [self._row(ch) for group in cfg["groups"] for ch in group["channels"]]
         first = self._run("grouped", rows, rows2=rows, cfg=cfg)["first"]
         self.assertEqual(first["total"], 80, "分组容器里的卡片合计必须是 80")
-        self.assertEqual(first["cardsChildren"], 10, "#cards 下是 10 个组")
-        self.assertEqual(first["groupCount"], 10)
-        self.assertEqual(first["titles"], [f"单元 {i}" for i in range(1, 11)])
-        self.assertEqual(first["perGroup"], [8] * 10)
+        self.assertEqual(first["cardsChildren"], 3, "#cards 下是 3 个温区")
+        self.assertEqual(first["groupCount"], 3)
+        self.assertEqual(first["titles"],
+                         ["45 ℃（单元 1–4）", "60 ℃（单元 5–8）", "低温（单元 9–10）"])
+        self.assertEqual(first["perGroup"], [32, 32, 16])
         self.assertEqual(sum(first["perGroup"]), 80, "分组容器里的卡片合计")
         self.assertEqual(first["chs"][:8],
                          [f"27-214-1-{i}" for i in range(1, 9)])
         self.assertEqual(first["chs"][-1], "27-214-10-8")
-        self.assertEqual(first["sums"], ["在跑 8 · 停 0 · 完成 0 · 保护 0"] * 10)
+        self.assertEqual(first["sums"], ["在跑 32 · 停 0 · 完成 0 · 保护 0"] * 2
+                         + ["在跑 16 · 停 0 · 完成 0 · 保护 0"])
         self.assertEqual(first["totalStat"], "80")
         self.assertIn("80 路", first["hint"])
         # 折叠状态默认展开，键名带 instrument。
-        self.assertEqual(first["collapsed"], ["0"] * 10)
+        self.assertEqual(first["collapsed"], ["0"] * 3)
         self.assertTrue(any("neware_bts_214" in key for key in first["store"]),
                         first["store"])
 
@@ -1058,8 +1062,8 @@ class GridConfigRenderTests(unittest.TestCase):
         for ch, (raw, view) in zip(cfg["groups"][0]["channels"], mixed):
             by_ch[ch].update(deviceStatus=raw, status=view)
         first = self._run("grouped", rows, rows2=rows, cfg=cfg)["first"]
-        self.assertEqual(first["sums"][0], "在跑 4 · 停 2 · 完成 1 · 保护 1")
-        self.assertEqual(first["sums"][1], "在跑 8 · 停 0 · 完成 0 · 保护 0")
+        self.assertEqual(first["sums"][0], "在跑 28 · 停 2 · 完成 1 · 保护 1")
+        self.assertEqual(first["sums"][1], "在跑 32 · 停 0 · 完成 0 · 保护 0")
         self.assertEqual((first["runningStat"], first["warningStat"], first["errorStat"]),
                          ("76", "3", "1"))
 
@@ -1093,7 +1097,7 @@ class GridConfigRenderTests(unittest.TestCase):
 
         specs = instruments.load_registry(Path(paths.CONFIG_DIR) / "devices.json")
         spec = next(s for s in specs if s.instrument_id == "neware_bts_214")
-        expected = instruments.groups(spec)
+        expected = instruments.display_groups(spec)
         page = device_bts214.render(self.dir).decode("utf-8")
         self.assertIn("window.__GRID_CONFIG__", page)
         self.assertIn('"instrument": "neware_bts_214"', page)
@@ -1104,8 +1108,10 @@ class GridConfigRenderTests(unittest.TestCase):
                         page.index("const LEGACY_CHANNELS"))
         self.assertIn("新威 214 · 运行台", page)
         self.assertIn('href="/neware/devices/bts214"', page)
-        self.assertEqual(len(expected), 10)
-        self.assertTrue(all(len(chs) == 8 for _, chs in expected))
+        self.assertEqual(len(expected), 3)
+        self.assertEqual([len(chs) for _, chs in expected], [32, 32, 16])
+        self.assertIn('"groupHint": "按温度分区（45 ℃ 32 路 · 60 ℃ 32 路 · 低温 16 路）"',
+                      page)
         for name, channels in expected:
             self.assertIn(f'"name": "{name}"', page)
             self.assertIn(f'"{channels[0]}"', page)
