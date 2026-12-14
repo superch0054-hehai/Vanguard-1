@@ -297,9 +297,27 @@ def instrument_rows(payload: dict, instrument_id: str) -> list[dict[str, Any]]:
             and (row.get("instrument_id") or LEGACY_INSTRUMENT_ID) == wanted]
 
 
+def _human_age(age: float | None) -> str:
+    """把秒数说成人话：8.8 天不要写成“763756 秒前”。"""
+    if age is None:
+        return "未知"
+    if age >= 86400:
+        return f"{int(age // 86400)} 天前"
+    if age >= 3600:
+        return f"{int(age // 3600)} 小时前"
+    if age >= 60:
+        return f"{int(age // 60)} 分钟前"
+    return f"{int(age)} 秒前"
+
+
 def _row_staleness(row: dict[str, Any], current: float, limit: float,
-                   updated_at: Any) -> dict[str, Any]:
-    """按行判过期：用行自己的 `snapshotAt`，缺了才回落顶层 `updated_at`。"""
+                   updated_at: Any, connected: bool = True,
+                   error: str = "") -> dict[str, Any]:
+    """按行判过期：用行自己的 `snapshotAt`，缺了才回落顶层 `updated_at`。
+
+    `connected=False` 是“设备没连上”（214 BTS 关机/软件没开），不是“采集器忙”
+    —— 这两种状态给用户的下一步完全不同，不能都写成“搬运大测试数据”。
+    """
     stamp_text = row.get("snapshotAt") or updated_at
     stamp = _parse_time(stamp_text)
     age = None if stamp is None else max(0.0, current - stamp)
@@ -308,9 +326,13 @@ def _row_staleness(row: dict[str, Any], current: float, limit: float,
     row["stale"] = bool(stale)
     if stale:
         row["status"] = "offline"
-        when = "未知" if age is None else f"{int(age)} 秒前"
-        row["message"] = (f"采集器忙（可能正在搬运大测试数据）："
-                          f"快照已过期，最近一次读取在 {when}")
+        when = _human_age(age)
+        if connected is False:
+            reason = f"：{error.strip()}" if str(error or "").strip() else ""
+            row["message"] = f"设备未连接{reason}；最后快照在 {when}"
+        else:
+            row["message"] = (f"采集器忙（可能正在搬运大测试数据）："
+                              f"快照已过期，最后快照在 {when}")
     return row
 
 
@@ -322,6 +344,11 @@ def _read_v2(payload: dict, now: float | None,
     limit = float(payload.get("stale_after_s") or STALE_AFTER_S)
     updated_at = payload.get("updated_at")
     selected = instrument_rows(payload, wanted)
+    blocks = payload.get("instruments")
+    block = next((b for b in (blocks or []) if isinstance(b, dict)
+                  and (b.get("instrument_id") or LEGACY_INSTRUMENT_ID) == wanted), {})
+    connected = bool(block.get("connected", True))
+    error = str(block.get("error") or "")
 
     if wanted == LEGACY_INSTRUMENT_ID:
         by_key = {row.get("channel"): row for row in selected}
@@ -331,10 +358,11 @@ def _read_v2(payload: dict, now: float | None,
             base.update(by_key.get(key) or {})
             base["channel"] = key
             base["instrument_id"] = LEGACY_INSTRUMENT_ID
-            result.append(_row_staleness(base, current, limit, updated_at))
+            result.append(_row_staleness(base, current, limit, updated_at,
+                                         connected, error))
         return result
 
-    return [_row_staleness(dict(row), current, limit, updated_at)
+    return [_row_staleness(dict(row), current, limit, updated_at, connected, error)
             for row in selected]
 
 

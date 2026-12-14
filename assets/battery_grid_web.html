@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>BatteryLab · 八通道实时看板</title>
+  <title>电研智枢 · 八通道实时看板</title>
   <style>
     /* ★ 用 .gridpage 而不是 :root/body：同一份文件既作独立页（body 带此类），
        也被平台套进 ui_ai.shell（div 带此类）。全局 body 规则会把平台外壳一起改掉。
@@ -736,10 +736,13 @@
         state.entries = new Map(list.filter(item=>WATCH.has(item.channel))
                                    .map(item=>[item.channel,item]));
         const stale = list.length > 0 && list.every(item => item.stale);
+        const disconnected = list.some(
+          item => String(item.message || "").startsWith("设备未连接"));
         const root = document.querySelector(".gridpage");
         if (root) root.classList.toggle("is-stale", stale);
-        $("connection").textContent = stale
-          ? "采集器快照已过期（采集器忙）" : "已读取采集器快照";
+        $("connection").textContent = disconnected
+          ? "设备未连接"
+          : (stale ? "采集器快照已过期（采集器忙）" : "已读取采集器快照");
         const snap = list.length ? (list[0].snapshotAt || "") : "";
         const alertCount = list.reduce(function (n, item) {
           return n + ((item.alerts || []).length);

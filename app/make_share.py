@@ -153,7 +153,7 @@ def build_readme(recs: list[dict], generated: str) -> str:
 
     a("# 电池实验数据 —— 给 AI 助手的使用说明")
     a("")
-    a(f"> 生成时间：{generated}　|　数据集：{len(recs)} 份　|　由 BatteryLab 采集程序自动生成")
+    a(f"> 生成时间：{generated}　|　数据集：{len(recs)} 份　|　由电研智枢采集程序自动生成")
     a("")
     a("这是**实验室电池测试系统自动采集**的数据。你可以读这些文件来回答问题、")
     a("做分析；**要出报告请走专门的那条路**，见下。")

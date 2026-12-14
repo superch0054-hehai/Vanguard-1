@@ -15,6 +15,8 @@
 from __future__ import annotations
 
 import json
+import threading
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterable
@@ -398,37 +400,113 @@ class Runtime:
     client_factory: Any = None
     adapter_factory: Any = None
     adapters: dict[str, Any] = field(default_factory=dict)
+    # ★ 启动失败不再“永久跳过”：后台每隔 retry_interval 秒重试一次。
+    #   214 那台 BTS 断电/软件没开时，旧行为要等人重启采集器才会再连；
+    #   现在 BTS 恢复后最多等一个重试周期就自己接上（2026-12-14 现场问题）。
+    retry_interval: float = 60.0
+    _lock: Any = field(default_factory=threading.Lock, init=False, repr=False)
+    _retry_stop: Any = field(default_factory=threading.Event, init=False, repr=False)
+    _retry_thread: Any = field(default=None, init=False, repr=False)
+    _retry_failed: list = field(default_factory=list, init=False, repr=False)
+    _retry_logged: dict = field(default_factory=dict, init=False, repr=False)
 
     # -- 生命周期 ---------------------------------------------------------
 
     def start(self) -> None:
-        """起每台设备的适配器。**任何一台失败都只跳过它自己**，不影响采集主循环。"""
+        """起每台设备的适配器。失败的设备进入后台重试，不影响采集主循环。"""
         import live_aggregator
 
         root = Path(self.data_dir)
         sink = live_aggregator.get_aggregator(root)
         logs = Path(self.logs_dir) if self.logs_dir else root.parent / "logs"
+        failed: list[InstrumentSpec] = []
         for spec in self.specs:
             if spec.legacy:
                 continue
             if not spec.enabled:
                 _log(f"设备 {spec.instrument_id} 未启用（enabled=false），跳过")
                 continue
-            if spec.instrument_id in self.adapters:
-                continue
+            with self._lock:
+                if spec.instrument_id in self.adapters:
+                    continue
             try:
-                sink.activate(spec.instrument_id, list(spec.channels))
-                factory = (self.adapter_factory
-                           or self._real_adapter(spec, sink, logs, root))
-                adapter = factory()
-                adapter.start()
-                self.adapters[spec.instrument_id] = adapter
-                _log(f"设备 {spec.instrument_id} 已启动"
-                     f"（{spec.host}:{spec.port}，{len(spec.channels)} 路，"
-                     f"collect={spec.collect}）")
+                self._start_spec(spec, sink, logs, root)
             except Exception as exc:      # noqa: BLE001
-                _log(f"设备 {spec.instrument_id} 启动失败，跳过："
+                _log(f"设备 {spec.instrument_id} 启动失败，"
+                     f"每 {self.retry_interval:g}s 重试："
                      f"{type(exc).__name__}: {exc}", "ERROR")
+                self._mark_disconnected(sink, spec.instrument_id, exc)
+                failed.append(spec)
+        if failed and not (self._retry_thread and self._retry_thread.is_alive()):
+            self._retry_failed = failed
+            self._retry_thread = threading.Thread(
+                target=self._retry_loop, args=(sink, logs, root),
+                name="device-retry", daemon=True)
+            self._retry_thread.start()
+
+    def _start_spec(self, spec: InstrumentSpec, sink: Any,
+                    logs: Path, root: Path) -> None:
+        """真正建连接并起适配器；失败直接抛，由 start()/重试线程接住。"""
+        sink.activate(spec.instrument_id, list(spec.channels))
+        factory = (self.adapter_factory
+                   or self._real_adapter(spec, sink, logs, root))
+        adapter = factory()
+        adapter.start()
+        with self._lock:
+            if spec.instrument_id in self.adapters:
+                try:
+                    adapter.stop()
+                except Exception:         # noqa: BLE001
+                    pass
+                return
+            self.adapters[spec.instrument_id] = adapter
+        _log(f"设备 {spec.instrument_id} 已启动"
+             f"（{spec.host}:{spec.port}，{len(spec.channels)} 路，"
+             f"collect={spec.collect}）")
+
+    def _mark_disconnected(self, sink: Any, instrument_id: str,
+                           exc: BaseException) -> None:
+        """把失败写进快照：页面应显示“设备未连接”，不是“采集器忙”。"""
+        try:
+            sink.mark_disconnected(
+                instrument_id, f"{type(exc).__name__}: {exc}")
+        except Exception as exc2:         # noqa: BLE001
+            _log(f"设备 {instrument_id} 未连接状态写入失败："
+                 f"{type(exc2).__name__}: {exc2}", "WARN")
+
+    def _retry_loop(self, sink: Any, logs: Path, root: Path) -> None:
+        """失败设备的重试线程。成功即移出列表；全部成功后线程自己退出。"""
+        while not self._retry_stop.wait(max(0.05, float(self.retry_interval))):
+            for spec in list(self._retry_failed):
+                if self._retry_stop.is_set():
+                    return
+                with self._lock:
+                    if spec.instrument_id in self.adapters:
+                        self._drop_failed(spec)
+                        continue
+                try:
+                    self._start_spec(spec, sink, logs, root)
+                except Exception as exc:  # noqa: BLE001
+                    self._mark_disconnected(sink, spec.instrument_id, exc)
+                    now = time.monotonic()
+                    last = self._retry_logged.get(spec.instrument_id, 0.0)
+                    if now - last >= 600:     # 每 10 分钟最多一条，别刷爆日志
+                        self._retry_logged[spec.instrument_id] = now
+                        _log(f"设备 {spec.instrument_id} 重试仍失败："
+                             f"{type(exc).__name__}: {exc}", "WARN")
+                else:
+                    self._retry_logged.pop(spec.instrument_id, None)
+                    self._drop_failed(spec)
+                    _log(f"设备 {spec.instrument_id} 重试成功"
+                         f"（{spec.host}:{spec.port}）")
+            if not self._retry_failed:
+                return
+
+    def _drop_failed(self, spec: InstrumentSpec) -> None:
+        try:
+            self._retry_failed.remove(spec)
+        except ValueError:
+            pass
 
     def _real_adapter(self, spec: InstrumentSpec, sink: Any,
                       logs: Path, root: Path):
@@ -446,19 +524,31 @@ class Runtime:
         return make
 
     def stop(self, timeout: float = 10.0) -> None:
-        for instrument_id, adapter in list(self.adapters.items()):
+        # 先停重试线程，免得它在我们拆适配器时又起一个新的
+        self._retry_stop.set()
+        thread = self._retry_thread
+        if thread is not None and thread.is_alive():
+            thread.join(timeout=min(timeout, 2.0))
+        self._retry_thread = None
+        with self._lock:
+            items = list(self.adapters.items())
+        for instrument_id, adapter in items:
             try:
                 adapter.stop(timeout)
             except Exception as exc:      # noqa: BLE001
                 _log(f"设备 {instrument_id} 停止异常：{type(exc).__name__}: {exc}",
                      "WARN")
-        self.adapters.clear()
+        with self._lock:
+            self.adapters.clear()
+        self._retry_failed.clear()
 
     # -- 观测 -------------------------------------------------------------
 
     def health(self) -> dict[str, Any]:
         out: dict[str, Any] = {}
-        for instrument_id, adapter in self.adapters.items():
+        with self._lock:
+            items = list(self.adapters.items())
+        for instrument_id, adapter in items:
             try:
                 out[instrument_id] = dict(adapter.health())
             except Exception as exc:      # noqa: BLE001

@@ -48,7 +48,8 @@ def row(channel, instrument_id, *, slot=None, snapshot_at=None, **fields):
 
 
 def v2_payload(*, legacy_age: float = 3.0, age_214: float = 3.0,
-               legacy_channels=None) -> dict:
+               legacy_channels=None, connected_214: bool = True,
+               error_214: str = "") -> dict:
     """8 条老设备行 + 80 条 214 行，模拟聚合器发布的 v2 文件。"""
     channels = [
         row(ch, LEGACY_INSTRUMENT_ID, snapshot_at=iso(legacy_age),
@@ -72,7 +73,7 @@ def v2_payload(*, legacy_age: float = 3.0, age_214: float = 3.0,
              "connected": True},
             {"instrument_id": INSTRUMENT_214, "label": "新威 214 80 通道",
              "host": "10.201.38.28", "rows": 80, "published_at": iso(age_214),
-             "connected": True},
+             "connected": connected_214, "error": error_214},
         ],
         "channels": channels,
     }
@@ -148,8 +149,22 @@ class V2ReadTests(unittest.TestCase):
         self.assertTrue(all(r["stale"] is True for r in new))
         self.assertTrue(all(r["status"] == "offline" for r in new))
         expected = ("采集器忙（可能正在搬运大测试数据）："
-                    "快照已过期，最近一次读取在 120 秒前")
+                    "快照已过期，最后快照在 2 分钟前")
         self.assertTrue(all(r["message"] == expected for r in new))
+
+    def test_disconnected_device_says_not_connected(self):
+        """214 连不上时不能说“采集器忙”：那是 BTS 没连上，不是搬运数据。"""
+        self.write(v2_payload(age_214=763756.0, connected_214=False,
+                              error_214="NewareError: No route to host"))
+        rows = grid_live.read_snapshots(self.data_dir, now=NOW,
+                                        instrument_id=INSTRUMENT_214)
+        self.assertTrue(rows)
+        self.assertTrue(all(r["stale"] is True for r in rows))
+        self.assertTrue(all(r["status"] == "offline" for r in rows))
+        self.assertTrue(all(r["message"].startswith("设备未连接") for r in rows))
+        self.assertTrue(all("采集器忙" not in r["message"] for r in rows))
+        self.assertIn("No route to host", rows[0]["message"])
+        self.assertIn("8 天前", rows[0]["message"])
 
     def test_v2_legacy_pads_missing_channels(self):
         payload = v2_payload()

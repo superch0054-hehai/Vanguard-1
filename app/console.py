@@ -955,7 +955,7 @@ class Handler(BaseHTTPRequestHandler):
 # ---------------------------------------------------------------------------
 
 def main() -> int:
-    p = argparse.ArgumentParser(description="BatteryLab 数据控制台（只读网页界面）")
+    p = argparse.ArgumentParser(description="电研智枢 数据控制台（只读网页界面）")
     p.add_argument("--data-dir", default=DEFAULT_DATA_DIR, help="采集服务的数据目录")
     p.add_argument("--share-dir", default=None, help="给 AI 助手读的共享目录（不填则不能刷新）")
     p.add_argument("--ui-preview", action="store_true",
@@ -1000,7 +1000,7 @@ def main() -> int:
         http_srv = ThreadingHTTPServer((args.http_host, args.http_port), Handler)
         threading.Thread(target=http_srv.serve_forever, daemon=True).start()
         print(f"  兼容入口  http://{args.http_host}:{args.http_port}（无语音）")
-    print(f"BatteryLab 数据控制台 v{VERSION}")
+    print(f"电研智枢 数据控制台 v{VERSION}")
     print(f"  数据目录  {root}")
     print(f"  共享目录  {share or '（未配置，不能刷新）'}")
     print(f"  监听      {scheme}://{args.host}:{args.port}")

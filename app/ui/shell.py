@@ -30,7 +30,8 @@ def _c():
         raise RuntimeError("外壳未 bind()：应由 console.py 或测试先调用 ui.shell.bind(console)")
     return _C
 
-BRAND = "河海电池智能分析平台"
+BRAND = "电研智枢"
+BRAND_FULL = "电研智枢—基于多模态数据融合与AI Agent的电池智能平台"
 SUB = "从测试数据到分析报告，一次点完"
 
 PAGE = """<!doctype html>
@@ -42,7 +43,7 @@ PAGE = """<!doctype html>
 {top}
 <div class="aimain">{body}</div>
 <footer><span>河海大学 · 电池实验室</span>
-<span>{BRAND}</span></footer>
+<span>{BRAND_FULL}</span></footer>
 </div></body></html>
 """
 
@@ -109,7 +110,8 @@ def shell(root: Path, title: str, active: str, body: str, extra_css: str = "",
                 f"{_family_links(fam, active)}</aside>"
                 f"<main class='fammain'>{body}</main></div>")
     return PAGE.format(title=_esc(title), css=css, top=top_bar(root, active),
-                       body=body, BRAND=_esc(BRAND)).encode("utf-8")
+                       body=body, BRAND=_esc(BRAND),
+                       BRAND_FULL=_esc(BRAND_FULL)).encode("utf-8")
 
 # 图标查表：action id → 线性 SVG 的**内层**（stroke 走 currentColor）。
 # 与 ACTIONS 一一对应；未知 id 当场 ValueError，绝不静默出一张空图标。

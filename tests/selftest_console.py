@@ -630,8 +630,8 @@ def main() -> int:
         #   同一件事不该有两套入口/两套进度显示，它的职责已由 /ai → /ai/run 接管。
         #   那些元素（rlog/rbar/rpct/rPush/rTyping/rSetBar/rPoll）的等价断言已经
         #   在 selftest_ui_ai 里对 /ai/run 重建（⑪ 进度页 / ㉑ 数据页）。
-        c.ok('class="ui-mark"' in home2 and ">河<" in home2,
-             "新外壳品牌标记在", "ui-mark")
+        c.ok('class="ui-mark"' in home2 and ">电<" in home2,
+             "新外壳品牌标记在（电）", "ui-mark")
         c.ok('class="ui-topbar"' in home2 and 'class="ui-foot"' in home2,
              "新外壳顶栏与页脚在")
         c.ok("河海大学" in home2, "页头/页脚署了学校名")

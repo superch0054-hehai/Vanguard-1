@@ -12,7 +12,8 @@ from . import components as c
 from .icons import icon
 from .tokens import TOKENS_CSS, UI_VERSION
 
-BRAND = "河海电池智能分析平台"
+BRAND = "电研智枢"
+BRAND_FULL = "电研智枢—基于多模态数据融合与AI Agent的电池智能平台"
 
 NAV_TREE = [
     {"key": "qa", "label": "任务列表", "href": "/neware", "icon": "chat"},
@@ -72,8 +73,8 @@ def topbar(active: str, root: Path) -> str:
     time_html = f'<span class="ui-data-time">数据 {c.esc(data_time)}</span>' if data_time else ""
     return f"""
 <header class="ui-topbar">
-  <a class="ui-brand" href="/neware" aria-label="回到平台首页">
-    <span class="ui-mark" aria-hidden="true">河</span>
+  <a class="ui-brand" href="/neware" aria-label="回到 电研智枢 首页" title="{c.esc(BRAND_FULL)}">
+    <span class="ui-mark" aria-hidden="true">电</span>
     <b>{c.esc(BRAND)}</b>
   </a>
   <span class="ui-grow"></span>
@@ -202,7 +203,7 @@ def page(root: Path, title: str, body: str, active: str,
 </div>
 <footer class="ui-foot">
   <span>河海大学 · 电池实验室</span>
-  <span>{c.esc(BRAND)}</span>
+  <span>{c.esc(BRAND_FULL)}</span>
 </footer>
 {search_dialog()}
 <div class="ui-toast" id="ui-toast" hidden role="status" aria-live="polite"></div>
