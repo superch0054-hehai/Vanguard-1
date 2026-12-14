@@ -310,6 +310,22 @@ def _human_age(age: float | None) -> str:
     return f"{int(age)} 秒前"
 
 
+def _short_error(error: Any, limit: int = 78) -> str:
+    """错误原文可能多行、带排查步骤；通道卡里只放一句。
+
+    整段错误留在 `instruments[].error`（排查用），行上只给用户看得懂的一行。
+    """
+    text = " ".join(str(error or "").split())
+    if text.startswith("NewareError:"):
+        text = text[len("NewareError:"):].strip()
+    cut = text.find("。")
+    if 0 < cut < limit:
+        text = text[:cut + 1]
+    if len(text) > limit:
+        text = text[:limit - 1].rstrip("，、；,;:：(（ ") + "…"
+    return text
+
+
 def _row_staleness(row: dict[str, Any], current: float, limit: float,
                    updated_at: Any, connected: bool = True,
                    error: str = "") -> dict[str, Any]:
@@ -328,7 +344,8 @@ def _row_staleness(row: dict[str, Any], current: float, limit: float,
         row["status"] = "offline"
         when = _human_age(age)
         if connected is False:
-            reason = f"：{error.strip()}" if str(error or "").strip() else ""
+            brief = _short_error(error)
+            reason = f"（{brief}）" if brief else ""
             row["message"] = f"设备未连接{reason}；最后快照在 {when}"
         else:
             row["message"] = (f"采集器忙（可能正在搬运大测试数据）："

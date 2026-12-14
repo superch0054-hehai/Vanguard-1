@@ -166,6 +166,22 @@ class V2ReadTests(unittest.TestCase):
         self.assertIn("No route to host", rows[0]["message"])
         self.assertIn("8 天前", rows[0]["message"])
 
+    def test_disconnected_error_is_one_short_line(self):
+        """排查步骤是多行长文，通道卡只许放一句，否则整段塞进卡片撑坏排版。"""
+        raw = ("NewareError: 10.201.38.28:502 连接被拒绝（收到 RST）"
+               "——包到达了对方电脑，但该端口无人监听。可能原因：\n"
+               "  1) BTS Client 没启动\n  2) API 模式没激活")
+        self.write(v2_payload(age_214=763756.0, connected_214=False,
+                              error_214=raw))
+        message = grid_live.read_snapshots(
+            self.data_dir, now=NOW, instrument_id=INSTRUMENT_214)[0]["message"]
+        self.assertNotIn("\n", message)
+        self.assertTrue(message.startswith("设备未连接（10.201.38.28:502"))
+        self.assertIn("端口无人监听。", message)
+        self.assertNotIn("可能原因", message)
+        self.assertLessEqual(len(message), 78 + len("设备未连接（）；最后快照在 天前"))
+        self.assertTrue(message.endswith("8 天前"))
+
     def test_v2_legacy_pads_missing_channels(self):
         payload = v2_payload()
         payload["channels"] = [item for item in payload["channels"]
