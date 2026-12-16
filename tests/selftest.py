@@ -716,6 +716,20 @@ def test_multistep_traps(c: Checker) -> None:
     c.eq(check_monotonic(rows, "cycleid"), True, "cycleid 全局单调不减")
 
 
+def test_history_bounded(c: Checker) -> None:
+    print("\n[6b] 响应历史只保留最近 100 条（条数上限，不是字节上限）")
+    fake = FakeTransport({"getdevinfo": GETDEVINFO_RESP})
+    fake.connect()
+    client = NewareClient(fake, 5.0)
+    history_ref = client.history
+    returned = [client.getdevinfo() for _ in range(105)]
+    c.ok(client.history is history_ref, "history 仍是同一个 list（原地裁剪）")
+    c.eq(len(client.history), 100, "history 最多保留 100 条")
+    c.ok(all(a is b for a, b in zip(client.history, returned[-100:])),
+         "history 内容恰为最后 100 个返回对象")
+    c.ok(client.history[-1] is returned[-1], "最新一条在末尾")
+
+
 def main() -> int:
     c = Checker()
     print("=" * 62)
@@ -727,6 +741,7 @@ def main() -> int:
     test_time_unit(c)
     test_soh(c)
     test_pagination(c)
+    test_history_bounded(c)
     test_frame_extraction(c)
     test_multistep_traps(c)
     return c.report()

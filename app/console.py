@@ -51,7 +51,8 @@ from neware_client import STEPTYPE_NAMES
 import grid_live
 import control_queue
 import startstop_queue
-from probe import soh_preview, bucket_finished, RETENTION_BASELINE_CYCLE   # 口径都出自 probe
+from probe import (soh_preview, bucket_finished, cycle_series,
+                   RETENTION_BASELINE_CYCLE)   # 口径都出自 probe
 import agent_client
 import agent_health       # 助手健康检查（只读；页面上的「助手正常/异常」用它）
 import chat_sessions      # 会话落盘（底座不提供列会话接口，历史必须平台自己存）
@@ -301,7 +302,8 @@ class Handler(BaseHTTPRequestHandler):
             self._send(page("没找到", "<h1>这个数据集没有 steps.csv</h1>"), 404)
             return
         try:
-            cs = cycles_of(load_steps(sp), mass_g=MASS_G)
+            steps = load_steps(sp)
+            cs = cycles_of(steps, mass_g=MASS_G)
         except Exception as e:
             self._send(page("出错", f"<h1>算不出逐圈数据</h1><pre>{esc(e)}</pre>"), 500)
             return
@@ -319,15 +321,18 @@ class Handler(BaseHTTPRequestHandler):
         if outlier:
             caveat = [f"注：第 1 圈疑似化成（预充）循环（容量是后续圈的 {outlier:.0f} 倍）",
                       "    首圈放电容量与首圈内阻要按化成解读",
-                      "    （容量保持率不受影响：它的基准是第 4 圈）"]
+                      f"    （容量保持率不受影响：它的基准是第 {RETENTION_BASELINE_CYCLE} 圈）"]
 
         if what == "csv":
+            series = cycle_series(steps, finished=bucket_finished(ddir))
+            ret_by_cycle = {c["cycle"]: c.get("retention_pct")
+                            for c in (series.get("cycles") or [])}
             buf = io.StringIO()
             buf.write(f"# 通道 {channel} / 测试 {testid} ｜ 逐圈指标 ｜ "
                       f"导出时间 {datetime.now().isoformat(timespec='seconds')}\n")
             buf.write("# 口径：容量/能量按圈把工步层的累计值求和；本表单位已换算为 mAh / mWh；"
                       "充电为正、放电为负。\n")
-            buf.write("# 容量保持率 = 本圈放电容量 ÷ 第 1 圈放电容量 × 100。\n")
+            buf.write(f"# 容量保持率 = 本圈放电容量 ÷ 第 {RETENTION_BASELINE_CYCLE} 圈放电容量 × 100。\n")
             buf.write(f"# 比容量 = 容量 ÷ 活性物质质量。质量取 **{MASS_G * 1000:g} mg**"
                       "——这是**某个样品的值，不是本测试实测的**，采集数据里没有质量字段。\n")
             if sp_bad is not None:
@@ -350,15 +355,16 @@ class Handler(BaseHTTPRequestHandler):
             w.writerow(["循环号", "充电容量(mAh)", "放电容量(mAh)",
                         "充电比容量(mAh/g)", "放电比容量(mAh/g)",
                         "库仑效率(%)", "能量效率(%)", "DCIR(mΩ)",
-                        "容量保持率(% 基准=第1圈)"])
+                        f"容量保持率(% 基准=第{RETENTION_BASELINE_CYCLE}圈)"])
             for r in cs:
+                retention = ret_by_cycle.get(r["cycle"])
                 w.writerow([
                     r["cycle"], f"{r['chg']:.6g}", f"{r['dis']:.6g}",
                     f"{r['chg_sp']:.6g}", f"{r['dis_sp']:.6g}",
                     "" if r["ce"] is None else f"{r['ce']:.4g}",
                     "" if r["ee"] is None else f"{r['ee']:.4g}",
                     "" if r["dcir_mohm"] is None else f"{r['dcir_mohm']:.6g}",
-                    f"{r['retention']:.4g}" if r["retention"] is not None else "",
+                    "" if retention is None else f"{retention:.4g}",
                 ])
             # BOM 开头，Excel 打开不乱码
             self._download(("﻿" + buf.getvalue()).encode("utf-8"),

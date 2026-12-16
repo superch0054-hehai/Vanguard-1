@@ -256,6 +256,8 @@ class NewareStreamAdapter:
         if live:
             with self._lock:
                 self._last_values_at = _iso_now()
+        if live and not live_failed:
+            self._mark_tick_ok()
 
         # 4. 组行 → 发布（先发布，testid 补查在后面，绝不阻塞快照）
         rows = self._build_rows(statuses, live, live_failed)
@@ -297,9 +299,13 @@ class NewareStreamAdapter:
     def _mark_status_ok(self) -> None:
         with self._lock:
             self._connected = True
+            self._last_status_at = _iso_now()
+
+    def _mark_tick_ok(self) -> None:
+        """状态有效且实时值非空、无失败时，才清异常与退避计数。"""
+        with self._lock:
             self._anomaly_streak = 0
             self._backoff_index = 0
-            self._last_status_at = _iso_now()
 
     def _queue_working_jumps(self, statuses: dict[str, dict[str, Any]]) -> None:
         with self._lock:

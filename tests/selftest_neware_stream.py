@@ -29,7 +29,7 @@ import grid_live
 import instruments
 from adapters.neware_stream import NewareStreamAdapter
 from adapters.readonly import ReadOnlyClient
-from neware_client import NewareClient, Transport
+from neware_client import NewareClient, NewareError, Transport
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "neware214"
 INSTRUMENT_ID = "neware_bts_214"
@@ -53,8 +53,10 @@ class ReplayTransport(Transport):
     name = "replay"
 
     def __init__(self, *, external_only: bool = False,
+                 fail_inquire: bool = False,
                  skip_devinfo_subdevid: int | None = None) -> None:
         self.external_only = external_only
+        self.fail_inquire = fail_inquire
         self.skip_devinfo_subdevid = skip_devinfo_subdevid
         self.connected = False
         self.closed = False
@@ -85,6 +87,8 @@ class ReplayTransport(Transport):
         if cmd == "getchlstatus":
             return self._status_response(text)
         if cmd == "inquire":
+            if self.fail_inquire:
+                raise NewareError("模拟 inquire 持续故障")
             return self._inquire_response(text)
         if cmd == "inquiredf":
             return self._inquiredf_response(text)
@@ -223,11 +227,12 @@ class NewareStreamAdapterTests(unittest.TestCase):
         self.transports: list[ReplayTransport] = []
         self.sleeps: list[float] = []
 
-    def build(self, *, external_only: bool = False, clock=None,
-              skip_devinfo_subdevid: int | None = None):
+    def build(self, *, external_only: bool = False, fail_inquire: bool = False,
+              clock=None, skip_devinfo_subdevid: int | None = None):
         def factory() -> ReadOnlyClient:
             transport = ReplayTransport(
                 external_only=external_only,
+                fail_inquire=fail_inquire,
                 skip_devinfo_subdevid=skip_devinfo_subdevid)
             self.transports.append(transport)
             return ReadOnlyClient(NewareClient(transport, 30.0))
@@ -351,6 +356,70 @@ class NewareStreamAdapterTests(unittest.TestCase):
         self.assertIs(adapter.health()["connected"], False)
         self.assertTrue(self.transports[0].closed)
         self.assertEqual(self.sleeps, [5.0, 10.0, 30.0, 60.0])
+
+    def test_status_ok_with_persistent_inquire_failure_keeps_backing_off(self):
+        adapter = self.build(fail_inquire=True, clock=lambda: 0.0)
+        for _ in range(2):
+            result = adapter.tick()
+            self.assertEqual(result["status_n"], 80)
+            self.assertEqual(result["published"], 80)
+        self.assertEqual(self.sleeps, [5.0])
+        self.assertEqual(len(self.transports), 2)
+        self.assertTrue(self.transports[0].closed)
+        self.assertFalse(self.transports[1].closed)
+
+        for _ in range(2):
+            result = adapter.tick()
+            self.assertEqual(result["status_n"], 80)
+            self.assertEqual(result["published"], 80)
+        self.assertEqual(self.sleeps, [5.0, 10.0])
+        self.assertEqual(len(self.transports), 3)
+        self.assertTrue(self.transports[0].closed)
+        self.assertTrue(self.transports[1].closed)
+        self.assertFalse(self.transports[2].closed)
+
+    def test_single_inquire_failure_then_healthy_tick_clears_streak(self):
+        adapter = self.build(clock=lambda: 0.0)
+        transport = self.transports[0]
+        transport.fail_inquire = True
+        result = adapter.tick()
+        self.assertEqual(result["status_n"], 80)
+        self.assertEqual(result["published"], 80)
+        self.assertEqual(adapter.health()["anomaly_streak"], 1)
+        self.assertEqual(self.sleeps, [])
+        self.assertEqual(len(self.transports), 1)
+
+        transport.fail_inquire = False
+        result = adapter.tick()
+        self.assertEqual(result["status_n"], 80)
+        self.assertEqual(result["published"], 80)
+        health = adapter.health()
+        self.assertEqual(health["anomaly_streak"], 0)
+        self.assertEqual(health["backoff_index"], 0)
+        self.assertTrue(health["connected"])
+        self.assertEqual(self.sleeps, [])
+        self.assertEqual(len(self.transports), 1)
+
+    def test_reconnect_then_healthy_tick_clears_backoff_and_streak(self):
+        adapter = self.build(clock=lambda: 0.0)
+        self.transports[0].fail_inquire = True
+        adapter.tick()
+        adapter.tick()
+        self.assertEqual(self.sleeps, [5.0])
+        self.assertEqual(len(self.transports), 2)
+        self.assertTrue(self.transports[0].closed)
+        self.assertEqual(adapter.health()["backoff_index"], 1)
+
+        result = adapter.tick()
+        self.assertEqual(result["status_n"], 80)
+        self.assertEqual(result["published"], 80)
+        health = adapter.health()
+        self.assertTrue(health["connected"])
+        self.assertEqual(health["anomaly_streak"], 0)
+        self.assertEqual(health["backoff_index"], 0)
+        self.assertEqual(self.sleeps, [5.0])
+        self.assertEqual(len(self.transports), 2)
+        self.assertFalse(self.transports[1].closed)
 
     # -- barcode 缺失 → None ------------------------------------------------
 

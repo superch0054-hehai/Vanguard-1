@@ -4,6 +4,9 @@
 
     python selftest_donghua.py
 """
+import hashlib
+import importlib.util
+import json
 import os
 import subprocess
 import sys
@@ -98,8 +101,186 @@ def test_report_lease() -> int:
     return c.report()
 
 
+def test_builder_id_path_safety() -> int:
+    c = Checker()
+    print(BAR); print("② 东华 builder：数据集 id 路径安全（非法 id 不落盘）"); print(BAR)
+    path = DONGHUA_DIR / "app" / "builder.py"
+    spec = importlib.util.spec_from_file_location("donghua_builder_under_test", path)
+    assert spec is not None and spec.loader is not None
+    builder = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(builder)
+
+    roots = {
+        "cv_root": "/fake/inbox/cv",
+        "eis_root": "/fake/inbox/eis",
+        "lsv_root": "/fake/inbox/lsv",
+    }
+    by_root: dict[str, list[dict]] = {root: [] for root in roots.values()}
+    overrides: dict[str, str] = {}
+    sizes: dict[str, int] = {}
+    for i, (key, _label) in enumerate(builder.EXPECTED):
+        typ = key.split(":")[0]
+        rel = f"fake/inbox/file_{i:02d}.dat"
+        size = 1000 + i
+        by_root[roots[f"{typ}_root"]].append(
+            {"rel": rel, "size": size, "mtime": 0.0})
+        overrides[key] = rel
+        sizes[rel] = size
+    c.ok(len(builder.EXPECTED) == 30, "EXPECTED 生成 30 个角色",
+         f"得到 {len(builder.EXPECTED)}")
+    c.ok(len(overrides) == 30, "生成 30 个唯一 dat 与完整 overrides",
+         f"得到 {len(overrides)}")
+
+    class FakeCatalog:
+        def files_under(self, root):
+            return [dict(f) for f in by_root.get(root, [])]
+
+    catalog = FakeCatalog()
+    cfg = {"box_inbox": "/fake/inbox"}
+    remote_calls: list[list[str]] = []
+
+    def fake_remote_hashes(rels, _cfg):
+        remote_calls.append(list(rels))
+        return {
+            rel: {"sha1": hashlib.sha1(rel.encode("utf-8")).hexdigest(),
+                  "size": sizes[rel]}
+            for rel in rels
+        }
+
+    builder.remote_hashes = fake_remote_hashes
+
+    class NoSSH:
+        def run(self, *args, **kwargs):
+            raise AssertionError("不应调用 SSH / subprocess")
+
+    builder.subprocess = NoSSH()
+
+    def make_spec(did, **extra):
+        s = {
+            "cv_root": roots["cv_root"],
+            "eis_root": roots["eis_root"],
+            "lsv_root": roots["lsv_root"],
+            "overrides": dict(overrides),
+            "id": did,
+            "name": "测试数据集",
+            "date": "2026-12",
+        }
+        s.update(extra)
+        return s
+
+    # 合法正例：旧新都应成功且 30 文件
+    with tempfile.TemporaryDirectory() as td:
+        datasets = Path(td) / "datasets"
+        datasets.mkdir()
+        prof = builder.build(make_spec("pbsf-custom_01"), catalog, cfg,
+                             datasets, dry_run=False)
+        out = datasets / "pbsf-custom_01.json"
+        c.ok(prof.get("id") == "pbsf-custom_01"
+             and len(prof.get("files") or []) == 30,
+             "合法 id pbsf-custom_01 成功且 30 文件")
+        c.ok(out.is_file(), "合法 id 写入 pbsf-custom_01.json")
+        if out.is_file():
+            loaded = json.loads(out.read_text(encoding="utf-8"))
+            c.ok(loaded == prof, "合法 id JSON 与返回 profile 语义一致")
+        else:
+            c.ok(False, "合法 id JSON 与返回 profile 语义一致", "文件不存在")
+        c.ok(bool(remote_calls), "mock remote_hashes 被调用（无 SSH）")
+
+    # 合法中文 / 空格 / 单点 id 与同名覆盖
+    with tempfile.TemporaryDirectory() as td:
+        datasets = Path(td) / "datasets"
+        datasets.mkdir()
+        did = "东华 测试 1.0"
+        prof1 = builder.build(make_spec(did, name="第一版"), catalog, cfg,
+                              datasets, dry_run=False)
+        out = datasets / (did + ".json")
+        c.ok(out.is_file() and prof1.get("id") == did
+             and len(prof1.get("files") or []) == 30,
+             "合法中文/空格/单点 id 成功且 30 文件")
+        prof2 = builder.build(make_spec(did, name="第二版"), catalog, cfg,
+                              datasets, dry_run=False)
+        loaded = json.loads(out.read_text(encoding="utf-8")) if out.is_file() else {}
+        c.ok(loaded == prof2 and loaded.get("name") == "第二版",
+             "合法同名 id 覆盖且保持 JSON 语义")
+
+    # 反例：各类路径逃逸在非 dry-run 必须 ValueError 且不落盘
+    bad_ids = ["../escape", "nested/escape", "nested\\escape", "..\\escape"]
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        for i, bad_id in enumerate(bad_ids):
+            case = root / f"bad_{i}"
+            datasets = case / "datasets"
+            datasets.mkdir(parents=True)
+            remote_calls.clear()
+            before = sorted(p.relative_to(case).as_posix()
+                            for p in case.rglob("*") if p.is_file())
+            try:
+                builder.build(make_spec(bad_id), catalog, cfg, datasets,
+                              dry_run=False)
+                raised = False
+            except ValueError:
+                raised = True
+            after = sorted(p.relative_to(case).as_posix()
+                           for p in case.rglob("*") if p.is_file())
+            c.ok(raised, f"非法 id {bad_id!r} 抛 ValueError")
+            c.ok(after == before, f"非法 id {bad_id!r} 不落盘", str(after))
+            c.ok(not remote_calls, f"非法 id {bad_id!r} 在哈希/SSH 前被拒")
+
+        case = root / "bad_abs"
+        datasets = case / "datasets"
+        datasets.mkdir(parents=True)
+        tmp_target = case / "abs_escape.json"
+        abs_id = str(case / "abs_escape")
+        remote_calls.clear()
+        before = sorted(p.relative_to(case).as_posix()
+                        for p in case.rglob("*") if p.is_file())
+        try:
+            builder.build(make_spec(abs_id), catalog, cfg, datasets,
+                          dry_run=False)
+            raised = False
+        except ValueError:
+            raised = True
+        after = sorted(p.relative_to(case).as_posix()
+                       for p in case.rglob("*") if p.is_file())
+        c.ok(raised, "临时根内绝对路径 id 抛 ValueError")
+        c.ok(not tmp_target.exists() and after == before,
+             "临时根内绝对路径 id 不落盘", str(after))
+        c.ok(not remote_calls, "绝对路径 id 在哈希/SSH 前被拒")
+
+        # dry-run 非法 id 仍不写，且不新增校验
+        case = root / "dry"
+        datasets = case / "datasets"
+        datasets.mkdir(parents=True)
+        remote_calls.clear()
+        prof = builder.build(make_spec("../escape"), catalog, cfg, datasets,
+                             dry_run=True)
+        written = [p for p in case.rglob("*") if p.is_file()]
+        c.ok(prof.get("ok") is True and not written
+             and len(prof.get("roles") or []) == 30,
+             "dry-run 非法 id 不新增校验也不写文件", str(written))
+        c.ok(not remote_calls, "dry-run 不调用远程哈希")
+
+        # missing 检查仍先于 id 校验，且不触发哈希/写文件
+        case = root / "missing"
+        datasets = case / "datasets"
+        datasets.mkdir(parents=True)
+        remote_calls.clear()
+        incomplete = make_spec("../escape")
+        incomplete["overrides"] = {}
+        try:
+            builder.build(incomplete, catalog, cfg, datasets, dry_run=False)
+            msg = ""
+        except ValueError as exc:
+            msg = str(exc)
+        written = [p for p in case.rglob("*") if p.is_file()]
+        c.ok("角色不完整" in msg and not written and not remote_calls,
+             "missing 检查先于 id 校验且不触发哈希/写文件", msg)
+    return c.report()
+
+
 def main() -> int:
-    return test_report_lease()
+    results = [test_report_lease(), test_builder_id_path_safety()]
+    return 1 if any(results) else 0
 
 
 if __name__ == "__main__":
