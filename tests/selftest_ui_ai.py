@@ -20,11 +20,14 @@ from pathlib import Path
 from _bootstrap import (ROOT, TEST_DIR, TMP, APP_DIR, SCRIPTS_DIR,
                         SCAFFOLD_DIR, MODEL_OPS_DIR, ASSETS_DIR, DONGHUA_DIR, LOGS_DIR)  # noqa: E402
 
-# 测试隔离：盒子上 ~/batterylab/.mcp_token 是真的（/mcp 要求 X-Lab-Token），
-# 但它不能影响测试里的 mcp_sync 断言（假 QwenPaw 没有 headers → 会误报漂移）。
+# 测试隔离：显式创建一份**临时 token**（不再用"文件不存在=fail-open"的旧夹具）。
 # 必须在 import console 之前设置：mcp_auth 在 import 时就算好 TOKEN_FILE。
-os.environ.setdefault("MCP_TOKEN_FILE",
-                      str(TEST_DIR / "_mcp_token_disabled"))
+# /mcp 请求都带这个测试头；假 QwenPaw 的注册也带同一测试头，不碰生产 config/token。
+_UI_AI_TEST_TOKEN = "ui-ai-test-token-0123456789abcdef"
+_UI_AI_TOKEN_DIR = Path(tempfile.mkdtemp(prefix="ui_ai_mcp_token_"))
+_UI_AI_TOKEN_PATH = _UI_AI_TOKEN_DIR / ".mcp_token"
+_UI_AI_TOKEN_PATH.write_text(_UI_AI_TEST_TOKEN + "\n", encoding="utf-8")
+os.environ["MCP_TOKEN_FILE"] = str(_UI_AI_TOKEN_PATH)
 
 import console
 import grid_live
@@ -64,15 +67,9 @@ def _dark_blocks(css: str) -> str:
 def start_server(port: int, env: dict | None = None):
     # ★ 传**绝对路径**：真机上 --share-dir 就是绝对路径，而假入口脚本是被 bash 直接执行的，
     #   相对路径（且带反斜杠）在 Git-Bash 下找不到文件 —— 用绝对路径才与真机同形。
-    # ★ MCP token 隔离：盒子上 ~/batterylab/.mcp_token 是真的（/mcp 要求 X-Lab-Token），
-    #   测试进程若继承它，test_mcp_actions 的裸 POST 会 401。这里显式指向一个不存在的
-    #   临时文件 → 测试里的 console 不启用鉴权，和本地/盒子行为一致。
-    _disabled_token = (DATA / "_mcp_token_disabled").resolve()
-    try:
-        _disabled_token.unlink()
-    except FileNotFoundError:
-        pass
-    _env = {"MCP_TOKEN_FILE": str(_disabled_token)}
+    # ★ MCP token：显式临时 token（不再用不存在文件做 fail-open）；请求要带测试头。
+    _UI_AI_TOKEN_PATH.write_text(_UI_AI_TEST_TOKEN + "\n", encoding="utf-8")
+    _env = {"MCP_TOKEN_FILE": str(_UI_AI_TOKEN_PATH)}
     _env.update(env or {})
     return subprocess.Popen(
         [sys.executable, str(APP_DIR / "console.py"), "--data-dir", str(DATA.resolve()),
@@ -1626,18 +1623,21 @@ def test_mcp_actions() -> int:
             c.ok(False, "控制台起不来"); return c.report()
         body = json.dumps({"jsonrpc": "2.0", "id": 9, "method": "tools/list"})
         rq = urllib.request.Request(base + "/mcp", data=body.encode(),
-                                    headers={"Content-Type": "application/json"}, method="POST")
+                                    headers={"Content-Type": "application/json",
+                                             "X-Lab-Token": _UI_AI_TEST_TOKEN}, method="POST")
         with urllib.request.urlopen(rq, timeout=20) as resp:
             got = json.loads(resp.read().decode("utf-8"))
             c.ok(resp.status == 200 and [t["name"] for t in got["result"]["tools"]] == M.tool_names(),
                  "★ POST /mcp 真能调到（这就是 agent 要连的地址）", str(got)[:80])
         rq2 = urllib.request.Request(base + "/mcp",
                                      data=json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}).encode(),
-                                     headers={"Content-Type": "application/json"}, method="POST")
+                                     headers={"Content-Type": "application/json",
+                                              "X-Lab-Token": _UI_AI_TEST_TOKEN}, method="POST")
         with urllib.request.urlopen(rq2, timeout=20) as resp2:
             c.ok(resp2.status == 202, "通知 → 202 且不回包", str(resp2.status))
         rq3 = urllib.request.Request(base + "/mcp", data="{ 这不是 JSON".encode("utf-8"),
-                                     headers={"Content-Type": "application/json"}, method="POST")
+                                     headers={"Content-Type": "application/json",
+                                              "X-Lab-Token": _UI_AI_TEST_TOKEN}, method="POST")
         try:
             with urllib.request.urlopen(rq3, timeout=20) as resp3:
                 code3 = resp3.status
@@ -1667,11 +1667,14 @@ def test_mcp_sync() -> int:
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
     import mcp_actions as M
     import mcp_sync as S
+    import mcp_auth as A
 
     state = {
         "client": {"key": S.CLIENT_KEY, "name": S.CLIENT_NAME, "description": "",
                    "enabled": True, "transport": "streamable_http", "url": S.DEFAULT_URL,
-                   "tools": M.tool_names(), "http_timeout": 20.0},
+                   "tools": M.tool_names(),
+                   "headers": {A.HEADER: _UI_AI_TEST_TOKEN},
+                   "http_timeout": 20.0},
         "policy": {"default_effect": "deny", "client_overrides": [],
                    "tool_defaults": M.policy_tool_defaults(), "tool_overrides": []},
     }

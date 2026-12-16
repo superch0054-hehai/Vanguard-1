@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""`/mcp` 的可选共享 token 鉴权（`mcp_auth.py` + `console.py` 的接线 + `mcp_sync` 的注册）。
+"""`/mcp` 的共享 token 鉴权（fail-closed；`mcp_auth.py` + `console.py` + `mcp_sync`）。
 
 ★ 为什么单独一套：这条链上有三处**坏了从结果上看不出来**的地方 ——
-    ① 没有 token 文件 vs 有 token 文件：前者必须**完全开放**（旧部署升级代码不能断），
-       后者必须拒绝。判反了要么白加一层鉴权、要么把 agent 直接掐死；
+    ① token 不可用（缺失/空/不可读/非法 UTF-8）必须**拒绝**，有合法 token 时必须校验；
+       判反了要么白加一层鉴权、要么把 agent 直接掐死；
     ② 我们这边收紧了、QwenPaw 那边没带上头 ⇒ agent "调不到工具"，两边日志都没有
        显眼的 "401"，只有"工具没反应"；
     ③ token 一旦出现在日志/漂移信息里就等于没有 —— 这套用例**专门断言它不出现在
@@ -14,12 +14,13 @@
 
 覆盖：
   ⓪ 改过的 .py 都能被 Python 3.11 语法解析（盒子是 3.11；本地 3.13 会放过 3.12 语法）
-  ① 无 token 文件 = 开放（向后兼容），且**读不创建文件**
-  ② `ensure_token()`：生成/0600/幂等，且状态文字里不带 token
+  ① token 不可用（缺失/空/不可读/非法 UTF-8）= 拒绝，且**读/校验不创建/不修改文件**
+  ② `ensure_token()`：生成/0600/幂等，合法已有 token 不重写，状态文字不带 token
   ③ 有文件时 `check()`：无头/错头 False、对头 True、头名大小写不敏感、值大小写敏感
-  ④ `mcp_sync`：`expected_client()` 的 headers 派生 + `diff()` 报漂移 + `apply()` 回改/回滚
+  ④ `mcp_sync`：token 不可用时 HTTP 前失败不清 header；合法 token 派生 + diff/apply
   ⑤ `console.py`：`/mcp` 路由里先鉴权（在 `mcp_actions.handle` 之前）、401、先读 body
-  ⑥ `service.sh`：`ensure_mcp_token` 在 `start_console` 之前、失败只警告、LF 行尾
+  ⑥ `service.sh`：`ensure_mcp_token` 在 `start_console` 之前，缺失/失败非零不启控制台
+  ⑦ 真实本地 HTTP：token 不可用 401；合法临时 token 只读 tools/list 200 且工具表一致
 
 用法：python selftest_mcp_auth.py      （rc=0 全过；不连盒子、不碰 QwenPaw）
 """
@@ -102,27 +103,83 @@ def test_py311_syntax(c: Checker) -> None:
 
 
 # ---------------------------------------------------------------------------
-# ① 没有 token 文件 = 开放（升级代码不能把旧部署掐断）
+# ① token 不可用（缺失/空/不可读/非法 UTF-8）= fail-closed，check 拒绝且无写副作用
 # ---------------------------------------------------------------------------
 def test_no_token(c: Checker) -> None:
-    print(BAR); print("① 没有 token 文件 → /mcp 完全开放（向后兼容），且读不创建文件"); print(BAR)
+    print(BAR); print("① token 不可用 → fail-closed；check 拒绝、读/校验不创建/不修改文件"); print(BAR)
     rm_token()
+    before = sorted(p.name for p in _TMP.iterdir())
     c.eq(A.read_token(), "", "read_token() 在没有文件时返回空串")
-    c.ok(A.check({}) is True, "check({}) = True（开放态）")
-    c.ok(A.check({"X-Lab-Token": "随便什么"}) is True,
-         "★★ 开放态下带了错头也放行（旧部署升级代码后不会突然 401）")
-    c.ok(A.check(None) is True, "headers=None 也放行（不抛异常）")
+    c.ok(A.check({}) is False, "★ token 缺失 → check({}) = False（fail-closed，不再开放）")
+    c.ok(A.check({"X-Lab-Token": "随便什么"}) is False,
+         "★ token 缺失 → 任意 token 头也拒绝")
+    c.ok(A.check(None) is False, "token 缺失 → headers=None 也拒绝（不抛异常）")
 
-    # ★ 读的人（console / mcp_sync --check）**不许顺手建文件**：
+    # ★ 读的人（console / mcp_sync）**不许顺手建文件**，也不许留临时文件：
     #   一建就等于"手工跑一次核对就悄悄启用了鉴权"，而 QwenPaw 还没同步。
     A.read_token(); A.check({})
     c.ok(not TOKEN_PATH.exists(), "★ 只是读/校验 → 不会创建 token 文件（无副作用）")
-    exp = S.expected_client()
-    c.eq(exp.get("headers"), {}, "mcp_sync.expected_client() 无 token 时 headers = {}")
-    c.ok(not TOKEN_PATH.exists(), "★ mcp_sync.expected_client() 也不创建 token 文件")
+    c.ok(sorted(p.name for p in _TMP.iterdir()) == before,
+         "读/校验没有留下临时文件或改动目录")
     desc = A.describe()
-    c.ok("未启用" in desc, "describe() 说“未启用”", desc)
+    c.ok("fail-closed" in desc.lower(), "★ describe() 明确 fail-closed", desc)
+    c.ok("拒绝" in desc, "★ describe() 说清会拒绝请求", desc)
     c.ok(str(TOKEN_PATH) in desc, "describe() 说清用的是哪个文件（排查时最省时间）", desc)
+
+    # --- 空文件（含纯空白）---
+    for label, content in (("空文件", ""), ("纯空白文件", "  \n\t\n")):
+        TOKEN_PATH.write_text(content, encoding="utf-8")
+        raw = TOKEN_PATH.read_bytes()
+        mtime = TOKEN_PATH.stat().st_mtime_ns
+        listing = sorted(p.name for p in _TMP.iterdir())
+        c.ok(A.check({"X-Lab-Token": "anything"}) is False,
+             f"★ {label} → check 带任意头也拒绝")
+        c.ok(A.check({}) is False, f"★ {label} → check 无头也拒绝")
+        A.read_token(); A.check({"X-Lab-Token": "anything"})
+        c.eq(TOKEN_PATH.read_bytes(), raw, f"{label}：校验后字节不变")
+        c.eq(TOKEN_PATH.stat().st_mtime_ns, mtime, f"{label}：校验后 mtime 不变")
+        c.eq(sorted(p.name for p in _TMP.iterdir()), listing,
+             f"{label}：校验后目录内容不变（没有改写/临时文件）")
+        d = A.describe()
+        c.ok("fail-closed" in d.lower() and "拒绝" in d,
+             f"{label}：describe 明确 fail-closed", d)
+
+    # --- 非法 UTF-8 ---
+    bad_bytes = b"\xff\xfeINVALID_SECRET_BYTES\x80"
+    TOKEN_PATH.write_bytes(bad_bytes)
+    mtime = TOKEN_PATH.stat().st_mtime_ns
+    listing = sorted(p.name for p in _TMP.iterdir())
+    c.ok(A.check({"X-Lab-Token": "anything"}) is False, "★ 非法 UTF-8 → check 拒绝")
+    c.ok(A.check({}) is False, "★ 非法 UTF-8 → check 无头也拒绝")
+    A.read_token(); A.check({"X-Lab-Token": "anything"})
+    c.eq(TOKEN_PATH.read_bytes(), bad_bytes, "非法 UTF-8：校验后字节不变（没被替换/重写）")
+    c.eq(TOKEN_PATH.stat().st_mtime_ns, mtime, "非法 UTF-8：校验后 mtime 不变")
+    c.eq(sorted(p.name for p in _TMP.iterdir()), listing,
+         "非法 UTF-8：校验后目录内容不变")
+    d = A.describe()
+    c.ok("fail-closed" in d.lower() and "拒绝" in d,
+         "非法 UTF-8：describe 明确 fail-closed", d)
+    c.ok("INVALID_SECRET_BYTES" not in d, "★ describe 不泄露文件里的坏内容", d)
+
+    # --- 不可读（路径是目录 → OSError；跨平台稳定，不依赖 chmod/root）---
+    TOKEN_PATH.unlink()
+    bad_dir = _TMP / "token_as_unreadable_dir"
+    bad_dir.mkdir()
+    orig_file = A.TOKEN_FILE
+    try:
+        A.TOKEN_FILE = bad_dir
+        c.ok(A.check({"X-Lab-Token": "anything"}) is False,
+             "★ token 不可读（读取失败）→ check 拒绝")
+        c.ok(A.check({}) is False, "★ token 不可读 → check 无头也拒绝")
+        A.read_token(); A.check({})
+        c.eq(list(bad_dir.iterdir()), [], "不可读路径：校验没有创建/写入任何文件")
+        d = A.describe()
+        c.ok("fail-closed" in d.lower() and "拒绝" in d,
+             "不可读：describe 明确 fail-closed", d)
+    finally:
+        A.TOKEN_FILE = orig_file
+        shutil.rmtree(bad_dir, ignore_errors=True)
+    c.ok(not TOKEN_PATH.exists(), "不可读用例结束后没有凭空创建 token 文件")
 
 
 # ---------------------------------------------------------------------------
@@ -147,11 +204,15 @@ def test_ensure_token(c: Checker) -> None:
     else:
         print("  SKIP  POSIX：token 文件权限 0600（Windows 上 chmod 基本无效）")
 
+    mtime = TOKEN_PATH.stat().st_mtime_ns
     tok2 = A.ensure_token()
     c.eq(tok2, tok, "★★ 再次调用返回同一个值（不重写 —— 重写会把正在用的口令换掉）")
     c.eq(TOKEN_PATH.read_text(encoding="utf-8"), raw, "文件字节没变")
+    c.eq(TOKEN_PATH.stat().st_mtime_ns, mtime, "★ 合法已有 token 不重写/不轮换（mtime 不变）")
     c.ok(tok not in A.describe(), "★★ describe() 不含 token 本身", A.describe())
     c.ok("已启用" in A.describe(), "describe() 说“已启用”", A.describe())
+    c.ok("fail-closed" in A.describe().lower(),
+         "★ describe() 在启用态也明确 fail-closed", A.describe())
     c.eq(A.read_token(), tok, "read_token() 读到同一份")
 
 
@@ -201,6 +262,7 @@ class FakePaw:
 
     def __init__(self) -> None:
         self.lock = threading.Lock()
+        self.requests: list[tuple[str, str]] = []
         self.client = {"key": S.CLIENT_KEY, "name": S.CLIENT_NAME, "description": "",
                        "enabled": True, "transport": "streamable_http", "url": S.DEFAULT_URL,
                        "tools": M.tool_names(), "http_timeout": 20}
@@ -228,6 +290,8 @@ class FakePaw:
                 return json.loads((self.rfile.read(n) or b"{}").decode("utf-8"))
 
             def do_GET(self):
+                with fake.lock:
+                    fake.requests.append(("GET", self.path))
                 if self.path == "/api/mcp":
                     self._send([fake.client])
                 elif self.path == "/api/mcp/" + S.CLIENT_KEY:
@@ -244,6 +308,8 @@ class FakePaw:
 
             def do_PUT(self):
                 b = self._body()
+                with fake.lock:
+                    fake.requests.append(("PUT", self.path))
                 if self.path == "/api/mcp/" + S.CLIENT_KEY:
                     with fake.lock:
                         # 形状照真服务端：**平铺**的更新请求，缺的字段保持原样；
@@ -259,6 +325,8 @@ class FakePaw:
 
             def do_POST(self):
                 b = self._body()
+                with fake.lock:
+                    fake.requests.append(("POST", self.path))
                 if self.path == "/api/mcp":
                     with fake.lock:
                         fake.client = {"key": b["client_key"], **b["client"]}
@@ -279,15 +347,13 @@ def test_mcp_sync_headers(c: Checker) -> None:
     print(BAR); print("④ mcp_sync：headers 随 token 派生；diff 报漂移；apply 同步/回滚"); print(BAR)
     fake = FakePaw()
     try:
-        # --- 没有 token：期望 {}，且服务端也没有 headers 字段（默认口径）→ 一致 ---
-        rm_token()
-        c.eq(S.expected_client().get("headers"), {}, "无 token → expected headers {}")
-        c.eq(S.diff(fake.base), [], "无 token + 服务端没配头 → 没有漂移")
-
-        # --- 有 token：期望带 X-Lab-Token ---
+        # --- 有合法 token：期望带 X-Lab-Token；双方已同步时无漂移 ---
         tok = A.ensure_token()
+        fake.client["headers"] = {A.HEADER: tok}
         c.eq(S.expected_client().get("headers"), {A.HEADER: tok},
              "★ 有 token → expected headers 带 X-Lab-Token")
+        c.eq(S.diff(fake.base), [], "合法 token + QwenPaw 已带同一 header → 没有漂移")
+        fake.client["headers"] = {}
         bad = S.diff(fake.base)
         c.ok(any("headers" in b for b in bad),
              "★★ token 有了、QwenPaw 还没带 ⇒ diff 报 headers 漂移", str(bad)[:160])
@@ -325,18 +391,98 @@ def test_mcp_sync_headers(c: Checker) -> None:
         c.ok(any("headers" in b for b in S.diff(fake.base)),
              "★★ 但**值**变了必须报漂移（token 大小写/内容都是敏感的）")
         fake.client["headers"] = {A.HEADER: tok}
-
-        # --- 回滚：删掉 token 文件 → 期望 {} → 报漂移 → apply 清掉旧头 ---
+        # token 缺失/不可用时的 fail-closed 行为见 ④b（绝不 PUT / 清空旧头）。
+    finally:
+        fake.close()
         rm_token()
-        c.eq(S.expected_client().get("headers"), {}, "删掉 token 文件 → expected headers 回到 {}")
-        bad2 = S.diff(fake.base)
-        c.ok(any("headers" in b for b in bad2),
-             "★★ 回滚时服务端还带着旧头 ⇒ 也必须报漂移（否则旧口令永远留在对面）",
-             str(bad2)[:160])
-        S.apply(fake.base, settle_tries=4, settle_wait=0.02)
-        c.eq(fake.client.get("headers"), {},
-             "★★ --apply 在无 token 时把 QwenPaw 的 headers 清成 {}（回滚闭环）")
-        c.eq(S.diff(fake.base), [], "回滚后核对：一致")
+
+
+# ---------------------------------------------------------------------------
+# ④b mcp_sync fail-closed：token 不可用时任何 HTTP 之前失败，不清空旧 header
+# ---------------------------------------------------------------------------
+def test_mcp_sync_fail_closed(c: Checker) -> None:
+    print(BAR); print("④b mcp_sync：token 不可用 → HTTP 前失败，不 PUT、不清空 QwenPaw 已有 header"); print(BAR)
+    import contextlib
+    import io
+
+    def _err(fn):
+        try:
+            fn()
+        except Exception as exc:      # noqa: BLE001
+            return exc
+        return None
+
+    fake = FakePaw()
+    try:
+        rm_token()
+        tok = A.ensure_token()
+        fake.client["headers"] = {A.HEADER: tok}
+        c.eq(S.diff(fake.base), [], "合法 token + 已有 header → 一致（基线）")
+        fake.requests.clear()
+
+        # --- 临时移走 token 文件：所有入口都必须在发 HTTP 前失败，且不动 FakePaw ---
+        moved = TOKEN_PATH.with_name(TOKEN_PATH.name + ".moved")
+        if moved.exists():
+            moved.unlink()
+        TOKEN_PATH.rename(moved)
+        try:
+            exc = _err(S.expected_client)
+            c.ok(exc is not None,
+                 "★ token 缺失 → expected_client 失败（不再派生 headers={}）")
+            c.eq(fake.requests, [], "expected_client 不访问 HTTP")
+
+            exc_diff = _err(lambda: S.diff(fake.base))
+            c.ok(exc_diff is not None, "★★ token 缺失 → diff 失败（不返回假漂移清单）")
+            c.eq(fake.requests, [], "★★ diff 在任何 HTTP 请求前失败")
+            c.ok(exc_diff is not None and tok not in str(exc_diff),
+                 "diff 错误不含 token")
+
+            exc_apply = _err(lambda: S.apply(fake.base, settle_tries=2, settle_wait=0.01))
+            c.ok(exc_apply is not None, "★★ token 缺失 → apply 失败")
+            c.eq(fake.requests, [], "★★ apply 在任何 HTTP 请求前失败（不 GET/PUT）")
+            c.eq(fake.client.get("headers"), {A.HEADER: tok},
+                 "★★ apply 没清空/修改 QwenPaw 已有的 header")
+            c.ok(exc_apply is not None and tok not in str(exc_apply),
+                 "apply 错误不含 token")
+
+            for argv in (["--base", fake.base, "--check"],
+                         ["--base", fake.base, "--apply"]):
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+                    rc = S.main(argv)
+                text = out.getvalue()
+                c.ok(rc != 0, f"★ CLI {argv[-1]} token 缺失 → 非零 rc",
+                     f"rc={rc} out={text[:200]}")
+                c.eq(fake.requests, [], f"★ CLI {argv[-1]} 未发任何 HTTP 请求")
+                c.ok(tok not in text, f"CLI {argv[-1]} 错误不含 token", text[:200])
+                c.eq(fake.client.get("headers"), {A.HEADER: tok},
+                     f"CLI {argv[-1]} 没动 FakePaw header")
+        finally:
+            if moved.exists():
+                moved.replace(TOKEN_PATH)
+
+        # --- 恢复 token：核对恢复一致，header 仍完整 ---
+        c.eq(S.diff(fake.base), [], "★★ token 恢复后核对恢复一致（无残留漂移）")
+        c.eq(fake.client.get("headers"), {A.HEADER: tok},
+             "恢复 token 后 QwenPaw header 仍是原 token")
+
+        # --- 非法 UTF-8：CLI 报错不含文件原始内容，且仍不发 HTTP / 不改 FakePaw ---
+        fake.requests.clear()
+        TOKEN_PATH.write_bytes(b"\xff\xfeSECRET_MARK_SHOULD_NOT_LEAK\x80")
+        try:
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+                rc = S.main(["--base", fake.base, "--apply"])
+            text = out.getvalue()
+            c.ok(rc != 0, "★ 非法 UTF-8 token → CLI --apply 非零 rc",
+                 f"rc={rc} out={text[:200]}")
+            c.eq(fake.requests, [], "★ 非法 UTF-8 token → 仍不发任何 HTTP 请求")
+            c.ok("SECRET_MARK_SHOULD_NOT_LEAK" not in text,
+                 "★★ 错误信息不含 token/文件原始内容", text[:200])
+            c.eq(fake.client.get("headers"), {A.HEADER: tok},
+                 "非法 UTF-8 时也没动 FakePaw header")
+        finally:
+            rm_token()
     finally:
         fake.close()
         rm_token()
@@ -425,33 +571,106 @@ def test_console_wiring(c: Checker) -> None:
 # ⑥ service.sh 的接线（静态：绝不执行它 —— 它会真去起采集/控制台）
 # ---------------------------------------------------------------------------
 def test_service_sh(c: Checker) -> None:
-    print(BAR); print("⑥ service.sh：ensure_mcp_token 在 start_console 之前、失败只警告"); print(BAR)
+    print(BAR); print("⑥ service.sh：启动控制台前 ensure token；缺失/失败 → 非零且不启动控制台"); print(BAR)
+    import shlex
     raw = (SCRIPTS_DIR / "service.sh").read_bytes()
     text = raw.decode("utf-8", "replace")
 
     c.ok(b"\r" not in raw, "★ service.sh 是 LF 行尾（CRLF 的 .sh 会安静地崩）")
-    c.ok("def ensure_mcp_token()" in text or "ensure_mcp_token()" in text,
-         "定义了 ensure_mcp_token")
+    c.ok("ensure_mcp_token()" in text, "定义了 ensure_mcp_token")
     c.ok("mcp_auth.ensure_token()" in text, "调用 mcp_auth.ensure_token()（不是 read_token）")
 
     # ★ 调用点必须在 `if start_console` 之前（console 一跑起来 /mcp 就可能被调）
-    call = text.find("\n    ensure_mcp_token\n")
+    call_m = re.search(r"\n    (?:if ! )?ensure_mcp_token\b", text)
+    call = call_m.start() if call_m else -1
     cue = text.find("if start_console")
-    c.ok(call != -1, "在 start() 里（4 空格缩进）有一行 ensure_mcp_token", f"call={call}")
+    c.ok(call != -1, "在 start() 里（4 空格缩进）调用 ensure_mcp_token", f"call={call}")
     c.ok(call != -1 and cue != -1 and call < cue,
          "★★ 顺序：ensure_mcp_token 在 start_console **之前**", f"call={call} start_console={cue}")
 
-    # 失败只警告：函数体里必须有 ⚠️ 与 return 0，且没有 exit / return 1
+    # ★ 新契约：start() 必须检查 ensure 失败并返回非零，且在 start_console 之前；
+    #   同时保留 `if start_console; then` 与后台收敛顺序（selftest_agent_config 契约）。
+    sm = re.search(r"\nstart\(\) \{\n(.*?)\n\}", text, re.S)
+    c.ok(sm is not None, "能取出 start() 函数体")
+    sbody = sm.group(1) if sm else ""
+    gm = re.search(r"if\s+!\s*ensure_mcp_token\b.*?\n    fi", sbody, re.S)
+    c.ok(gm is not None, "★★ start() 判断 `if ! ensure_mcp_token`（失败不再继续）")
+    c.ok(gm is not None and "return 1" in gm.group(0),
+         "★★ ensure 失败 → 返回非零（不启动控制台）", gm.group(0)[:200] if gm else sbody[:200])
+    c.ok(gm is not None and sbody.find("if start_console") != -1
+         and gm.end() < sbody.find("if start_console"),
+         "★★ ensure 失败分支在 start_console 之前", "")
+    c.ok(re.search(r"if start_console; then\n.*?start_agent_config_sync.*?\n    fi",
+                   sbody, re.S) is not None,
+         "★ 保留 `if start_console; then … start_agent_config_sync … fi` 顺序")
+
+    # ★ 函数体语义：失败返回非零（不是只警告 return 0）
     m = re.search(r"ensure_mcp_token\(\) \{(.*?)\n\}", text, re.S)
     c.ok(m is not None, "能取出 ensure_mcp_token 的函数体")
     if m:
         fb = m.group(1)
-        c.ok("⚠️" in fb, "失败时**大声警告**（不是静默降级）", fb[-160:])
-        c.ok("return 0" in fb, "★ 失败也 return 0（token 不该成为控制台起不来的原因）")
-        c.ok(("exit 1" not in fb) and ("return 1" not in fb),
-             "★ 函数里没有 exit/return 1（不阻塞启动）")
+        c.ok("return 1" in fb, "★ 失败分支 return 1（非零）", fb[-200:])
+        c.ok("return 0" in fb, "★ 成功分支仍 return 0", fb[-200:])
         c.ok("cd \"$APP\"" in fb, "在 $APP 下跑（python -c 的 sys.path[0] 是当前目录）")
-        c.ok("describe()" in fb, "顺带打印状态（只说“已启用/未启用”）")
+        c.ok("describe()" in fb, "顺带打印状态（只说启用/不可用，不打印 token）")
+
+    # ★ 真取出 ensure_mcp_token，在临时 APP 下执行（不执行 service.sh start）：
+    #   缺 mcp_auth.py / ensure 抛异常都必须 rc != 0；成功路径 rc = 0 且真调用 ensure_token。
+    bash_exe = shutil.which("bash") or "bash"
+    py_exe = Path(sys.executable).as_posix()
+    if os.name == "nt" and len(py_exe) >= 2 and py_exe[1] == ":":
+        py_exe = "/" + py_exe[0].lower() + py_exe[2:]      # Git Bash 认 /c/...
+
+    def _run_ensure(app: Path, env: dict | None = None) -> tuple[int, str]:
+        if m is None:
+            return -1, ""
+        # 临时目录放在仓库 TMP 下，用相对路径 `app` + 相对脚本名；
+        # 必须显式指定 Git Bash（Windows Python 直接搜 "bash" 可能落到 WSL bash）。
+        script = (
+            "set -u\n"
+            "APP=app\n"
+            f"PY={shlex.quote(py_exe)}\n"
+            + m.group(0) + "\n"
+            + "ensure_mcp_token\nrc=$?\nprintf 'RC=%s\\n' \"$rc\"\n"
+        )
+        e = dict(os.environ)
+        e.update(env or {})
+        sp = app.parent / "_run_ensure.sh"
+        sp.write_text(script, encoding="utf-8", newline="\n")
+        p = subprocess.run([bash_exe, "_run_ensure.sh"], cwd=str(app.parent),
+                           capture_output=True, text=True,
+                           encoding="utf-8", errors="replace", env=e, timeout=60)
+        out = (p.stdout or "") + (p.stderr or "")
+        rmm = re.search(r"(?m)^RC=(\d+)\s*$", out)
+        return (int(rmm.group(1)) if rmm else p.returncode), out
+
+    with tempfile.TemporaryDirectory(prefix="mcp_ensure_sh_", dir=TMP,
+                                     ignore_cleanup_errors=True) as td:
+        app = Path(td) / "app"
+        app.mkdir()
+        rc, out = _run_ensure(app)
+        c.ok(rc != 0, "★★ mcp_auth.py 缺失 → ensure_mcp_token 返回非零", f"rc={rc} out={out[-300:]}")
+
+        (app / "mcp_auth.py").write_text(
+            "def ensure_token():\n    raise RuntimeError('boom')\n"
+            "def describe():\n    return 'should-not-print'\n", encoding="utf-8")
+        rc, out = _run_ensure(app)
+        c.ok(rc != 0, "★★ ensure_token 失败 → ensure_mcp_token 返回非零", f"rc={rc} out={out[-300:]}")
+        c.ok("should-not-print" not in out, "失败时不会继续打印 describe", out[-300:])
+
+        marker = Path(td) / "order.txt"
+        (app / "mcp_auth.py").write_text(
+            "import os\n"
+            "def ensure_token():\n"
+            "    open(os.environ['ORDER_FILE'], 'a', encoding='utf-8').write('ensure\\n')\n"
+            "    return 'fake-token'\n"
+            "def describe():\n"
+            "    return 'MCP 共享 token：已启用（fail-closed）'\n", encoding="utf-8")
+        rc, out = _run_ensure(app, env={"ORDER_FILE": str(marker)})
+        c.ok(rc == 0, "★ ensure 成功 → ensure_mcp_token 返回 0", f"rc={rc} out={out[-300:]}")
+        c.ok(marker.exists() and "ensure" in marker.read_text(encoding="utf-8"),
+             "★ 成功路径真的调用了 mcp_auth.ensure_token()")
+        c.ok("fake-token" not in out, "★ 成功路径输出不泄露 token")
 
     # bash -n（语法检查；没 bash 就 SKIP —— Windows 上 Git Bash 一般有）
     bash = shutil.which("bash")
@@ -461,6 +680,118 @@ def test_service_sh(c: Checker) -> None:
     p = subprocess.run([bash, "-n", str(SCRIPTS_DIR / "service.sh")],
                        capture_output=True, text=True)
     c.ok(p.returncode == 0, "bash -n service.sh 通过", (p.stderr or "")[:200])
+
+
+# ---------------------------------------------------------------------------
+# ⑦ 真实本地 HTTP：/mcp 在 token 不可用时 401；合法临时 token 才放行 tools/list
+# ---------------------------------------------------------------------------
+def test_real_http_auth(c: Checker) -> None:
+    print(BAR); print("⑦ 真实本地 HTTP：/mcp token 不可用 → 401；合法临时 token → 只读 tools/list 200"); print(BAR)
+    import socket
+    import time
+    import urllib.error
+    import urllib.request
+
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    base = f"http://127.0.0.1:{port}"
+    root = Path(tempfile.mkdtemp(prefix="mcp_http_", dir=TMP))
+    data = root / "data"
+    share = root / "share"
+    data.mkdir()
+    share.mkdir()
+    proc = None
+
+    def post(headers: dict | None = None) -> tuple[int, str]:
+        msg = {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}
+        h = {"Content-Type": "application/json"}
+        h.update(headers or {})
+        rq = urllib.request.Request(
+            base + "/mcp", data=json.dumps(msg).encode("utf-8"),
+            headers=h, method="POST")
+        try:
+            with urllib.request.urlopen(rq, timeout=20) as resp:
+                return resp.status, resp.read().decode("utf-8", "replace")
+        except urllib.error.HTTPError as exc:
+            return exc.code, exc.read().decode("utf-8", "replace")
+
+    try:
+        rm_token()
+        env = dict(os.environ, MCP_TOKEN_FILE=str(TOKEN_PATH), PYTHONIOENCODING="utf-8")
+        proc = subprocess.Popen(
+            [sys.executable, str(APP_DIR / "console.py"),
+             "--data-dir", str(data.resolve()), "--share-dir", str(share.resolve()),
+             "--host", "127.0.0.1", "--port", str(port)],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env)
+        up = False
+        for _ in range(60):
+            if proc.poll() is not None:
+                break
+            try:
+                with urllib.request.urlopen(base + "/health", timeout=1) as r:
+                    if r.status == 200:
+                        up = True
+                        break
+            except Exception:
+                pass
+            time.sleep(0.2)
+        if not up:
+            c.ok(False, "控制台子进程起不来")
+            return
+
+        # --- token 缺失：无头 / 任意头都 401，且不创建 token 文件 ---
+        code, _ = post()
+        c.eq(code, 401, "★★ token 缺失 → POST /mcp 无头 401")
+        code, _ = post({A.HEADER: "arbitrary"})
+        c.eq(code, 401, "★★ token 缺失 → POST /mcp 任意头 401")
+        code, _ = post({"X-Other": "anything"})
+        c.eq(code, 401, "★★ token 缺失 → POST /mcp 无关头也 401")
+        c.ok(not TOKEN_PATH.exists(), "★ HTTP 校验没有创建 token 文件")
+
+        # --- 空文件 / 非法 UTF-8：同样 401，文件不被改写 ---
+        TOKEN_PATH.write_text("", encoding="utf-8")
+        code, _ = post()
+        c.eq(code, 401, "★ 空 token 文件 → POST /mcp 401")
+        code, _ = post({A.HEADER: "arbitrary"})
+        c.eq(code, 401, "★ 空 token 文件 + 任意头 → 401")
+        c.eq(TOKEN_PATH.read_bytes(), b"", "空 token 文件校验后字节不变")
+
+        bad = b"\xff\xfeINVALID_HTTP_TOKEN\x80"
+        TOKEN_PATH.write_bytes(bad)
+        code, _ = post()
+        c.eq(code, 401, "★ 非法 UTF-8 token → POST /mcp 401")
+        code, _ = post({A.HEADER: "arbitrary"})
+        c.eq(code, 401, "★ 非法 UTF-8 token + 任意头 → 401")
+        c.eq(TOKEN_PATH.read_bytes(), bad, "非法 UTF-8 token 校验后字节不变")
+
+        # --- 合法临时 token：无头/错头 401，正确头 tools/list 200 且工具表一致 ---
+        rm_token()
+        tok = A.ensure_token()
+        code, _ = post()
+        c.eq(code, 401, "★★ 合法 token → POST /mcp 无头仍 401")
+        code, _ = post({A.HEADER: "wrong"})
+        c.eq(code, 401, "★ 合法 token → 错误 X-Lab-Token 401")
+        code, body = post({A.HEADER: tok})
+        c.eq(code, 200, "★★ 合法临时 token + 正确 X-Lab-Token → tools/list 200")
+        try:
+            names = [t.get("name") for t in
+                     ((json.loads(body).get("result") or {}).get("tools") or [])]
+        except (ValueError, TypeError):
+            names = []
+        c.eq(names, M.tool_names(),
+             "★★ tools/list 工具名与顺序 == mcp_actions.tool_names()")
+        c.eq(len(names), len(M.tool_names()),
+             "★★ tools/list 工具数 == mcp_actions.tool_names() 数量")
+    finally:
+        if proc is not None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=6)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+        rm_token()
+        shutil.rmtree(root, ignore_errors=True)
 
 
 def main() -> int:
@@ -477,8 +808,10 @@ def main() -> int:
         test_ensure_token(c)
         test_check_with_token(c)
         test_mcp_sync_headers(c)
+        test_mcp_sync_fail_closed(c)
         test_console_wiring(c)
         test_service_sh(c)
+        test_real_http_auth(c)
     finally:
         rm_token()
         shutil.rmtree(_TMP, ignore_errors=True)

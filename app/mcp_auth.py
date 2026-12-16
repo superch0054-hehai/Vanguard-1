@@ -13,20 +13,19 @@
 
 ## 三条设计取舍（改之前先读）
 
-1. **宁可不启用，绝不能把旧部署掐断。** 没有 token 文件时 `check()` 直接返回
-   `True`（= 旧行为、完全开放）。这样"升级代码"本身不改变任何现有部署的行为；
-   启用是一次**运维动作**（`service.sh start` 会建文件），回滚也是（删文件）。
-   ——本项目最贵的教训都是"从结果上看不出来"：升级即断连的错更难看出来。
+1. **fail-closed（失败关闭）。** token 文件缺失 / 为空 / 不可读 / 非法 UTF-8 时，
+   `check()` 一律拒绝（不再"没有文件就开放"）。`service.sh start` 会先 ensure token
+   再起控制台；回滚必须显式运维，不能靠"读不到就放行"。
 2. **token 不打印、不进日志、不进 git。** 只看文件（0600）。所有对外文字只用
-   "已启用 / 未启用"，**永远不出现 token 本身**（`describe()` / `mcp_sync` 的
-   漂移信息也一样）。
+   "已启用 / fail-closed（不可用）"，**永远不出现 token 本身**（`describe()` /
+   `mcp_sync` 的漂移信息也一样）。
 3. **常量时间比较**（`hmac.compare_digest`），不用 `==`：共享口令逐字节比较
    会泄时间信息。
 
 ## 用法
 
 ```bash
-python3 mcp_auth.py            # 只看状态（已启用/未启用），不创建
+python3 mcp_auth.py            # 只看状态（已启用 / fail-closed 不可用），不创建
 python3 mcp_auth.py --ensure   # 没有就建一个（service.sh start 会自动做）
 ```
 
@@ -51,31 +50,56 @@ HEADER = "X-Lab-Token"        # 客户端要带的头（mcp_sync 注册时写进
 TOKEN_BYTES = 32              # secrets.token_urlsafe(32) ≈ 43 字符
 
 
-def read_token() -> str:
-    """读 token 文件；不存在 / 读不出来 / 是空的 → 返回 `""`（= 不启用）。
+class TokenUnavailable(RuntimeError):
+    """token 不可用（缺失 / 空 / 不可读 / 非法 UTF-8）→ fail-closed。"""
 
-    ★ **绝不在读的时候顺手创建文件**：读的人有 console（每个请求）、mcp_sync
-      （核对/下发）。它们一创建就会产生副作用 —— 手工跑一次 `--check` 就悄悄
-      启用了鉴权、然后 QwenPaw 那边还没同步、agent 当场调不动工具，
-      而"为什么突然 401"从两边日志上都看不出来。**创建只在 service.sh 里做。**
+
+def _load_token() -> tuple[str, str]:
+    """只读加载 token；返回 `(token, 失败原因)`。**绝不创建/修改文件**。
+
+    失败原因只描述类别（缺失/空/不可读/非法 UTF-8），不包含文件内容，
+    避免把 token 或写到一半的原始字节带进日志/报错。
     """
     try:
-        text = TOKEN_FILE.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
-        return ""
-    return text.strip()
+        raw = TOKEN_FILE.read_bytes()
+    except FileNotFoundError:
+        return "", "token 文件不存在"
+    except OSError as exc:
+        return "", f"token 文件不可读（{type(exc).__name__}）"
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return "", "token 文件不是合法 UTF-8"
+    tok = text.strip()
+    if not tok:
+        return "", "token 文件为空"
+    return tok, ""
+
+
+def read_token() -> str:
+    """读 token 文件；不可用时返回 `""`。**绝不在读的时候创建/修改文件**。"""
+    return _load_token()[0]
+
+
+def require_token() -> str:
+    """要求存在合法 token；否则抛 `TokenUnavailable`（fail-closed，无写副作用）。"""
+    token, reason = _load_token()
+    if not token:
+        raise TokenUnavailable(f"MCP 共享 token 不可用（fail-closed）：{reason}")
+    return token
 
 
 def check(headers) -> bool:
-    """请求头是否通过。**没有 token 文件 ⇒ 一律 True（向后兼容的开放态）**。
+    """请求头是否通过。**token 不可用 ⇒ 一律 False（fail-closed）**。
 
     `headers` 可以是 `HTTPMessage`（`BaseHTTPRequestHandler.headers`），也可以是
     普通 dict —— 头名按 HTTP 规则**大小写不敏感**地取（`HTTPMessage` 本来就如此，
     普通 dict 也照同样规则，别让测试/工具因为键名大小写不同而误判）。
     """
-    token = read_token()
-    if not token:
-        return True
+    try:
+        token = require_token()
+    except TokenUnavailable:
+        return False
     got = _header(headers, HEADER)
     if not got:
         return False
@@ -110,7 +134,7 @@ def ensure_token() -> str:
       两个进程同时启动时只有一个人能建，另一个读到同一份 token。若先各自生成、
       后写覆盖，先建的那份会瞬间失效（QwenPaw 侧就成了"配了个旧口令"）。
     * 文件在但读不出内容（空文件 / 上次写到一半被打断）→ 原子替换掉它：
-      空文件等于"未启用"，替换不会让任何**有效的** token 失效。
+      空文件等于"不可用"（fail-closed），替换不会让任何**有效的** token 失效。
     """
     tok = read_token()
     if tok:
@@ -152,10 +176,12 @@ def _atomic_write(path: Path, text: str) -> None:
 
 def describe() -> str:
     """一句话状态（**绝不带 token 本身**）—— 给 service.sh / 人看。"""
-    if read_token():
-        return f"MCP 共享 token：已启用（{TOKEN_FILE}）"
-    return (f"MCP 共享 token：未启用（没有 {TOKEN_FILE}）"
-            " —— /mcp 对外开放，与升级前一致")
+    token, reason = _load_token()
+    if token:
+        return (f"MCP 共享 token：已启用（fail-closed：/mcp 需要 {HEADER}；"
+                f"{TOKEN_FILE}）")
+    return (f"MCP 共享 token：不可用（fail-closed：/mcp 拒绝所有请求；"
+            f"{reason}；{TOKEN_FILE}）")
 
 
 def main(argv: list[str] | None = None) -> int:

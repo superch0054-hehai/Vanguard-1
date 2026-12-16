@@ -57,7 +57,7 @@ import agent_client
 import agent_health       # 助手健康检查（只读；页面上的「助手正常/异常」用它）
 import chat_sessions      # 会话落盘（底座不提供列会话接口，历史必须平台自己存）
 import mcp_actions
-import mcp_auth          # /mcp 的可选共享 token（没有 token 文件时 = 完全开放，旧行为）
+import mcp_auth          # /mcp 的共享 token（fail-closed：token 不可用一律拒绝）
 import ui_ai
 from ui import layout as ui_layout
 import ui_analysis       # 数据分析工作台（正式页 /neware/analysis，套 v2 外壳）
@@ -431,8 +431,8 @@ class Handler(BaseHTTPRequestHandler):
 
         ★ 只读、白名单、审计都在那一层；本路由不认识任何"动作"，也不做任何判断。
         ★ 回一个 JSON（MCP 的 streamable HTTP 允许 JSON 响应；我们不用它做流式）。
-        ★ 鉴权在最前面（见下）：**没有 token 文件时等同于开放**，旧部署升级代码
-          不会突然断；有 token 文件则必须带 `X-Lab-Token`。
+        ★ 鉴权在最前面（见下）：**fail-closed —— token 不可用（缺失/空/不可读/
+          非法 UTF-8）时拒绝所有请求**；合法 token 则必须带 `X-Lab-Token`。
         """
         # ------------------------------------------------------------------
         # 可选共享 token（P0-5）。为什么放在解析 JSON **之前**：
