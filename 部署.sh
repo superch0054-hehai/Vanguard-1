@@ -79,7 +79,7 @@ TEST_FIXTURES="$(ls tests/fixtures/*.xml tests/fixtures/*.json tests/fixtures/*.
 TEST_FIXTURES_214="$(find tests/fixtures/neware214 -type f 2>/dev/null | sort)"
 # config/ 以前从不部署。devices.json 不含密钥，但盒子没有它就只能看到老 8 路。
 CONFIG_FILES="$(ls config/devices.json 2>/dev/null)"
-SCRIPTS="$(ls scripts/*.sh 2>/dev/null)"
+SCRIPTS="$(ls scripts/*.sh scripts/check_delivery.py 2>/dev/null)"
 ASSETS="$(ls assets/echarts.min.js assets/battery_grid_web.html 2>/dev/null)"
 # v2 整站前端：页面模块（app/ui/**/*.py）和静态资源（assets/ui/*）。
 APP_UI="$(find app/ui -name '*.py' 2>/dev/null | sort)"

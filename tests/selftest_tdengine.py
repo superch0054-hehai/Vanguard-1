@@ -2074,6 +2074,10 @@ def test_start_stop_scripts() -> int:
         c.ok(m is not None and all((SCRIPTS_DIR / n).is_file() for n in TD_SCRIPTS),
              "★★ 部署.sh 的 `SCRIPTS=…scripts/*.sh` 覆盖 scripts/ 下所有脚本（含 td_*.sh）",
              str(m.group(0) if m else "")[:120])
+        m_cd = re.search(r'^SCRIPTS=.*scripts/check_delivery\.py', deploy, re.M)
+        c.ok(m_cd is not None and (SCRIPTS_DIR / "check_delivery.py").is_file(),
+             "★★ 部署.sh 的 SCRIPTS 清单必须包含 scripts/check_delivery.py（盒子 selftest_delivery.py 依赖它）",
+             str(m_cd.group(0) if m_cd else "")[:160])
         c.ok((SCRIPTS_DIR / "service.sh").is_file(),
              "★ scripts/ 里 service.sh 仍在（它是原来的唯一成员）")
         # ★ 备份环节的断言要**只看那一段**：`for f in $ROOT_SH` 在 --check/核对等别处也出现，
