@@ -1161,7 +1161,7 @@ def test_dataset_page() -> int:
     src = DATA / f"channel={rec247['channel']}" / f"testid={rec247['testid']}"
 
     def _bucket(tid: int, mode: str) -> dict:
-        d = tmp_root / f"testid={tid}"
+        d = tmp_root / f"channel={rec247['channel']}" / f"testid={tid}"
         d.mkdir(parents=True)
         for n in ("detail.csv", "steps.csv"):
             if (src / n).exists():
