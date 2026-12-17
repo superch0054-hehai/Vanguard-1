@@ -10,10 +10,10 @@
 
 ★ 口径（与报告、数据页、详情页同一套，不许在这里另立一套）：
   * 保持率基准圈 = `probe.RETENTION_BASELINE_CYCLE`（第 4 圈，单一出处）；
-  * 进行中的数据集由 `console.resolve_soh()` 剔除末圈，本页按它的 `cycle_range`
-    对齐每一条曲线，并在 notes 里写明剔了哪一圈 —— 否则"圈数"和"曲线"对不上；
-  * 圈数/容量一律现算（`cycles_of` / `resolve_soh`），**不读 manifest 里缓存的圈数**
-    （那是采集那一刻按当时代码算的，口径改过就过期；下拉框里也不写圈数）；
+  * 数据读取统一走 `dataset_access` 只读快照（持锁各取一次 steps/progress，
+    锁外算指标），同一份快照里的 finished 与指标一起决定末圈剔除和曲线区间；
+  * 圈数/容量一律现算（`cycles_of(snapshot.steps)` / 快照指标），**不读 manifest
+    里缓存的圈数**（那是采集那一刻按当时代码算的，口径改过就过期；下拉框里也不写圈数）；
   * **不传 mass_g**：本页画放电容量（mAh）。比容量要活性物质质量，而质量是"人给"的
     信息（协议报文里没有这个字段），这一页不引入质量假设。
 
@@ -25,11 +25,13 @@ import html
 import json
 from pathlib import Path
 
+import data_contract
+import dataset_access
 from ui.css import ANALYSIS_CSS
 from ui import layout as ui_layout
 from ui import view_models as vm
-from figures import cycles_of, load_steps
-from probe import RETENTION_BASELINE_CYCLE, bucket_finished
+from figures import cycles_of
+from probe import RETENTION_BASELINE_CYCLE
 
 
 # ---------------------------------------------------------------------------
@@ -108,31 +110,48 @@ def datasets(root: Path) -> list[dict]:
 def read_dataset(root: Path, rec: dict) -> dict:
     """读一个数据集 → 只给页面用的结构（序列 + 指标 + 说明）。
 
-    ★ 指标走 `console.resolve_soh()`（= `probe.soh_preview` 现算）：
-      和数据页、详情页、报告是同一个函数，页面之间不会出现两个数。
+    ★ 统一走 `dataset_access` 只读快照：ID 派生 → resolve_run → open_snapshot
+      → snapshot_metrics；指标与曲线来自同一份 steps/progress 快照。
     """
-    from dataset_info import find_dataset_dirs, resolve_soh
-
     root = Path(root)
-    ddir = find_dataset_dirs(root, rec)
-    soh = resolve_soh(root, rec) if ddir else {}
-    fin = bucket_finished(ddir) if ddir else None
-    status, status_cls = _status(fin)
+    dataset_id = data_contract.dataset_id_for_record(rec)
+    if not dataset_id:
+        raise dataset_access.DatasetAccessError(
+            "data_unavailable", "数据集暂时无法读取")
+    run = dataset_access.resolve_run(root, dataset_id)
+    if run is None:
+        raise dataset_access.DatasetAccessError(
+            "data_unavailable", "数据集暂时无法读取")
 
     cycles: list[dict] = []
-    if ddir and (ddir / "steps.csv").exists():
+    try:
+        snapshot = dataset_access.open_snapshot(run)
+    except dataset_access.DatasetAccessError as exc:
+        if exc.status != "no_steps":
+            raise
+        # 取锁成功但没有可解析的工步层：保持旧空图降级，不解析 progress。
+        cached = rec.get("soh") if isinstance(rec, dict) else None
+        soh = cached if isinstance(cached, dict) else {}
+        fin = None
+    else:
+        snap_metrics = dataset_access.snapshot_metrics(snapshot)
+        soh_raw = snap_metrics.get("soh") if isinstance(snap_metrics, dict) else None
+        soh = soh_raw if isinstance(soh_raw, dict) else {}
+        fin = snapshot.finished
         try:
             # ★ 不传 mass_g：只画放电容量（mAh），不引入活性物质质量的假设。
-            cycles = cycles_of(load_steps(ddir / "steps.csv"))
+            cycles = cycles_of(snapshot.steps)
         except (OSError, ValueError, TypeError):
             cycles = []          # 坏文件当"没有数据"，页面不许 500
 
-    # 进行中的末圈已由 resolve_soh 剔除；这里按它的有效区间对齐 CE / 容量 / 内阻，
-    # 保证同一页上的曲线和保持率是同一批圈（否则末圈半圈会把图拉出一个假的坑）。
-    rng = soh.get("cycle_range") if soh.get("available") else None
-    if rng and len(rng) == 2:
-        lo, hi = int(rng[0]), int(rng[1])
-        cycles = [c for c in cycles if lo <= int(c.get("cycle") or 0) <= hi]
+        # 末圈剔除口径来自同一份快照的指标；按有效区间对齐 CE / 容量 / 内阻，
+        # 保证同一页上的曲线和保持率是同一批圈（否则末圈半圈会把图拉出一个假的坑）。
+        rng = soh.get("cycle_range") if soh.get("available") else None
+        if rng and len(rng) == 2:
+            lo, hi = int(rng[0]), int(rng[1])
+            cycles = [c for c in cycles if lo <= int(c.get("cycle") or 0) <= hi]
+
+    status, status_cls = _status(fin)
 
     # 基准圈只认 probe 那个常量（单一出处）。不读 soh 里可能被改过的同名字段，
     # 也不在页面上另开一个"基准圈"配置。
@@ -417,6 +436,41 @@ def _main_html(main: dict, cmp_data: dict | None) -> str:
 # 入口
 # ---------------------------------------------------------------------------
 
+_ANALYSIS_ERROR_TEXTS = {
+    "busy": "数据集正在被采集器写入，请稍后重试。",
+    "unavailable": "数据集暂时无法读取，请稍后重试。",
+    "corrupt": "数据文件损坏或格式不正确，无法进行分析。",
+    "generic": "数据分析暂时无法使用，请稍后重试。",
+}
+
+_ANALYSIS_ERROR_BY_STATUS = {
+    "snapshot_busy": "busy",
+    "data_unavailable": "unavailable",
+    "data_corrupt": "corrupt",
+}
+
+
+def _analysis_error_kind(exc: BaseException) -> str:
+    if isinstance(exc, dataset_access.DatasetAccessError):
+        status = getattr(exc, "status", "")
+        return _ANALYSIS_ERROR_BY_STATUS.get(status, "generic")
+    return "generic"
+
+
+def _analysis_error_page(root: Path, kind: str) -> bytes:
+    """分析页读取失败时的固定整页错误页（HTTP 200；不泄路径/异常/半页）。"""
+    msg = _ANALYSIS_ERROR_TEXTS.get(kind, _ANALYSIS_ERROR_TEXTS["generic"])
+    body = (
+        '<div class="analysis-page"><section class="an-empty-box">'
+        '<h1>分析暂不可用</h1>'
+        f'<p>{_esc(msg)}</p>'
+        '<p><a class="an-btn" href="/neware/datasets/neware">打开数据集页</a></p>'
+        '</section></div>'
+    )
+    return ui_layout.page(root, "分析暂不可用", body,
+                          "/neware/datasets/neware", extra_css=ANALYSIS_CSS)
+
+
 def render_analysis(data_dir: Path, ds: str = "", cmp: str = "") -> bytes:
     """渲染整页。`ds` / `cmp` 都是 `channel|testid`；`cmp` 与 `ds` 相同则忽略。"""
     root = Path(data_dir)
@@ -437,8 +491,11 @@ def render_analysis(data_dir: Path, ds: str = "", cmp: str = "") -> bytes:
     if cmp_rec is not None and _key(cmp_rec) == main_key:
         cmp_rec = None          # 自己和自己比没有意义：当成"不对比"，不报错
 
-    main = read_dataset(root, main_rec)
-    cmp_data = read_dataset(root, cmp_rec) if cmp_rec else None
+    try:
+        main = read_dataset(root, main_rec)
+        cmp_data = read_dataset(root, cmp_rec) if cmp_rec else None
+    except Exception as exc:  # noqa: BLE001 - 任何读取失败都转固定错误页
+        return _analysis_error_page(root, _analysis_error_kind(exc))
     # 对比下拉里排除主数据集本身（选它等于没选，不如不列）
     others = [r for r in recs if _key(r) != main_key]
 
