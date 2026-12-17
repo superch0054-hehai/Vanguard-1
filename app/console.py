@@ -287,118 +287,183 @@ class Handler(BaseHTTPRequestHandler):
         这一步就是把"出图"并进网页：之前要另外跑 figures.py，
         现在点按钮就行。SVG 用 figures_mpl 渲染（与报告同一套），保证口径一致。
         """
+        import data_contract
+        import dataset_access
+
         channel = q.get("channel", "")
         testid = q.get("testid", "")
         what = q.get("what", "svg")
+
+        not_found_page = page("没找到", "<h1>没有这个数据集</h1>")
+        no_steps_file_page = page("没找到", "<h1>这个数据集没有 steps.csv</h1>")
+        no_cycles_page = page(
+            "没找到", "<h1>算不出逐圈数据（可能没有完整的充放电对）</h1>")
+        corrupt_page = page(
+            "出错", "<h1>算不出逐圈数据</h1>"
+                    "<p>数据文件损坏或格式不正确，无法生成导出文件。</p>")
+        compute_error_page = page(
+            "出错", "<h1>算不出逐圈数据</h1>"
+                    "<p>计算逐圈数据时出错，请稍后重试。</p>")
+        busy_page = page(
+            "出错", "<h1>数据集正在被采集器写入，请稍后重试</h1>")
+        unavailable_page = page(
+            "出错", "<h1>数据集暂时无法读取，请稍后重试</h1>")
+
+        def send_access_error(exc) -> None:
+            status = str(getattr(exc, "status", "") or "")
+            if status == "snapshot_busy":
+                self._send(busy_page, 503)
+            elif status == "data_unavailable":
+                self._send(unavailable_page, 503)
+            elif status == "no_steps":
+                self._send(no_cycles_page, 404)
+            elif status == "data_corrupt":
+                self._send(corrupt_page, 500)
+            elif status in ("dataset_not_found", "invalid_argument"):
+                self._send(not_found_page, 404)
+            else:
+                self._send(compute_error_page, 500)
+
         rec = next((r for r in load_manifest(self.data_dir)
                     if str(r.get("channel")) == channel
                     and str(r.get("testid")) == testid), None)
         if rec is None:
-            self._send(page("没找到", "<h1>没有这个数据集</h1>"), 404)
+            self._send(not_found_page, 404)
             return
         ddir = find_dataset_dirs(self.data_dir, rec)
         sp = (ddir / "steps.csv") if ddir else None
         if not sp or not sp.exists():
-            self._send(page("没找到", "<h1>这个数据集没有 steps.csv</h1>"), 404)
+            self._send(no_steps_file_page, 404)
+            return
+
+        try:
+            dataset_id = data_contract.dataset_id_for_record(rec)
+        except Exception:
+            self._send(compute_error_page, 500)
+            return
+        if not dataset_id:
+            self._send(not_found_page, 404)
             return
         try:
-            steps = load_steps(sp)
-            cs = cycles_of(steps, mass_g=MASS_G)
-        except Exception as e:
-            self._send(page("出错", f"<h1>算不出逐圈数据</h1><pre>{esc(e)}</pre>"), 500)
+            run = dataset_access.resolve_run(self.data_dir, dataset_id)
+        except dataset_access.DatasetAccessError as exc:
+            send_access_error(exc)
             return
-        if not cs:
-            self._send(page("没找到", "<h1>算不出逐圈数据（可能没有完整的充放电对）</h1>"), 404)
+        except Exception:
+            self._send(compute_error_page, 500)
             return
-        sp_bad = sp_implausible(cs)
-        ce_bad = ce_never_healthy(cs)
+        if run is None:
+            self._send(not_found_page, 404)
+            return
+        try:
+            snapshot = dataset_access.open_snapshot(run)
+            metrics = dataset_access.snapshot_metrics(snapshot)
+        except dataset_access.DatasetAccessError as exc:
+            send_access_error(exc)
+            return
+        except Exception:
+            self._send(compute_error_page, 500)
+            return
 
-        base = f"{channel}_test{testid}"
-        # 导出的文件会**离开网页**（贴进 Word、发给别人），所以警告必须跟着文件走：
-        # SVG 写进图里的说明框，CSV 写进表头注释。页面上的提示救不了别处的读者。
-        outlier = retention_caveat(resolve_soh(self.data_dir, rec))
-        caveat: list[str] = []
-        if outlier:
-            caveat = [f"注：第 1 圈疑似化成（预充）循环（容量是后续圈的 {outlier:.0f} 倍）",
-                      "    首圈放电容量与首圈内阻要按化成解读",
-                      f"    （容量保持率不受影响：它的基准是第 {RETENTION_BASELINE_CYCLE} 圈）"]
+        try:
+            cs = cycles_of(snapshot.steps, mass_g=MASS_G)
+            if not cs:
+                self._send(no_cycles_page, 404)
+                return
+            sp_bad = sp_implausible(cs)
+            ce_bad = ce_never_healthy(cs)
 
-        if what == "csv":
-            series = cycle_series(steps, finished=bucket_finished(ddir))
-            ret_by_cycle = {c["cycle"]: c.get("retention_pct")
-                            for c in (series.get("cycles") or [])}
-            buf = io.StringIO()
-            buf.write(f"# 通道 {channel} / 测试 {testid} ｜ 逐圈指标 ｜ "
-                      f"导出时间 {datetime.now().isoformat(timespec='seconds')}\n")
-            buf.write("# 口径：容量/能量按圈把工步层的累计值求和；本表单位已换算为 mAh / mWh；"
-                      "充电为正、放电为负。\n")
-            buf.write(f"# 容量保持率 = 本圈放电容量 ÷ 第 {RETENTION_BASELINE_CYCLE} 圈放电容量 × 100。\n")
-            buf.write(f"# 比容量 = 容量 ÷ 活性物质质量。质量取 **{MASS_G * 1000:g} mg**"
-                      "——这是**某个样品的值，不是本测试实测的**，采集数据里没有质量字段。\n")
-            if sp_bad is not None:
-                buf.write(f"# ⚠ 本数据集最大比容量 {sp_bad:.0f} mAh/g 超过常见锂电正极量级"
-                          "（≤300 mAh/g 左右），说明上面的质量不适用于本测试。\n")
-                buf.write("# ⚠ 比容量两列**不要引用**；容量看 mAh 两列，趋势看形状。\n")
-            if ce_bad is not None:
-                buf.write(f"# ⚠ 整段测试最高库仑效率只有 {ce_bad:.1f}% —— "
-                          "这颗电芯本身有问题（已确认），放电一直出不来。\n")
-                buf.write("# ⚠ 此时「容量保持率」无论用哪一圈当基准都没有意义 —— "
-                          "不要用它评价电芯，报告里应排除这一颗。\n")
+            base = f"{channel}_test{testid}"
+            # 导出的文件会**离开网页**（贴进 Word、发给别人），所以警告必须跟着文件走：
+            # SVG 写进图里的说明框，CSV 写进表头注释。页面上的提示救不了别处的读者。
+            outlier = retention_caveat(metrics["soh"])
+            caveat: list[str] = []
+            if outlier:
+                caveat = [f"注：第 1 圈疑似化成（预充）循环（容量是后续圈的 {outlier:.0f} 倍）",
+                          "    首圈放电容量与首圈内阻要按化成解读",
+                          f"    （容量保持率不受影响：它的基准是第 {RETENTION_BASELINE_CYCLE} 圈）"]
+
+            if what == "csv":
+                series = metrics["series"]
+                ret_by_cycle = {c["cycle"]: c.get("retention_pct")
+                                for c in (series.get("cycles") or [])}
+                buf = io.StringIO()
+                buf.write(f"# 通道 {channel} / 测试 {testid} ｜ 逐圈指标 ｜ "
+                          f"导出时间 {datetime.now().isoformat(timespec='seconds')}\n")
+                buf.write("# 口径：容量/能量按圈把工步层的累计值求和；本表单位已换算为 mAh / mWh；"
+                          "充电为正、放电为负。\n")
+                buf.write(f"# 容量保持率 = 本圈放电容量 ÷ 第 {RETENTION_BASELINE_CYCLE} 圈放电容量 × 100。\n")
+                buf.write(f"# 比容量 = 容量 ÷ 活性物质质量。质量取 **{MASS_G * 1000:g} mg**"
+                          "——这是**某个样品的值，不是本测试实测的**，采集数据里没有质量字段。\n")
+                if sp_bad is not None:
+                    buf.write(f"# ⚠ 本数据集最大比容量 {sp_bad:.0f} mAh/g 超过常见锂电正极量级"
+                              "（≤300 mAh/g 左右），说明上面的质量不适用于本测试。\n")
+                    buf.write("# ⚠ 比容量两列**不要引用**；容量看 mAh 两列，趋势看形状。\n")
+                if ce_bad is not None:
+                    buf.write(f"# ⚠ 整段测试最高库仑效率只有 {ce_bad:.1f}% —— "
+                              "这颗电芯本身有问题（已确认），放电一直出不来。\n")
+                    buf.write("# ⚠ 此时「容量保持率」无论用哪一圈当基准都没有意义 —— "
+                              "不要用它评价电芯，报告里应排除这一颗。\n")
+                else:
+                    # 电芯本身有问题的数据集**不叠加**"换个基准就好"那条 ——
+                    # 后者会让人以为"改用第 2 圈当基准就有 100%，电池是好的"，自相矛盾。
+                    for line in caveat:
+                        buf.write("# " + line + "\n")
+                buf.write("# 带 # 的行是说明，不是数据；用 Excel 直接打开即可，"
+                          "程序读取时请跳过（pandas 用 comment='#'）。\n")
+                w = csv.writer(buf)
+                w.writerow(["循环号", "充电容量(mAh)", "放电容量(mAh)",
+                            "充电比容量(mAh/g)", "放电比容量(mAh/g)",
+                            "库仑效率(%)", "能量效率(%)", "DCIR(mΩ)",
+                            f"容量保持率(% 基准=第{RETENTION_BASELINE_CYCLE}圈)"])
+                for r in cs:
+                    retention = ret_by_cycle.get(r["cycle"])
+                    w.writerow([
+                        r["cycle"], f"{r['chg']:.6g}", f"{r['dis']:.6g}",
+                        f"{r['chg_sp']:.6g}", f"{r['dis_sp']:.6g}",
+                        "" if r["ce"] is None else f"{r['ce']:.4g}",
+                        "" if r["ee"] is None else f"{r['ee']:.4g}",
+                        "" if r["dcir_mohm"] is None else f"{r['dcir_mohm']:.6g}",
+                        "" if retention is None else f"{retention:.4g}",
+                    ])
+                # BOM 开头，Excel 打开不乱码
+                payload = ("﻿" + buf.getvalue()).encode("utf-8")
+                filename = f"{base}_逐圈指标.csv"
+                ctype = "text/csv; charset=utf-8"
             else:
-                # 电芯本身有问题的数据集**不叠加**"换个基准就好"那条 ——
-                # 后者会让人以为"改用第 2 圈当基准就有 100%，电池是好的"，自相矛盾。
-                for line in caveat:
-                    buf.write("# " + line + "\n")
-            buf.write("# 带 # 的行是说明，不是数据；用 Excel 直接打开即可，"
-                      "程序读取时请跳过（pandas 用 comment='#'）。\n")
-            w = csv.writer(buf)
-            w.writerow(["循环号", "充电容量(mAh)", "放电容量(mAh)",
-                        "充电比容量(mAh/g)", "放电比容量(mAh/g)",
-                        "库仑效率(%)", "能量效率(%)", "DCIR(mΩ)",
-                        f"容量保持率(% 基准=第{RETENTION_BASELINE_CYCLE}圈)"])
-            for r in cs:
-                retention = ret_by_cycle.get(r["cycle"])
-                w.writerow([
-                    r["cycle"], f"{r['chg']:.6g}", f"{r['dis']:.6g}",
-                    f"{r['chg_sp']:.6g}", f"{r['dis_sp']:.6g}",
-                    "" if r["ce"] is None else f"{r['ce']:.4g}",
-                    "" if r["ee"] is None else f"{r['ee']:.4g}",
-                    "" if r["dcir_mohm"] is None else f"{r['dcir_mohm']:.6g}",
-                    "" if retention is None else f"{retention:.4g}",
-                ])
-            # BOM 开头，Excel 打开不乱码
-            self._download(("﻿" + buf.getvalue()).encode("utf-8"),
-                           f"{base}_逐圈指标.csv", "text/csv; charset=utf-8")
+                # SVG：用 figures_mpl 渲染（与报告同一套；lazy import，控制台启动不背 matplotlib）
+                import figures_mpl
+                fig = figures_mpl.MplCycleChart(
+                    f"通道 {channel} / 测试 {testid}",
+                    "放电比容量 (mAh g⁻¹)", "库仑效率 (%)")
+                xs = [r["cycle"] for r in cs]
+                fig.add_right(xs, [r["ce"] for r in cs], "库仑效率")
+                fig.add_left(xs, [r["dis_sp"] for r in cs], "放电比容量")
+                # 说明一律放**图下方**（set_caption），不放图里 ——
+                # 7 行说明压在图上会把前几十圈的曲线全盖住，而那正是
+                # 「首圈是化成循环」这件事最该被看见的地方（实测踩过）。
+                cap = [f"Neware BTS85　通道 {channel}",
+                       f"比容量按活性物质 {MASS_G * 1000:g} mg 换算（假设值，非本测试实测）"
+                       "　0.1C 化成 3 圈 → 1C 老化　扣式电池  截止 2.5 / 0.5 V  25 ℃"]
+                if sp_bad is not None:
+                    cap.append(f"⚠ 本图最大比容量 {sp_bad:.0f} mAh/g 超出常见正极量级，"
+                               "质量假设不适用 —— 只看曲线形状，不要引用比容量的数值")
+                if ce_bad is not None:
+                    cap.append(f"⚠ 整段测试最高库仑效率只有 {ce_bad:.1f}% —— "
+                               "这颗电芯本身有问题（已确认），放电一直出不来；"
+                               "容量保持率无论用哪一圈当基准都没有意义")
+                else:
+                    # 电芯本身有问题的数据集**不叠加**"换个基准就好"那条 ——
+                    # 后者会让人以为"改用第 2 圈当基准就有 100%，电池是好的"，自相矛盾。
+                    cap += caveat
+                fig.set_caption(cap)
+                payload = fig.svg().encode("utf-8")
+                filename = f"{base}_容量与效率.svg"
+                ctype = "image/svg+xml; charset=utf-8"
+        except Exception:
+            self._send(compute_error_page, 500)
             return
-
-        # SVG：用 figures_mpl 渲染（与报告同一套；lazy import，控制台启动不背 matplotlib）
-        import figures_mpl
-        fig = figures_mpl.MplCycleChart(
-            f"通道 {channel} / 测试 {testid}",
-            "放电比容量 (mAh g⁻¹)", "库仑效率 (%)")
-        xs = [r["cycle"] for r in cs]
-        fig.add_right(xs, [r["ce"] for r in cs], "库仑效率")
-        fig.add_left(xs, [r["dis_sp"] for r in cs], "放电比容量")
-        # 说明一律放**图下方**（set_caption），不放图里 ——
-        # 7 行说明压在图上会把前几十圈的曲线全盖住，而那正是
-        # 「首圈是化成循环」这件事最该被看见的地方（实测踩过）。
-        cap = [f"Neware BTS85　通道 {channel}",
-               f"比容量按活性物质 {MASS_G * 1000:g} mg 换算（假设值，非本测试实测）"
-               "　0.1C 化成 3 圈 → 1C 老化　扣式电池  截止 2.5 / 0.5 V  25 ℃"]
-        if sp_bad is not None:
-            cap.append(f"⚠ 本图最大比容量 {sp_bad:.0f} mAh/g 超出常见正极量级，"
-                       "质量假设不适用 —— 只看曲线形状，不要引用比容量的数值")
-        if ce_bad is not None:
-            cap.append(f"⚠ 整段测试最高库仑效率只有 {ce_bad:.1f}% —— "
-                       "这颗电芯本身有问题（已确认），放电一直出不来；"
-                       "容量保持率无论用哪一圈当基准都没有意义")
-        else:
-            # 电芯本身有问题的数据集**不叠加**"换个基准就好"那条 ——
-            # 后者会让人以为"改用第 2 圈当基准就有 100%，电池是好的"，自相矛盾。
-            cap += caveat
-        fig.set_caption(cap)
-        self._download(fig.svg().encode("utf-8"), f"{base}_容量与效率.svg",
-                       "image/svg+xml; charset=utf-8")
+        self._download(payload, filename, ctype)
 
     def _sse(self, events):
         """**真流式**：边收边发（SSE = text/event-stream）。
