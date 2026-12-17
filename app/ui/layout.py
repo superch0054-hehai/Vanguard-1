@@ -81,6 +81,7 @@ def topbar(active: str, root: Path) -> str:
   <button class="ui-search" id="ui-search-open" type="button" aria-label="搜索或跳转">
     {icon("search", 15)}<span>搜索或跳转</span><kbd>/</kbd>
   </button>
+  <a class="ui-write" href="/write">写操作解锁</a>
   <span class="ui-service" title="{c.esc(text)}">
     <i class="ui-dot {c.esc(tone)}" aria-hidden="true"></i>
     <span>{c.esc(text)}</span>{time_html}

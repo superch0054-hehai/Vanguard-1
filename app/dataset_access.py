@@ -99,6 +99,46 @@ def resolve_run(root: Path, dataset_id) -> Run | None:
     return run
 
 
+def resolve_run_for_record(root: Path, rec) -> Run | None:
+    """manifest 记录 → Run（不重读 manifest）；非法/无目录返回 None。
+
+    与 `resolve_run` 的区别：调用方已经拿着记录（列表页/看板/grid_live），
+    直接由 `data_contract.dataset_id_for_record` + `dataset_info.find_dataset_dirs`
+    定位桶，避免每条记录再全量扫描一遍 manifest.jsonl。
+    """
+    if not isinstance(rec, dict):
+        return None
+    try:
+        dataset_id = data_contract.dataset_id_for_record(rec)
+        parsed = data_contract.parse_dataset_id(dataset_id) if dataset_id else None
+    except (OSError, TypeError, ValueError):
+        return None
+    if not parsed:
+        return None
+    try:
+        ddir = dataset_info.find_dataset_dirs(Path(root), rec)
+    except OSError:
+        return None
+    if ddir is None or not Path(ddir).is_dir():
+        return None
+    channel = parsed["channel"]
+    canonical_id = data_contract.make_dataset_id(
+        parsed["instrument_id"], channel, parsed["testid"])
+    if not canonical_id:
+        return None
+    run = Run(
+        run_id=canonical_id,
+        dataset_id=canonical_id,
+        instrument=parsed["instrument_id"],
+        channel=channel,
+        short_channel=_short_channel(channel),
+        testid=parsed["testid"],
+        dataset_version=data_contract.dataset_version(rec),
+    )
+    object.__setattr__(run, "_bucket_dir", Path(ddir))
+    return run
+
+
 @dataclass(frozen=True)
 class DatasetSnapshot:
     """一次持锁捕获的快照；解析/指标由同一份 bytes 在锁外完成。"""
@@ -357,6 +397,7 @@ __all__ = [
     "Run",
     "DatasetSnapshot",
     "resolve_run",
+    "resolve_run_for_record",
     "open_snapshot",
     "snapshot_metrics",
 ]

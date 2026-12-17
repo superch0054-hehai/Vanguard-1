@@ -58,6 +58,7 @@ import agent_health       # 助手健康检查（只读；页面上的「助手�
 import chat_sessions      # 会话落盘（底座不提供列会话接口，历史必须平台自己存）
 import mcp_actions
 import mcp_auth          # /mcp 的共享 token（fail-closed：token 不可用一律拒绝）
+import write_auth        # 写操作认证（fail-closed：独立 token + HMAC cookie + 同源证明）
 import ui_ai
 from ui import layout as ui_layout
 import ui_analysis       # 数据分析工作台（正式页 /neware/analysis，套 v2 外壳）
@@ -108,10 +109,15 @@ from chat_routes import (
     agent_health_snapshot, ai_ask_events, chat_store, read_json_object,
     serve_ai_figure, serve_asr, serve_sessions_create, serve_sessions_delete,
     serve_sessions_list, serve_sessions_messages, serve_sessions_rename,
+    validate_ask_input,
 )
 UI_PREVIEW_ENABLED = False
 DEFAULT_PORT = 8090
 DEFAULT_DATA_DIR = str(paths.DATA_DIR)
+
+WRITE_UNAUTH_JSON = {"ok": False, "msg": "写操作未解锁：请先打开 /write 输入写操作口令。"}
+WRITE_UNLOCK_FAIL_JSON = {"ok": False, "msg": "写操作口令不正确，或写认证不可用。"}
+WRITE_UNLOCK_MAX_BODY = 8 * 1024
 
 # ECharts 静态库（Apache 2.0）。**不是装包** —— 就是一个本地文件，
 # 由本控制台作为静态资源提供，所以打开页面的人不需要外网。
@@ -287,12 +293,17 @@ class Handler(BaseHTTPRequestHandler):
         这一步就是把"出图"并进网页：之前要另外跑 figures.py，
         现在点按钮就行。SVG 用 figures_mpl 渲染（与报告同一套），保证口径一致。
         """
+        what = q.get("what")
+        if what in (None, ""):
+            what = "svg"                 # 缺省/空值保持旧默认（SVG）
+        if what not in ("csv", "svg"):
+            self._send(page("参数不对", "<h1>导出格式只能是 csv 或 svg</h1>"), 400)
+            return
         import data_contract
         import dataset_access
 
         channel = q.get("channel", "")
         testid = q.get("testid", "")
-        what = q.get("what", "svg")
 
         not_found_page = page("没找到", "<h1>没有这个数据集</h1>")
         no_steps_file_page = page("没找到", "<h1>这个数据集没有 steps.csv</h1>")
@@ -538,6 +549,109 @@ class Handler(BaseHTTPRequestHandler):
         self._send(json.dumps(obj, ensure_ascii=False, indent=2).encode("utf-8"),
                    code, "application/json; charset=utf-8")
 
+    # -- 写操作认证 / 解锁页（批次 7） ----------------------------------------
+
+    def _write_unauthorized(self):
+        self._json(dict(WRITE_UNAUTH_JSON), 401)
+
+    def _write_allowed(self, path: str) -> bool:
+        """所有 POST/DELETE 的统一写认证闸门（豁免见 Spec R2）。"""
+        if (path == "/mcp" or path in ("/write/unlock", "/write/lock")
+                or path.startswith("/neware/grid/api/channels/")):
+            return True
+        if write_auth.check(self.headers):
+            return True
+        self._write_unauthorized()
+        return False
+
+    def _write_page(self):
+        unlocked = write_auth.check(self.headers)
+        unlock_form = (
+            "<form method=\"post\" action=\"/write/unlock\">"
+            "<label>写操作口令 "
+            "<input type=\"password\" name=\"token\" autocomplete=\"off\" required>"
+            "</label>"
+            "<button type=\"submit\">解锁</button></form>"
+        )
+        if unlocked:
+            panel = (
+                "<h1>写操作已解锁</h1>"
+                "<p>当前浏览器会话已解锁写操作。完成操作后建议点「锁定」。</p>"
+                "<form method=\"post\" action=\"/write/lock\">"
+                "<button type=\"submit\">锁定</button></form>"
+                + unlock_form
+            )
+        else:
+            panel = (
+                "<h1>写操作未解锁</h1>"
+                "<p>请输入写操作口令以解锁本浏览器的写操作。</p>"
+                + unlock_form
+            )
+        body = ("<section class=\"write-auth\">" + panel
+                + "<p class=\"muted\">口令保存在服务器配置文件中，本页不会显示或回传口令。</p>"
+                "</section>")
+        self._send(ui_layout.page(Path(self.data_dir), "写操作解锁", body, "/write"))
+
+    def _write_status(self):
+        available = bool(write_auth.read_token())
+        unlocked = write_auth.check(self.headers)
+        self._json({"available": available, "unlocked": unlocked})
+
+    def _write_unlock(self):
+        try:
+            n = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            n = -1
+        if n < 0:
+            self._json({"ok": False, "msg": "请求体长度不合法。"}, 400)
+            return
+        if n > WRITE_UNLOCK_MAX_BODY:
+            # ★ 先看声明的长度再读：超限时一个字节都不读、不解析
+            self._json({"ok": False, "msg": "请求体太大（最多 8KB）。"}, 413)
+            return
+        raw = self.rfile.read(n) if n > 0 else b""
+        ctype = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+        is_json = ctype == "application/json"
+        token_got = ""
+        if is_json:
+            try:
+                obj = json.loads(raw.decode("utf-8")) if raw else {}
+                if not isinstance(obj, dict):
+                    raise ValueError("json object required")
+                token_got = obj.get("token")
+                if not isinstance(token_got, str):
+                    token_got = ""
+            except (UnicodeDecodeError, ValueError):
+                self._json({"ok": False, "msg": "请求格式不对。"}, 400)
+                return
+        else:
+            try:
+                form = parse_qs(raw.decode("utf-8"), keep_blank_values=True)
+                token_got = (form.get("token") or [""])[-1]
+            except UnicodeDecodeError:
+                self._json({"ok": False, "msg": "请求格式不对。"}, 400)
+                return
+        if not write_auth.check_value(token_got):
+            self._json(dict(WRITE_UNLOCK_FAIL_JSON), 401)
+            return
+        try:
+            tok = write_auth.require_token()
+        except write_auth.TokenUnavailable:
+            self._json(dict(WRITE_UNLOCK_FAIL_JSON), 401)
+            return
+        cookie = write_auth.cookie_header(tok)
+        if is_json:
+            self._send(json.dumps({"ok": True}).encode("utf-8"), 200,
+                       "application/json; charset=utf-8", {"Set-Cookie": cookie})
+        else:
+            self._send(b"", 303, "text/plain; charset=utf-8",
+                       {"Location": "/write", "Set-Cookie": cookie})
+
+    def _write_lock(self):
+        self._send(b"", 303, "text/plain; charset=utf-8",
+                   {"Location": "/write",
+                    "Set-Cookie": write_auth.clear_cookie_header()})
+
 
     # -- 智能问答：会话（P1 纯后端；页面在 P2 接） ---------------------------
 
@@ -558,7 +672,11 @@ class Handler(BaseHTTPRequestHandler):
                     k, v = kv.split("=", 1)
                     q[k] = unquote(v)
 
-        if path == "/":
+        if path == "/write":
+            self._write_page()
+        elif path == "/write/status":
+            self._write_status()
+        elif path == "/":
             # 旧门户页已下线（入口合并到智能问答）；旧书签仍可用。
             self._redirect("/neware")
         elif path == "/today":
@@ -706,6 +824,14 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/ai/ask":
             # ★ 真问答：转给盒子上的 agent，把它的回答**逐字**流回来（只读问答，不触发动作）。
             #   ★ P1：服务端同时把这一问/这一答落盘（浏览器不用 POST 消息）。
+            #   ★ 批次 7：会落盘/调模型 → 同样要求写认证（失败在解析/落盘/调模型前）。
+            if not write_auth.check(self.headers):
+                self._write_unauthorized()
+                return
+            why = validate_ask_input(q.get("q", ""), q.get("device", ""))
+            if why:
+                self._json({"ok": False, "error": why}, 400)
+                return
             self._sse(ai_ask_events(q.get("q", ""), q.get("sid", ""),
                                     store=chat_store(self),
                                     device=q.get("device", "")))
@@ -730,9 +856,18 @@ class Handler(BaseHTTPRequestHandler):
             #   `?deep=1` 才追加工具调用探针（短超时，超时就报 ok=false）。
             #   连不上也返回 200 + ok=false —— 首页要能显示「助手不可达」。
             _deep = (q.get("deep") or "").strip().lower() in ("1", "true", "yes")
+            if _deep and not write_auth.check(self.headers):
+                self._write_unauthorized()
+                return
             self._json(agent_health_snapshot(deep=_deep))
         elif path == "/report/status":
-            self._json(report_status(self.data_dir, self.share_dir, int(q.get("since") or 0)))
+            try:
+                _since = int(q.get("since") or 0)
+                if _since < 0:
+                    _since = 0
+            except (TypeError, ValueError):
+                _since = 0
+            self._json(report_status(self.data_dir, self.share_dir, _since))
         elif path == "/report/file":
             # ★ 四个通道都要转发 —— 早先这里只传 a/b，服务端拼出的文件名少两段，
             #   于是链接明明带了 c/d 却报 404（查了半天才发现是路由把它们吃了）。
@@ -757,6 +892,16 @@ class Handler(BaseHTTPRequestHandler):
                 if "=" in kv:
                     k, v = kv.split("=", 1)
                     q0[k] = unquote(v)
+        # ★ 批次 7：所有 POST（除明确豁免）最前统一写认证 —— 失败时不读/解析 body、
+        #   不产生队列/文件/进程/模型副作用。
+        if not self._write_allowed(u0.path):
+            return
+        if u0.path == "/write/unlock":
+            self._write_unlock()
+            return
+        if u0.path == "/write/lock":
+            self._write_lock()
+            return
         # ★ 看板控制：平台里**绝不提供**。显式 404，并先把 body 读掉，
         #   免得客户端只看到连接被重置、误以为服务出了别的问题。
         if u0.path.startswith("/neware/grid/api/channels/"):
@@ -860,10 +1005,15 @@ class Handler(BaseHTTPRequestHandler):
             self._mcp()
             return
         if u0.path == "/report/start":
-            ok, msg = report_start(self.data_dir, self.share_dir, q0.get("a", "").strip(),
-                                   q0.get("b", "").strip(),
+            _a, _b = q0.get("a", "").strip(), q0.get("b", "").strip()
+            _c, _d = q0.get("c", "").strip(), q0.get("d", "").strip()
+            _vok, _vmsg = validate_report_choice(self.data_dir, _a, _b, _c, _d)
+            if not _vok:
+                self._json({"ok": False, "msg": _vmsg})
+                return
+            ok, msg = report_start(self.data_dir, self.share_dir, _a, _b,
                                    q0.get("source", "auto").strip() or "auto",
-                                   q0.get("c", "").strip(), q0.get("d", "").strip())
+                                   _c, _d)
             self._json({"ok": ok, "msg": msg})
             return
         if urlparse(self.path).path != "/refresh":
@@ -882,6 +1032,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_DELETE(self):
         u = urlparse(self.path)
+        # ★ 批次 7：DELETE 同样在解析/代理之前统一写认证（channels 豁免与 POST 一致）。
+        if not self._write_allowed(u.path):
+            return
         if u.path.startswith(DH_API_PREFIX):
             proxy_donghua_api(self, u, "DELETE")
             return

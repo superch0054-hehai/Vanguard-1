@@ -87,7 +87,8 @@ def top_bar(root: Path, active: str) -> str:
             f"<b>{_esc(BRAND)}</b></a>{famtabs}</div>"
             f"<div class='aihint'><span class='dot{cls}'></span>"
             f"<span>{_esc(_svc)}</span>"
-            f"<span>数据截至 {_esc(human_ts(st.get('updated_at')))}</span></div></div>")
+            f"<span>数据截至 {_esc(human_ts(st.get('updated_at')))}</span>"
+            f"<a class='aiwrite' href='/write'>写操作解锁</a></div></div>")
 
 
 def shell(root: Path, title: str, active: str, body: str, extra_css: str = "",

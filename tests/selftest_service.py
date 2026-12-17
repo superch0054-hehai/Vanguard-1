@@ -40,6 +40,10 @@ FAKE_AUTH_FAIL = ("def ensure_token():\n"
                   "    raise RuntimeError('boom')\n"
                   "def describe():\n"
                   "    return 'should-not-print'\n")
+FAKE_WRITE_AUTH = ("def ensure_token():\n"
+                   "    return 'test-write-token'\n"
+                   "def describe():\n"
+                   "    return '写操作 token：已启用（fail-closed）'\n")
 
 
 class Checker:
@@ -111,6 +115,7 @@ def main() -> int:
         (app / "collector.py").write_text(STUB, encoding="utf-8")
         (app / "console.py").write_text(STUB, encoding="utf-8")
         (app / "mcp_auth.py").write_text(FAKE_AUTH, encoding="utf-8")
+        (app / "write_auth.py").write_text(FAKE_WRITE_AUTH, encoding="utf-8")
         runtime = d / "runtime"
         (runtime / "run").mkdir(parents=True, exist_ok=True)
         (runtime / "logs").mkdir(exist_ok=True)

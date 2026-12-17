@@ -41,6 +41,14 @@ from _bootstrap import (ROOT, TEST_DIR, TMP, APP_DIR, SCRIPTS_DIR,
 
 import agent_health
 import chat_routes
+
+# ★ 批次 7：写认证用独立临时 token（必须在 import console 之前定型）。
+_WRITE_TOKEN_DIR = Path(tempfile.mkdtemp(prefix="observability_write_token_", dir=TMP))
+_WRITE_TOKEN_PATH = _WRITE_TOKEN_DIR / ".console_write_token"
+_WRITE_TOKEN = "observability-test-token-0123456789"
+_WRITE_TOKEN_PATH.write_text(_WRITE_TOKEN + "\n", encoding="utf-8")
+os.environ["WRITE_TOKEN_FILE"] = str(_WRITE_TOKEN_PATH)
+
 import console
 import ui_ai
 
@@ -373,8 +381,11 @@ def check_deep(c: Checker, base: str) -> None:
 # ④ 真起 console 子进程：路由形状 + 失败也是 200
 # ---------------------------------------------------------------------------
 def get_json(url: str) -> tuple[int, dict, str]:
+    # ★ 批次 7：deep=1 等写操作需要写 token；GET 带上不影响默认只读路由。
+    req = urllib.request.Request(
+        url, headers={"X-Lab-Write-Token": _WRITE_TOKEN})
     try:
-        with urllib.request.urlopen(url, timeout=15) as r:
+        with urllib.request.urlopen(req, timeout=15) as r:
             raw = r.read().decode("utf-8", "replace")
             code = r.status
     except urllib.error.HTTPError as e:
@@ -410,6 +421,7 @@ def start_console(port: int, qwen_base: str, token_path: Path, data_dir: Path):
     env = dict(os.environ)
     env.update({
         "MCP_TOKEN_FILE": str(token_path),
+        "WRITE_TOKEN_FILE": str(_WRITE_TOKEN_PATH),
         "AGENT_HEALTH_BASE": qwen_base,
         "AGENT_HEALTH_MODEL_BASE": qwen_base,
         "PYTHONIOENCODING": "utf-8",

@@ -28,6 +28,11 @@ _UI_AI_TOKEN_DIR = Path(tempfile.mkdtemp(prefix="ui_ai_mcp_token_"))
 _UI_AI_TOKEN_PATH = _UI_AI_TOKEN_DIR / ".mcp_token"
 _UI_AI_TOKEN_PATH.write_text(_UI_AI_TEST_TOKEN + "\n", encoding="utf-8")
 os.environ["MCP_TOKEN_FILE"] = str(_UI_AI_TOKEN_PATH)
+# ★ 批次 7：写认证独立临时 token（真实 config 不碰；写请求带 X-Lab-Write-Token）。
+_UI_AI_WRITE_TOKEN = "ui-ai-write-token-0123456789abcdef"
+_UI_AI_WRITE_TOKEN_PATH = _UI_AI_TOKEN_DIR / ".console_write_token"
+_UI_AI_WRITE_TOKEN_PATH.write_text(_UI_AI_WRITE_TOKEN + "\n", encoding="utf-8")
+os.environ["WRITE_TOKEN_FILE"] = str(_UI_AI_WRITE_TOKEN_PATH)
 
 import console
 import grid_live
@@ -69,7 +74,9 @@ def start_server(port: int, env: dict | None = None):
     #   相对路径（且带反斜杠）在 Git-Bash 下找不到文件 —— 用绝对路径才与真机同形。
     # ★ MCP token：显式临时 token（不再用不存在文件做 fail-open）；请求要带测试头。
     _UI_AI_TOKEN_PATH.write_text(_UI_AI_TEST_TOKEN + "\n", encoding="utf-8")
-    _env = {"MCP_TOKEN_FILE": str(_UI_AI_TOKEN_PATH)}
+    _UI_AI_WRITE_TOKEN_PATH.write_text(_UI_AI_WRITE_TOKEN + "\n", encoding="utf-8")
+    _env = {"MCP_TOKEN_FILE": str(_UI_AI_TOKEN_PATH),
+            "WRITE_TOKEN_FILE": str(_UI_AI_WRITE_TOKEN_PATH)}
     _env.update(env or {})
     return subprocess.Popen(
         [sys.executable, str(APP_DIR / "console.py"), "--data-dir", str(DATA.resolve()),
@@ -182,7 +189,9 @@ def _killpg_quiet(pid: int, sig) -> None:
 
 def post(url: str) -> tuple[int, str]:
     """POST 一个小工具（起任务用；注意本文件里**只有**它会产生副作用）。"""
-    req = urllib.request.Request(url, method="POST", data=b"")
+    req = urllib.request.Request(
+        url, method="POST", data=b"",
+        headers={"X-Lab-Write-Token": _UI_AI_WRITE_TOKEN})
     try:
         with urllib.request.urlopen(req, timeout=20) as r:
             return r.status, r.read().decode("utf-8", "replace")
@@ -460,7 +469,8 @@ def test_routes() -> int:
             data=json.dumps({"channel": "27-188-10-6", "action": "light_on",
                              "confirm": True,
                              "confirmChannel": "27-188-10-6"}).encode("utf-8"),
-            headers={"Content-Type": "application/json"}, method="POST")
+            headers={"Content-Type": "application/json",
+                     "X-Lab-Write-Token": _UI_AI_WRITE_TOKEN}, method="POST")
         try:
             rctl = urllib.request.urlopen(ctl_req, timeout=5)
             c.ok(rctl.status in (400, 403), "★ 未使能时控制提交被拒", str(rctl.status))
@@ -490,7 +500,8 @@ def test_routes() -> int:
                 "confirmChannel": "27-188-10-7",
                 "stepFile": r"D:\Program Files\NEWARE\BTSClient80\StepManager\Template\a.xml",
                 "barcode": "HH-1"}).encode("utf-8"),
-            headers={"Content-Type": "application/json"}, method="POST")
+            headers={"Content-Type": "application/json",
+                     "X-Lab-Write-Token": _UI_AI_WRITE_TOKEN}, method="POST")
         try:
             rss = urllib.request.urlopen(ss_req, timeout=5)
             c.ok(rss.status in (400, 403), "★ 未使能时启动提交被拒", str(rss.status))
@@ -2280,7 +2291,8 @@ def test_ai_ask_route() -> int:
         req = urllib.request.Request(
             base + "/ai/sessions",
             data=json.dumps({"question": question}).encode("utf-8"),
-            headers={"Content-Type": "application/json"}, method="POST")
+            headers={"Content-Type": "application/json",
+                     "X-Lab-Write-Token": _UI_AI_WRITE_TOKEN}, method="POST")
         with urllib.request.urlopen(req, timeout=10) as resp:
             return json.loads(resp.read().decode("utf-8"))["sid"]
 
@@ -2352,9 +2364,11 @@ def test_ai_ask_route() -> int:
              "text": "本次 83.32%"},
             {"object": "response", "status": "completed"},
         ]
-        with urllib.request.urlopen(base + "/ai/ask?q=" + urllib.parse.quote("你是谁")
-                                    + "&sid=" + urllib.parse.quote(sid_a),
-                                    timeout=30) as r:
+        _ask_a = urllib.request.Request(
+            base + "/ai/ask?q=" + urllib.parse.quote("你是谁")
+            + "&sid=" + urllib.parse.quote(sid_a),
+            headers={"X-Lab-Write-Token": _UI_AI_WRITE_TOKEN})
+        with urllib.request.urlopen(_ask_a, timeout=30) as r:
             raw = r.read().decode("utf-8", "replace")
             c.ok(r.headers.get("Content-Type", "").startswith("text/event-stream"),
                  "★ /ai/ask 是 text/event-stream", r.headers.get("Content-Type"))
@@ -2491,9 +2505,11 @@ def test_ai_ask_route() -> int:
             {"object": "content", "type": "text", "delta": True, "text": "你好"},
             {"object": "response", "status": "completed"},
         ]
-        with urllib.request.urlopen(base + "/ai/ask?q=" + urllib.parse.quote("你好")
-                                    + "&sid=" + urllib.parse.quote(sid_b),
-                                    timeout=30) as rb:
+        _ask_b = urllib.request.Request(
+            base + "/ai/ask?q=" + urllib.parse.quote("你好")
+            + "&sid=" + urllib.parse.quote(sid_b),
+            headers={"X-Lab-Write-Token": _UI_AI_WRITE_TOKEN})
+        with urllib.request.urlopen(_ask_b, timeout=30) as rb:
             raw_b = rb.read().decode("utf-8", "replace")
         _done_b = json.loads(raw_b.split("event: done")[1].split("data: ", 1)[1].split(chr(10))[0])
         c.ok(_done_b.get("tools_used") == 0 and _done_b.get("no_tool_call") is True,
@@ -2527,8 +2543,10 @@ def test_ai_ask_route() -> int:
             {"object": "content", "type": "text", "delta": True, "text": "旧页面回答"},
             {"object": "response", "status": "completed"},
         ]
-        with urllib.request.urlopen(base + "/ai/ask?q=" + urllib.parse.quote("旧问题")
-                                    + "&sid=t1", timeout=30) as rl:
+        _ask_l = urllib.request.Request(
+            base + "/ai/ask?q=" + urllib.parse.quote("旧问题") + "&sid=t1",
+            headers={"X-Lab-Write-Token": _UI_AI_WRITE_TOKEN})
+        with urllib.request.urlopen(_ask_l, timeout=30) as rl:
             raw_l = rl.read().decode("utf-8", "replace")
         _done_l = json.loads(raw_l.split("event: done")[1].split("data: ", 1)[1].split(chr(10))[0])
         c.ok(_done_l.get("tools_used") == 1, "旧号这一轮也照常记账（tools_used=1）",
@@ -2548,8 +2566,10 @@ def test_ai_ask_route() -> int:
         try:
             if not wait_up("http://127.0.0.1:%d" % cport2):
                 c.ok(False, "第二个控制台起不来")
-            with urllib.request.urlopen("http://127.0.0.1:%d/ai/ask?q=x&sid=t2" % cport2,
-                                        timeout=30) as r2:
+            _ask_e = urllib.request.Request(
+                "http://127.0.0.1:%d/ai/ask?q=x&sid=t2" % cport2,
+                headers={"X-Lab-Write-Token": _UI_AI_WRITE_TOKEN})
+            with urllib.request.urlopen(_ask_e, timeout=30) as r2:
                 raw2 = r2.read().decode("utf-8", "replace")
         finally:
             proc2.terminate()

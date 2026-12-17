@@ -100,6 +100,23 @@ ensure_mcp_token() {
     return 1
 }
 
+# ---- 写操作 token（批次7：写接口认证）---------------------------------------
+# ★ 与 mcp token 同一套 fail-closed 口径：必须在 start_console **之前**就位；
+#   缺 write_auth.py 或 ensure 失败都非零退出，不启动控制台。
+# ★ 独立 token（`.console_write_token`），不复用 `.mcp_token`；只打印状态，不打印 token。
+ensure_write_token() {
+    if [ ! -f "$APP/write_auth.py" ]; then
+        echo "  ❌ 缺少 write_auth.py：无法确保写操作 token，拒绝启动控制台（fail-closed）" >&2
+        return 1
+    fi
+    if ( cd "$APP" && "$PY" -c 'import write_auth; write_auth.ensure_token(); print("  " + write_auth.describe())' ); then
+        return 0
+    fi
+    echo "  ❌ 写操作 token 没准备好：拒绝启动控制台（fail-closed）" >&2
+    echo "        手工补：cd $APP && $PY write_auth.py --ensure" >&2
+    return 1
+}
+
 start_console() {
     if console_running; then
         echo "网页控制台已经在跑了（PID $(cat "$CONSOLE_PIDFILE")）"
@@ -303,6 +320,11 @@ start() {
     # ★ 先有 token 文件，再起控制台（/mcp 的鉴权口径由它决定；顺序说明见上面的函数）
     if ! ensure_mcp_token; then
         echo "❌ MCP token 未就绪，不启动控制台（fail-closed）" >&2
+        return 1
+    fi
+    # ★ 写操作 token：同样先就位再起控制台（所有写接口 fail-closed 的依据）
+    if ! ensure_write_token; then
+        echo "❌ 写操作 token 未就绪，不启动控制台（fail-closed）" >&2
         return 1
     fi
     if start_console; then

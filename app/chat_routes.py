@@ -41,6 +41,13 @@ ASR_WAIT_S = 10                 # 等锁上限：等不到就回 503「忙」，
 
 CHAT_BODY_LIMIT = 64 * 1024    # 会话接口的 POST 体上限（64KB）
 
+# 批次 7：输入长度上限（防超长文本撑爆会话/trace/上下文记账）。
+ASK_MAX_Q = 8000
+ASK_MAX_DEVICE = 128
+SESSION_MAX_Q = 8000
+SESSION_MAX_DEVICE = 128
+SESSION_MAX_TITLE = 200
+
 _CHAT_SAVE_WARNED = False
 _TOOL_SAVE_WARNED = False
 _CONTEXT_LOG_WARNED = False
@@ -491,12 +498,26 @@ def read_json_object(h, limit: int = CHAT_BODY_LIMIT) -> dict:
         raise ValueError("请求体必须是 JSON 对象")
     return obj
 
+def validate_ask_input(q: str, device: str = "") -> str:
+    """`/ai/ask` 输入长度校验；合法返回空串，不合法返回固定人话原因。"""
+    if len(str(q or "")) > ASK_MAX_Q:
+        return f"问题太长（最多 {ASK_MAX_Q} 字符）"
+    if len(str(device or "")) > ASK_MAX_DEVICE:
+        return f"设备标识太长（最多 {ASK_MAX_DEVICE} 字符）"
+    return ""
+
+
 def serve_sessions_create(h):
     """POST /ai/sessions：建会话（sid 由服务端发，标题 = 首问截断）。"""
     try:
         body = read_json_object(h)
-        meta = chat_store(h).create(str(body.get("question") or ""),
-                                         str(body.get("device") or ""))
+        question = str(body.get("question") or "")
+        device = str(body.get("device") or "")
+        if len(question) > SESSION_MAX_Q:
+            raise ValueError(f"问题太长（最多 {SESSION_MAX_Q} 字符）")
+        if len(device) > SESSION_MAX_DEVICE:
+            raise ValueError(f"设备标识太长（最多 {SESSION_MAX_DEVICE} 字符）")
+        meta = chat_store(h).create(question, device)
     except ValueError as exc:
         h._json({"ok": False, "error": str(exc)}, 400)
         return
@@ -530,8 +551,10 @@ def serve_sessions_rename(h):
     """POST /ai/sessions/rename：改标题（只重写第一行）。"""
     try:
         body = read_json_object(h)
-        sess = chat_store(h).rename(str(body.get("sid") or ""),
-                                         str(body.get("title") or ""))
+        title = str(body.get("title") or "")
+        if len(title) > SESSION_MAX_TITLE:
+            raise ValueError(f"标题太长（最多 {SESSION_MAX_TITLE} 字符）")
+        sess = chat_store(h).rename(str(body.get("sid") or ""), title)
     except ValueError as exc:
         h._json({"ok": False, "error": str(exc)}, 400)
         return

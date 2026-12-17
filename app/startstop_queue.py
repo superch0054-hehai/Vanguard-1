@@ -44,6 +44,12 @@ MAX_RESULTS = 50
 ID_RE = re.compile(r"\d{8}-\d{6}-[0-9a-f]{6}")
 STEP_FILE_RE = re.compile(r"[A-Za-z]:\\[^\r\n<>&]{1,500}\.xml", re.I)
 WIN_DIR_RE = re.compile(r"[A-Za-z]:\\[^\r\n<>&]{1,500}")
+_DOTDOT_SPLIT_RE = re.compile(r"[\\/]+")
+
+
+def _has_dotdot_segment(path: str) -> bool:
+    """路径里是否含 `..` 段（拒绝 `a\\..\\b`；不误杀 `v1..2` 这类文件名）。"""
+    return any(seg == ".." for seg in _DOTDOT_SPLIT_RE.split(path))
 
 ENABLE_FILE = Path(os.environ.get("STARTSTOP_ENABLE_FILE",
                                   str(paths.CONFIG_DIR / ".startstop_enabled")))
@@ -151,12 +157,16 @@ def validate_request(payload: Any, client: str = "unknown") -> dict[str, Any]:
             raise StartStopError(
                 "工步路径必须是采集 PC 可访问的 Windows 绝对路径（.xml），"
                 "例如 D:\\Program Files\\NEWARE\\BTSClient80\\StepManager\\Template\\x.xml")
+        if _has_dotdot_segment(step_file):
+            raise StartStopError("工步路径不能包含 .. 路径段。")
         barcode = str(payload.get("barcode") or "").strip()
         if not barcode or len(barcode) > 128 or any(ord(c) < 32 for c in barcode):
             raise StartStopError("电池条码不能为空且不得超过 128 字符。")
         backup_dir = str(payload.get("backupDir") or "").strip()
         if backup_dir and not WIN_DIR_RE.fullmatch(backup_dir):
             raise StartStopError("备份目录必须是采集 PC 上的 Windows 绝对路径。")
+        if backup_dir and _has_dotdot_segment(backup_dir):
+            raise StartStopError("备份目录不能包含 .. 路径段。")
         request.update(stepFile=step_file, barcode=barcode,
                        backupDir=backup_dir or None,
                        fileType=_file_type(payload.get("fileType")),

@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -15,6 +16,17 @@ from datetime import datetime
 from pathlib import Path
 
 from dataset_info import human_ts, page, short_channels
+
+# 批次 7：通道名统一格式（拒绝空白、`/`、`\`、`..`、`&`、引号、控制字符等）。
+CHANNEL_RE = re.compile(r"[0-9A-Za-z][0-9A-Za-z-]*")
+
+
+def _valid_channel(value) -> bool:
+    return bool(CHANNEL_RE.fullmatch(str(value if value is not None else "")))
+
+
+def _channel_format_error() -> str:
+    return "通道格式不合法：只允许字母、数字和连字符，并以字母或数字开头。"
 
 # 报告产物的两个落点（进行中那份 / 正式数据集那份）。
 # ★ 唯一出处：报告页列文件、console.find_report() 与归档逻辑都按它找。
@@ -95,6 +107,8 @@ def find_report(share_dir: Path | None, a: str, b: str, c: str = "", d: str = ""
     """
     if not share_dir or not a or not b:
         return None
+    if not all(_valid_channel(x) for x in (a, b, c, d) if x):
+        return None
     nm = "_vs_".join([x for x in (a, b, c, d) if x])
     dirs = report_dirs(share_dir)
     for dr in dirs:
@@ -139,6 +153,8 @@ def archive_existing_reports(share_dir: Path | None, ch_a: str, ch_b: str,
     ★ 任何一步失败只打警告并跳过 —— 历史是增强，不该挡住出报告。
     """
     if not share_dir or not ch_a or not ch_b:
+        return []
+    if not all(_valid_channel(x) for x in (ch_a, ch_b, ch_c, ch_d) if x):
         return []
     share = Path(share_dir)
     nm = "_vs_".join([x for x in (ch_a, ch_b, ch_c, ch_d) if x])
@@ -376,7 +392,11 @@ def validate_report_choice(data_dir: Path, ch_a: str, ch_b: str,
     `require_four=True`：对话那条必须四颗（agent 登记时也要求四颗）；
     按钮入口保留老的两通道调用（只给 a/b）可用 —— 历史流程仍合法。
     """
-    vals = [str(x or "").strip() for x in (ch_a, ch_b, ch_c, ch_d)]
+    raw_vals = [str(x or "") for x in (ch_a, ch_b, ch_c, ch_d)]
+    for x in raw_vals:
+        if x and not _valid_channel(x):
+            return False, _channel_format_error()
+    vals = [x.strip() for x in raw_vals]
     if not vals[0] or not vals[1]:
         return False, "长循环那一对的两个通道都要选。"
     if bool(vals[2]) != bool(vals[3]):
@@ -404,6 +424,9 @@ def report_start(data_dir: Path, share_dir: Path | None, ch_a: str, ch_b: str,
     `requested_by`：这活儿是谁提的（空 = 人点的；"agent" = 首页助手登记、人点确认后才跑）。
     它只写进状态文件（给审计与界面看），**不传给入口脚本**（那个位置只认 live/official/auto）。
     """
+    for x in (ch_a, ch_b, ch_c, ch_d):
+        if x and not _valid_channel(x):
+            return False, _channel_format_error()
     if source not in REPORT_SOURCES:
         # 宁可不跑，也不起一个注定失败的任务（入口脚本会直接 rc=2 退出）
         return False, f"内部错误：来源只能是 {'/'.join(REPORT_SOURCES)}，收到 {source!r}。"

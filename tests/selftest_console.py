@@ -17,6 +17,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.parse
@@ -26,6 +27,13 @@ from _bootstrap import (ROOT, TEST_DIR, TMP, APP_DIR, SCRIPTS_DIR,
                         SCAFFOLD_DIR, MODEL_OPS_DIR, ASSETS_DIR, DONGHUA_DIR)  # noqa: E402
 
 import os                # ⑨ 段要拿本进程的 pid 当"活着的进程"用
+
+# ★ 批次 7：写接口认证用独立临时 token（必须在 import console 之前定型）。
+_WRITE_TOKEN_DIR = Path(tempfile.mkdtemp(prefix="console_write_token_", dir=TMP))
+WRITE_TOKEN_PATH = _WRITE_TOKEN_DIR / ".console_write_token"
+WRITE_TOKEN = "console-test-token-0123456789"
+WRITE_TOKEN_PATH.write_text(WRITE_TOKEN + "\n", encoding="utf-8")
+os.environ["WRITE_TOKEN_FILE"] = str(WRITE_TOKEN_PATH)
 
 import console
 import ui_ai      # 只为拿 BRAND：数据页已套新外壳，标题/页头用的是新品牌名
@@ -192,7 +200,8 @@ def post_json(url: str, body: bytes, ctype: str = "audio/wav",
       —— 「服务端抛裸异常、连接被断开」也是一种失败，必须被记成失败。
     """
     req = urllib.request.Request(url, data=body, method="POST",
-                                 headers={"Content-Type": ctype})
+                                 headers={"Content-Type": ctype,
+                                          "X-Lab-Write-Token": WRITE_TOKEN})
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
             raw = r.read().decode("utf-8", "replace")
@@ -217,6 +226,7 @@ def post_header_only(port: int, declared: int = 0, ctype: str = "audio/wav") -> 
     """
     with socket.create_connection(("127.0.0.1", port), timeout=20) as s:
         s.sendall((f"POST /ai/asr HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n"
+                   f"X-Lab-Write-Token: {WRITE_TOKEN}\r\n"
                    f"Content-Type: {ctype}\r\nContent-Length: {declared}\r\n"
                    "Connection: close\r\n\r\n").encode("ascii"))
         data = b""
@@ -233,6 +243,7 @@ def start_console(port: int, data: Path, share: Path,
                   env_extra: dict) -> subprocess.Popen:
     """起一个带指定环境变量的控制台（⑩ 段要切换"正常/没安装/会超时"）。"""
     env = dict(os.environ)
+    env.setdefault("WRITE_TOKEN_FILE", str(WRITE_TOKEN_PATH))
     env.update({k: str(v) for k, v in env_extra.items()})
     return subprocess.Popen(
         [sys.executable, str(APP_DIR / "console.py"), "--data-dir", str(data),
@@ -525,7 +536,8 @@ def main() -> int:
     proc = subprocess.Popen(
         [sys.executable, str(APP_DIR / "console.py"), "--data-dir", str(DATA),
          "--share-dir", str(SHARE), "--port", str(port)],
-        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+        env=dict(os.environ, WRITE_TOKEN_FILE=str(WRITE_TOKEN_PATH)))
     try:
         # 等它起来
         up = False

@@ -10,6 +10,7 @@ from urllib.parse import quote
 import paths
 import data_contract
 import dataset_access
+from soh_view import display_soh
 from figures import MASS_G, ce_never_healthy, cycles_of, sp_implausible
 from neware_client import STEPTYPE_NAMES
 from dataset_info import (
@@ -66,7 +67,7 @@ def render_home(root: Path, share_dir: Path | None, msg: str = "") -> bytes:
     rows = []
     n_flagged = 0
     for r in recs:
-        soh = resolve_soh(root, r)
+        soh = display_soh(root, r)
         ret = soh.get("capacity_retention_pct")
         # ★ 2026-10-16 起基准圈是**第 4 圈**（用户拍板）：分子末圈 ÷ **第 4 圈**。
         #   没跑到第 4 圈就明确写"未到基准圈"，**不许**拿第 1 圈凑一个数出来。

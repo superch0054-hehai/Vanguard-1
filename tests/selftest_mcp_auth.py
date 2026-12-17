@@ -46,6 +46,9 @@ BAR = "=" * 72
 _TMP = Path(tempfile.mkdtemp(prefix="mcp_auth_selftest_"))
 TOKEN_PATH = _TMP / ".mcp_token"
 os.environ["MCP_TOKEN_FILE"] = str(TOKEN_PATH)
+# ★ 批次 7：写认证也隔离到临时路径（不碰真实 config token）。
+WRITE_TOKEN_PATH = _TMP / ".console_write_token"
+os.environ["WRITE_TOKEN_FILE"] = str(WRITE_TOKEN_PATH)
 
 import mcp_auth as A                      # noqa: E402  （要在设完环境变量之后）
 import mcp_sync as S                      # noqa: E402
@@ -718,7 +721,9 @@ def test_real_http_auth(c: Checker) -> None:
 
     try:
         rm_token()
-        env = dict(os.environ, MCP_TOKEN_FILE=str(TOKEN_PATH), PYTHONIOENCODING="utf-8")
+        env = dict(os.environ, MCP_TOKEN_FILE=str(TOKEN_PATH),
+                   WRITE_TOKEN_FILE=str(WRITE_TOKEN_PATH),
+                   PYTHONIOENCODING="utf-8")
         proc = subprocess.Popen(
             [sys.executable, str(APP_DIR / "console.py"),
              "--data-dir", str(data.resolve()), "--share-dir", str(share.resolve()),
