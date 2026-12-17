@@ -48,12 +48,12 @@ def _bucket(data: Path, channel: str, testid: str, cycles: int,
     """
     d = data / f"channel={channel}" / f"testid={testid}"
     d.mkdir(parents=True)
-    rows = ["cycleid,steptype,cap,eng,dcir"]
+    rows = ["cycleid,stepid,steptype,cap,eng,dcir"]
     for cyc in range(1, cycles + 1):
         chg = 0.00060 - cyc * 0.000005
         dis = 0.00055 - cyc * 0.000010
-        rows.append(f"{cyc},cc,{chg:.9f},{chg:.9f},0")
-        rows.append(f"{cyc},dc,{dis:.9f},{dis:.9f},{100 + cyc}")
+        rows.append(f"{cyc},1,cc,{chg:.9f},{chg:.9f},0")
+        rows.append(f"{cyc},2,dc,{dis:.9f},{dis:.9f},{100 + cyc}")
     (d / "steps.csv").write_text("\n".join(rows) + "\n", encoding="utf-8")
     (d / "detail.csv").write_text("seqid,volt,curr\n1,0.49,0.0002\n", encoding="utf-8")
     (d / "progress.json").write_text(json.dumps({"finished": finished}),

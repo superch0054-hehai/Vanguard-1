@@ -25,6 +25,7 @@ from datetime import datetime
 from pathlib import Path
 
 import paths
+from analysis_data import value as measurement_value
 
 import figures as F
 from probe import CAP_TO_MAH
@@ -110,8 +111,11 @@ def load_cell(data_dir: Path, channel: str, mass_mg: float,
         except (OSError, ValueError):
             pass
 
-    detail = F.load_detail(dd / "detail.csv")
-    cs = F.cycles_of_detail(detail, mass_g)
+    try:
+        detail = F.load_analysis_detail(dd / "detail.csv")
+        cs = F.cycles_of_detail(detail, mass_g)
+    except (OSError, ValueError) as exc:
+        return {"error": f"测试 {tid} 数据无法用于分析：{exc}"}
 
     # ★ 最新那个测试可能**才刚起、一圈都没跑完**。以前这里取了 tids[-1] 就往下走，
     #   于是出一份全空的报告（图上没有点、表里没有数，却看着像"报告出来了"）。
@@ -280,7 +284,7 @@ def load_cell(data_dir: Path, channel: str, mass_mg: float,
     vv = []
     for r in detail:
         try:
-            vv.append(float(r.get("volt")))
+            vv.append(float(measurement_value(r, "voltage_v")))
         except (TypeError, ValueError):
             continue
     v_min = min(vv) if vv else None
@@ -356,7 +360,7 @@ def platform_share_by_cycle(detail: list[dict], threshold_v: float) -> dict[int,
         idx = []
         for r in detail:
             try:
-                idx.append(int(r.get("cycleid")) + 1)
+                idx.append(int(measurement_value(r, "source_cycle")) + 1)
             except (TypeError, ValueError):
                 idx.append(-1)
 
@@ -366,14 +370,14 @@ def platform_share_by_cycle(detail: list[dict], threshold_v: float) -> dict[int,
     # 混在一起就跨圈串了（原来的单圈版靠"先按圈筛掉再累计"躲开这件事）。
     prev: dict[tuple[int, str], float] = {}
     for r, cyc in zip(detail, idx):
-        if r.get("steptype") not in ("dc", "dv"):
+        if measurement_value(r, "kind") not in ("dc", "dv"):
             continue
         try:
-            cap = float(r.get("cap") or 0)
-            volt = float(r.get("volt") or 0)
+            cap = float(measurement_value(r, "capacity_ah") or 0)
+            volt = float(measurement_value(r, "voltage_v") or 0)
         except ValueError:
             continue
-        key = (cyc, r.get("stepid") or "")
+        key = (cyc, measurement_value(r, "step") or "")
         inc = cap - prev.get(key, 0.0)
         prev[key] = cap
         if inc <= 0:
@@ -396,12 +400,10 @@ def platform_share_of_cycle(dd: Path, cycle_no: int, threshold_v: float) -> floa
     ⚠ 它得读**整份** detail.csv 才算得出**一圈** —— 要好几圈就用
       `platform_share_by_cycle()`（一次遍历），**别在循环里调这个**。
     """
-    import csv
     detail_path = dd / "detail.csv"
     if not detail_path.exists():
         return None
-    with detail_path.open(encoding="utf-8-sig", newline="") as f:
-        rows = list(csv.DictReader(f))
+    rows = F.load_analysis_detail(detail_path)
     return platform_share_by_cycle(rows, threshold_v).get(cycle_no)
 
 

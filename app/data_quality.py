@@ -34,6 +34,7 @@
 from __future__ import annotations
 
 import argparse
+import csv
 import hashlib
 import json
 import os
@@ -82,19 +83,21 @@ def hash_file(path: Path, chunk: int = 1 << 20) -> str:
 
 
 def count_rows(path: Path) -> int:
-    """流式数行数（不含表头）。没有文件 → 0。"""
-    n = -1
+    """流式统计 CSV 数据记录；末行无换行、带引号的跨行字段都只算一条。"""
     try:
-        with Path(path).open("rb") as fh:
-            last = b""
-            for line in fh:
-                n += 1
-                last = line
-        if n < 0:
-            return 0
-        return n + (0 if last.endswith(b"\n") else 1)
+        with Path(path).open("r", encoding="utf-8-sig", errors="replace", newline="") as fh:
+            rows = csv.reader(fh)
+            next(rows, None)
+            return sum(1 for row in rows if row)
     except OSError:
         return 0
+
+
+def content_digest(detail_sha256: str | None, steps_sha256: str | None) -> str:
+    """新版本同时覆盖两个原始输入，缺失文件也有明确位置。"""
+    text = json.dumps({"detail.csv": detail_sha256, "steps.csv": steps_sha256},
+                      sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
 def file_size(path: Path) -> int:
@@ -113,11 +116,14 @@ def fingerprint_bucket(ddir: Path) -> dict[str, Any]:
     """
     ddir = Path(ddir)
     detail, steps = ddir / DETAIL_FILE, ddir / STEPS_FILE
+    dh = hash_file(detail) if detail.exists() else None
+    sh = hash_file(steps) if steps.exists() else None
     return {
         "schema": 1,
         "contract_version": _contract_version(),
-        "detail_sha256": hash_file(detail) if detail.exists() else None,
-        "steps_sha256": hash_file(steps) if steps.exists() else None,
+        "detail_sha256": dh,
+        "steps_sha256": sh,
+        "content_sha256": content_digest(dh, sh),
         "detail_bytes": file_size(detail),
         "steps_bytes": file_size(steps),
         "detail_rows": count_rows(detail) if detail.exists() else 0,
@@ -161,8 +167,9 @@ def _check_plan() -> list[tuple[str, str]]:
 
 
 def checks_version() -> str:
-    """体检口径版本：由检查项清单算出来，改清单就自动变。"""
-    text = f"{SCHEMA_VERSION}|" + ",".join(f"{k}:{v}" for k, v in _check_plan())
+    """清单与 validate 实现共同参与版本；阈值/算法变化同样可追踪。"""
+    implementation = hash_file(Path(validate.__file__))
+    text = f"{SCHEMA_VERSION}|{implementation}|" + ",".join(f"{k}:{v}" for k, v in _check_plan())
     return "dq-" + hashlib.sha256(text.encode("utf-8")).hexdigest()[:8]
 
 
@@ -276,39 +283,72 @@ def analyze_for_record(ddir: Path, max_rows: int = QUALITY_MAX_ROWS,
     ddir = Path(ddir)
     if not ddir.is_dir():
         return {}
-    fp = fingerprint_bucket(ddir)
-    q = check_bucket(ddir, max_rows=max_rows)
+    result = analyze_bucket(ddir, write=False, max_rows=max_rows)
     if write:
         try:
-            write_json_atomic(ddir / FINGERPRINT_FILE, fp)
-            write_json_atomic(ddir / QUALITY_FILE, q)
+            write_json_atomic(ddir / FINGERPRINT_FILE, result["fingerprint"])
+            write_json_atomic(ddir / QUALITY_FILE, result["quality"])
         except OSError:
-            pass                      # 落盘失败不影响返回摘要（manifest 照写）
-    detail = str(fp.get("detail_sha256") or "")
-    steps = str(fp.get("steps_sha256") or "")
+            pass  # 保持采集端原有行为：旁文件写入失败仍把已算出的摘要交给 manifest。
+    return record_annotation(result)
+
+
+def record_annotation(result: dict[str, Any]) -> dict[str, Any]:
+    """完整结论 → manifest 摘要；CLI 与采集端共用，保留完整组合哈希。"""
+    fp, q = result["fingerprint"], result["quality"]
     return {
         "fingerprint": {
-            "detail_sha256": detail[:12],
-            "steps_sha256": steps[:12],
+            "detail_sha256": str(fp.get("detail_sha256") or "")[:12],
+            "steps_sha256": str(fp.get("steps_sha256") or "")[:12],
+            "content_sha256": fp["content_sha256"],
             "detail_rows": fp.get("detail_rows", 0),
         },
-        "quality": {
-            "verdict": q.get("verdict"),
-            "summary": q.get("summary") or {},
-        },
+        "quality": {"verdict": q.get("verdict"), "summary": q.get("summary") or {},
+                    "checks_version": q["checks_version"], "source": q["source"]},
     }
 
 
 def analyze_bucket(ddir: Path, write: bool = True,
                    max_rows: int = QUALITY_MAX_ROWS) -> dict[str, Any]:
-    """算指纹 + 体检；`write=True` 时把两份结果写进桶。返回 `{fingerprint, quality}`。"""
+    """算指纹 + 体检并绑定输入。写入者须持桶锁；CLI 与 collector 已持锁。"""
     ddir = Path(ddir)
     fp = fingerprint_bucket(ddir)
+    progress_hash = hash_file(ddir / PROGRESS_FILE) or None
     q = check_bucket(ddir, max_rows=max_rows)
+    q["source"] = {"content_sha256": fp["content_sha256"],
+                   "detail_sha256": fp["detail_sha256"],
+                   "steps_sha256": fp["steps_sha256"],
+                   "progress_sha256": progress_hash}
     if write:
         write_json_atomic(ddir / FINGERPRINT_FILE, fp)
         write_json_atomic(ddir / QUALITY_FILE, q)
     return {"fingerprint": fp, "quality": q}
+
+
+def analyze_indexed_bucket(ddir: Path, *, write: bool = True,
+                           max_rows: int = QUALITY_MAX_ROWS) -> dict[str, Any]:
+    """CLI 历史补算：持采集器同一把锁，保留索引业务字段，只追加元信息更新。
+
+    没有现有索引记录就不编造；no-write 不创建锁、文件或目录。
+    """
+    ddir = Path(ddir)
+    if not write:
+        return analyze_bucket(ddir, write=False, max_rows=max_rows)
+    # 延迟导入，collector 已 import 本模块；此处不连接任何设备。
+    from collector import Collector, Config
+    col = Collector(Config(data_dir=ddir.parent.parent))
+    with col._bucket_lock(ddir):
+        result = analyze_bucket(ddir, write=True, max_rows=max_rows)
+        if ddir.name.startswith("testid=") and ddir.parent.name.startswith("channel="):
+            channel = ddir.parent.name.removeprefix("channel=")
+            tid = ddir.name.removeprefix("testid=")
+            key = f"{channel}|{tid}"
+            rec = next((r for r in col.manifest.load_all() if r.get("key") == key), None)
+            if rec is not None:
+                annotation = record_annotation(result)
+                if any(rec.get(k) != v for k, v in annotation.items()):
+                    col.manifest.append({**rec, **annotation})
+        return result
 
 
 def read_fingerprint(ddir: Path) -> dict[str, Any] | None:
@@ -384,7 +424,7 @@ def main(argv: list[str] | None = None) -> int:
     rc = 0
     for d in targets:
         try:
-            result = analyze_bucket(d, write=not args.no_write, max_rows=args.max_rows)
+            result = analyze_indexed_bucket(d, write=not args.no_write, max_rows=args.max_rows)
         except Exception as exc:                     # noqa: BLE001 - 单个桶失败不影响其他
             print(f"❌ {d}：{type(exc).__name__}: {exc}", file=sys.stderr)
             rc = 1

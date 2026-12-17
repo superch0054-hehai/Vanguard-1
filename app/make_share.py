@@ -562,11 +562,10 @@ def load_steps(ddir: Path) -> list[dict[str, Any]]:
     p = ddir / "steps.csv"
     if not p.exists():
         return []
-    import csv as _csv
+    from figures import load_analysis_steps
     try:
-        with p.open("r", encoding="utf-8-sig", newline="") as f:
-            return list(_csv.DictReader(f))
-    except (OSError, UnicodeDecodeError):
+        return load_analysis_steps(p)
+    except (OSError, ValueError):
         return []
 
 

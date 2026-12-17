@@ -28,7 +28,7 @@ from pathlib import Path
 from ui.css import ANALYSIS_CSS
 from ui import layout as ui_layout
 from ui import view_models as vm
-from figures import cycles_of, load_steps
+from figures import cycles_of, load_analysis_steps as load_steps
 from probe import RETENTION_BASELINE_CYCLE, bucket_finished
 
 

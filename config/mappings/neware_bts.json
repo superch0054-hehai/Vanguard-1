@@ -1,0 +1,119 @@
+{
+  "schema_version": "1.0",
+  "id": "neware_bts",
+  "vendor": "neware",
+  "version": "1.0",
+  "adapter": "neware_csv",
+  "kind": "cycler",
+  "encoding": "utf-8-sig",
+  "delimiter": ",",
+  "timezone": "+08:00",
+  "timestamp_format": "neware",
+  "current_sign": "charge_positive",
+  "cycle_rule": "step_sequence",
+  "analysis_profile": "legacy_neware_soh_v1",
+  "tables": {
+    "points": {
+      "file": "detail.csv",
+      "columns": {
+        "seq": {
+          "source": "seqid"
+        },
+        "step": {
+          "source": "stepid"
+        },
+        "source_cycle": {
+          "source": "cycleid"
+        },
+        "kind": {
+          "source": "steptype"
+        },
+        "t_step_ms": {
+          "source": "testtime",
+          "unit": "ms"
+        },
+        "t_abs": {
+          "source": "atime"
+        },
+        "voltage_v": {
+          "source": "volt",
+          "unit": "V"
+        },
+        "current_a": {
+          "source": "curr",
+          "unit": "A"
+        },
+        "capacity_ah": {
+          "source": "cap",
+          "unit": "Ah"
+        },
+        "energy_wh": {
+          "source": "eng",
+          "unit": "Wh"
+        },
+        "dcir_mohm": {
+          "source": "dcir",
+          "unit": "mOhm"
+        }
+      }
+    },
+    "steps": {
+      "file": "steps.csv",
+      "columns": {
+        "step_index": {
+          "source": "stepindex"
+        },
+        "step": {
+          "source": "stepid"
+        },
+        "source_cycle": {
+          "source": "cycleid"
+        },
+        "kind": {
+          "source": "steptype"
+        },
+        "start_seq": {
+          "source": "startseqid"
+        },
+        "end_seq": {
+          "source": "endseqid"
+        },
+        "duration_ms": {
+          "source": "steptime",
+          "unit": "ms"
+        },
+        "ended_at": {
+          "source": "endatime"
+        },
+        "start_voltage_v": {
+          "source": "startvolt",
+          "unit": "V"
+        },
+        "end_voltage_v": {
+          "source": "endvolt",
+          "unit": "V"
+        },
+        "start_current_a": {
+          "source": "startcurr",
+          "unit": "A"
+        },
+        "end_current_a": {
+          "source": "endcurr",
+          "unit": "A"
+        },
+        "capacity_ah": {
+          "source": "cap",
+          "unit": "Ah"
+        },
+        "energy_wh": {
+          "source": "eng",
+          "unit": "Wh"
+        },
+        "dcir_mohm": {
+          "source": "dcir",
+          "unit": "mOhm"
+        }
+      }
+    }
+  }
+}

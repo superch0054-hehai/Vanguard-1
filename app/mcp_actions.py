@@ -518,7 +518,7 @@ def _drop_interior_cycle(rows: list[dict], baseline_cycle) -> bool:
 def tool_cycle_metrics(root: Path, args: dict | None = None) -> ToolResult:
     """一份数据集的逐圈指标（只读，`lab_cycle_metrics`）。
 
-    ★ 与页面/报告同一份读取函数：`dataset_info.resolve_dataset` → `figures.load_steps`
+    ★ 与页面/报告同一份读取函数：`dataset_info.resolve_dataset` → `figures.load_analysis_steps`
       → `probe.bucket_finished` → `probe.soh_preview` + `probe.cycle_series`。
       **不读 detail.csv，不出现任何文件路径**。
     ★ `meta.data_fingerprint = sha256(steps.csv 原始字节)`：两次调用的指纹不同，
@@ -609,7 +609,7 @@ def tool_cycle_metrics(root: Path, args: dict | None = None) -> ToolResult:
         return _cycle_error("no_steps", "", [dataset_id])
     try:
         fingerprint = hashlib.sha256(sp.read_bytes()).hexdigest()
-        steps = figures.load_steps(sp)
+        steps = figures.load_analysis_steps(sp)
     except (OSError, UnicodeDecodeError, csv.Error, ValueError) as exc:
         return _cycle_error("data_corrupt", type(exc).__name__, [dataset_id])
     if not steps:

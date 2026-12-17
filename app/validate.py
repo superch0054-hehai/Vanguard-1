@@ -36,13 +36,6 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from neware_client import (
-    NewareClient,
-    NewareError,
-    build_transport,
-    parse_channel,
-)
-
 # 按工步类型分组的充放电方向（来自协议 2.2 的 17 种类型）
 CHARGE_TYPES = {"cc", "cv", "cccv", "pcccv", "cp", "cr", "pulse"}
 DISCHARGE_TYPES = {"dc", "dv", "cccd", "dp", "dr"}
@@ -302,6 +295,12 @@ def check_completeness(c: Checker, uploaded: int | None, complete: bool | None,
 
 
 def main() -> int:
+    from neware_client import (
+        NewareClient,
+        NewareError,
+        build_transport,
+        parse_channel,
+    )
     p = argparse.ArgumentParser(description="数据体检（不依赖 BTSDA）")
     p.add_argument("--transport", choices=["pipe", "tcp"], default="tcp")
     p.add_argument("--host", required=True)

@@ -311,8 +311,10 @@ def test_mcp_sync_headers(c: Checker) -> None:
         fake.client["headers"] = {A.HEADER: "***"}
         c.eq(S.diff(fake.base), [],
              "★ 全掩码只确认“有这个头”，按匹配处理（真实 token 由工具调用兜底）")
+        # 必须真的改变字符：原随机字符恰好是 Z 时，固定替换为 Z 不构成漂移。
+        changed = "Y" if tok[-5] == "Z" else "Z"
         fake.client["headers"] = {
-            A.HEADER: tok[:4] + "*" * max(0, len(tok) - 9) + "Z" + tok[-4:]
+            A.HEADER: tok[:4] + "*" * max(0, len(tok) - 9) + changed + tok[-4:]
         }
         c.ok(any("headers" in b for b in S.diff(fake.base)),
              "★ 打码但可见字符变了，仍然必须报漂移")

@@ -832,12 +832,13 @@ class Collector:
                 #   `len(manifest.load_all())` 之类的既有判断变形（首次实现被
                 #   selftest_collector 当场抓到）。代价是哈希/体检在锁内做一次，
                 #   只发生在"这轮结束"时，且体检有行数上限兜底。
+                # 体检读取 progress，先发布本轮水位，再分析；避免首次采集读不到
+                # 或重拉时沿用上一轮的 finished/total。既有 finished 口径不变。
+                self._write_progress(ddir, testid, len(detail),
+                                     int(checks[0].get("uploaded") or 0), finished=True)
                 record.update(self._annotate_record(ddir))
                 self.manifest.append(record)
                 self.collected.add(key)
-                # 桶状态：整份拉完 = 这轮已结束（报告据此决定要不要剔除被截断的末圈）
-                self._write_progress(ddir, testid, len(detail),
-                                     int(checks[0].get("uploaded") or 0), finished=True)
         except BucketBusy as exc:
             log(f"  [桶] {ch.key}（测试 {testid}）：另一个进程正在写这个桶"
                 f"（{exc}），本轮跳过", "ERROR")
@@ -1301,8 +1302,8 @@ class Collector:
         if annotation:
             record.update(annotation)
         self.manifest.append(record)
-        return record
         self.collected.add(key)
+        return record
 
     def finish_pass(self, ch: Channel, expected_testid: str | None = None) -> bool:
         """通道上的测试**跑完了**：把最后一段水加进桶 → 核对 → 标记完成。

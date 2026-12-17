@@ -33,6 +33,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Sequence
 
+from analysis_data import value as measurement_value
+
 # ★ 设备客户端是**可选依赖**：报告链路（figures/report_pack）只需要下面的纯常量，
 #   而共享目录里**绝不允许出现 neware_client**（它能 start/stop，等于把停测试的能力交给 Agent）。
 #   所以这里改成可选导入：拿不到客户端时，报告照算，只有 probe 的联网体检功能不可用。
@@ -313,7 +315,7 @@ RETENTION_BASELINE_CYCLE = 4
 
 
 def _steptype(row: dict[str, Any]) -> str:
-    return (row.get("steptype") or "").strip().lower()
+    return (measurement_value(row, "kind") or "").strip().lower()
 
 
 def _first_direction(rows: list[dict[str, Any]]) -> str:
@@ -437,7 +439,7 @@ def _group_by_cycleid(rows: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
     """退回方案：按 `cycleid` 分组（单段循环的方案下它是正确的）。"""
     groups: dict[int, list[dict[str, Any]]] = {}
     for row in rows:
-        c = _as_int(row.get("cycleid"), -1)
+        c = _as_int(measurement_value(row, "source_cycle"), -1)
         if c >= 0:
             groups.setdefault(c, []).append(row)
     return [groups[c] for c in sorted(groups)]
@@ -479,15 +481,15 @@ def _aggregate_cycles(steps: list[dict[str, Any]]) -> list[dict[str, Any]]:
         dcir: float | None = None
         for row in rows:
             st = _steptype(row)
-            cap = _as_float(row.get("cap"), 0.0) or 0.0
-            eng = _as_float(row.get("eng"), 0.0) or 0.0
+            cap = _as_float(measurement_value(row, "capacity_ah"), 0.0) or 0.0
+            eng = _as_float(measurement_value(row, "energy_wh"), 0.0) or 0.0
             if st in CHARGING_STEPTYPES:
                 chg_cap += cap
                 chg_eng += eng
             elif st in DISCHARGING_STEPTYPES:
                 dis_cap += cap
                 dis_eng += eng
-                d = _as_float(row.get("dcir"))
+                d = _as_float(measurement_value(row, "dcir_mohm"))
                 if d is not None and d > 0:
                     dcir = d
         cycles.append({"charge_cap": chg_cap, "dis_cap": dis_cap,

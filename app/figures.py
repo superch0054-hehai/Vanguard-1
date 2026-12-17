@@ -30,6 +30,7 @@ import sys
 from pathlib import Path
 
 import paths
+from analysis_data import load_measurements, value as measurement_value
 from xml.sax.saxutils import escape as _xml_esc
 
 from probe import (CAP_TO_MAH, CE_CHARGE_OVER_DISCHARGE, CHARGING_STEPTYPES,
@@ -347,15 +348,15 @@ def cycles_of(steps: list[dict], mass_g: float | None = None) -> list[dict]:
         dcir = None
         for r in blk:
             st = _steptype(r)
-            cap = float(r.get("cap") or 0) * CAP_TO_MAH
-            eng = float(r.get("eng") or 0) * CAP_TO_MAH
+            cap = float(measurement_value(r, "capacity_ah") or 0) * CAP_TO_MAH
+            eng = float(measurement_value(r, "energy_wh") or 0) * CAP_TO_MAH
             if st in CHARGING_STEPTYPES:
                 c += cap
                 eng_c += eng
             elif st in DISCHARGING_STEPTYPES:
                 d += cap
                 eng_d += eng
-                v = float(r.get("dcir") or 0)
+                v = float(measurement_value(r, "dcir_mohm") or 0)
                 if v > 0:
                     dcir = v
         if first_dis is None:
@@ -383,6 +384,16 @@ def load_detail(path: Path) -> list[dict]:
     """明细层加载。**行数大（几万）**——只给绘图/计算用，别整份塞给 AI 或打印。"""
     with Path(path).open("r", encoding="utf-8-sig", newline="") as f:
         return list(csv.DictReader(f))
+
+
+def load_analysis_steps(path: Path, **kwargs) -> list[dict]:
+    """供页面、指标与报告使用的标准工步表。"""
+    return load_measurements(path, "steps", **kwargs)
+
+
+def load_analysis_detail(path: Path, **kwargs) -> list[dict]:
+    """供图表与报告使用的标准逐点表。"""
+    return load_measurements(path, "points", **kwargs)
 
 
 # ---------------------------------------------------------------------------
@@ -528,7 +539,7 @@ def cycle_rates(steps: list[dict],
         currs = []
         for r in blk:
             st = _steptype(r)
-            raw = r.get("startcurr")
+            raw = measurement_value(r, "start_current_a")
             if st in DISCHARGING_STEPTYPES and raw not in (None, ""):
                 try:
                     currs.append(abs(float(raw)))
@@ -618,7 +629,7 @@ def _detail_cycle_rows(detail_rows: list[dict], cycle: int,
     # ---- 退路：重算切不出合格块（某块切错了）→ 老老实实按 cycleid 分组 ----
     def cid_of(r):
         try:
-            return int(r.get("cycleid"))
+            return int(measurement_value(r, "source_cycle"))
         except (TypeError, ValueError):
             return None
     ids = sorted({cid_of(r) for r in detail_rows if cid_of(r) is not None})
@@ -648,8 +659,8 @@ def vq_curves(detail_rows: list[dict],
         for r in rows:
             if _steptype(r) in sts:
                 try:
-                    q = float(r.get("cap") or 0) * CAP_TO_MAH
-                    v = float(r.get("volt") or 0)
+                    q = float(measurement_value(r, "capacity_ah") or 0) * CAP_TO_MAH
+                    v = float(measurement_value(r, "voltage_v") or 0)
                 except ValueError:
                     continue
                 pts.append((q, v))
@@ -934,22 +945,22 @@ def cycles_of_detail(detail_rows: list[dict],
             cyc = idx[n]
         else:
             try:
-                cyc = int(r.get("cycleid")) + 1     # 退路：人话圈号 = cycleid + 1
+                cyc = int(measurement_value(r, "source_cycle")) + 1     # 退路：人话圈号 = cycleid + 1
             except (TypeError, ValueError):
                 continue
         try:
-            cap = float(r.get("cap") or 0)
-            eng = float(r.get("eng") or 0)
+            cap = float(measurement_value(r, "capacity_ah") or 0)
+            eng = float(measurement_value(r, "energy_wh") or 0)
         except ValueError:
             cap = eng = 0.0
         # 文件本就按时间序排列，直接覆盖 = 留下末条。
         # 键用**重算后的圈号**而不是 cycleid：两个物理圈共用一个 cycleid 时，
         # 按 cycleid 做键会让后一圈的末条盖掉前一圈的（那一圈容量就少算了）。
-        step_end[(cyc, r.get("stepid"))] = {"cyc": cyc, "st": st,
+        step_end[(cyc, measurement_value(r, "step"))] = {"cyc": cyc, "st": st,
                                             "cap": cap, "eng": eng}
         if st in DISCHARGING_STEPTYPES:
             try:
-                curr_by_cycle.setdefault(cyc, []).append(abs(float(r.get("curr") or 0)))
+                curr_by_cycle.setdefault(cyc, []).append(abs(float(measurement_value(r, "current_a") or 0)))
             except ValueError:
                 pass
 
@@ -1160,10 +1171,10 @@ def main() -> int:
         steps: list[dict] | None = None
         detail: list[dict] | None = None
         if src == "steps":
-            steps = load_steps(sp)
+            steps = load_analysis_steps(sp)
             cs = cycles_of(steps, mass_g)
         else:
-            detail = load_detail(dp)
+            detail = load_analysis_detail(dp)
             cs = cycles_of_detail(detail, mass_g)
         if args.max_cycles:
             cs = cs[:args.max_cycles]
@@ -1178,7 +1189,7 @@ def main() -> int:
             if not dp.exists():
                 print(f"  ⚠️  {entry}：需要明细层但没有 detail.csv，跳过")
                 continue
-            detail = load_detail(dp)
+            detail = load_analysis_detail(dp)
         if args.chart == "rate":
             cell["rates"] = (cycle_rates(steps, args.nominal_mah)
                              if src == "steps"

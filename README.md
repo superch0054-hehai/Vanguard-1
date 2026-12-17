@@ -71,3 +71,7 @@ ssh ty1200 'cd ~/batterylab && bash scripts/dh_service.sh restart'
 - 日志：`runtime/logs/`；状态/租约：`runtime/state/`；备份：`runtime/backups/`
 
 口径、字段、单位与合并契约见 [`docs/数据契约.md`](docs/数据契约.md)（唯一真相是 `app/data_contract.py`）。
+
+多源标准读取入口、字段和新增厂商示例见 [`docs/多源数据统一契约.md`](docs/多源数据统一契约.md)。
+
+统一数据接口 v1 已接入页面、分析工作台、Agent 逐圈指标和报告任务包。运行与字段规则见上面的多源数据契约；完整数据链路验收：`python3 tests/selftest_analysis_pipeline.py`（报告部分使用已有 matplotlib 环境）。

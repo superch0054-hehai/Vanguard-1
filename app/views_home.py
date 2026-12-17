@@ -8,7 +8,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 import paths
-from figures import MASS_G, ce_never_healthy, cycles_of, load_steps, sp_implausible
+from figures import MASS_G, ce_never_healthy, cycles_of, load_analysis_steps as load_steps, sp_implausible
 from neware_client import STEPTYPE_NAMES
 from dataset_info import (
     VERSION, esc, find_dataset_dirs, human_dur, human_qty, human_size,

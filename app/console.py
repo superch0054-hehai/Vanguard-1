@@ -44,7 +44,7 @@ import urllib.error
 import urllib.request
 from urllib.parse import parse_qs, quote, unquote, urlparse
 
-from figures import (MASS_G, ce_never_healthy, cycles_of, load_steps,
+from figures import (MASS_G, ce_never_healthy, cycles_of, load_analysis_steps as load_steps,
                      sp_implausible)
 from make_share import first_cycle_outlier_ratio
 from neware_client import STEPTYPE_NAMES
