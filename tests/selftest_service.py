@@ -32,6 +32,18 @@ BAR = "=" * 66
 # 假的 collector.py / console.py：忽略参数、睡到被杀。
 # 这样 service.sh 的 pidfile / 存活判断逻辑是真的，业务是假的。
 STUB = "import sys, time\ntime.sleep(600)\n"
+FAKE_AUTH = ("def ensure_token():\n"
+             "    return 'test-token'\n"
+             "def describe():\n"
+             "    return 'MCP 共享 token：已启用（fail-closed）'\n")
+FAKE_AUTH_FAIL = ("def ensure_token():\n"
+                  "    raise RuntimeError('boom')\n"
+                  "def describe():\n"
+                  "    return 'should-not-print'\n")
+FAKE_WRITE_AUTH = ("def ensure_token():\n"
+                   "    return 'test-write-token'\n"
+                   "def describe():\n"
+                   "    return '写操作 token：已启用（fail-closed）'\n")
 
 
 class Checker:
@@ -102,6 +114,8 @@ def main() -> int:
         app = d / "app"; app.mkdir(exist_ok=True)
         (app / "collector.py").write_text(STUB, encoding="utf-8")
         (app / "console.py").write_text(STUB, encoding="utf-8")
+        (app / "mcp_auth.py").write_text(FAKE_AUTH, encoding="utf-8")
+        (app / "write_auth.py").write_text(FAKE_WRITE_AUTH, encoding="utf-8")
         runtime = d / "runtime"
         (runtime / "run").mkdir(parents=True, exist_ok=True)
         (runtime / "logs").mkdir(exist_ok=True)
@@ -116,6 +130,9 @@ def main() -> int:
         c.ok(alive(cpid), "采集器起来了（collector.pid 指向的进程活着）")
         c.ok(alive(xpid), "★ 控制台也起来了（以前会漏掉）")
         c.ok("控制台已启动" in out, "输出里说了控制台已启动")
+        c.ok("MCP 共享 token" in out
+             and out.find("MCP 共享 token") < out.find("启动网页控制台"),
+             "★ ensure token 成功路径先于控制台启动", out[-300:])
 
         print()
         print(BAR)
@@ -177,6 +194,32 @@ def main() -> int:
         c.ok(not alive(cpid), "采集器停了")
         c.ok(not alive(xpid), "控制台停了")
         c.ok(not cpid.exists() and not xpid.exists(), "pid 文件都清掉了")
+
+        print()
+        print(BAR)
+        print("⑥ ★ mcp_auth 缺失：start 必须返回非零且不启动控制台")
+        print(BAR)
+        auth = app / "mcp_auth.py"
+        auth.unlink()
+        rc, out = run(d, "start")
+        c.ok(rc != 0, "★ mcp_auth.py 缺失 → start 返回非零", out[-300:])
+        c.ok(not alive(xpid), "★★ 控制台没有启动（console.pid 无活进程）")
+        c.ok("启动网页控制台" not in out, "没有进入 start_console", out[-300:])
+        run(d, "stop")
+        kill_all(d)
+
+        print()
+        print(BAR)
+        print("⑦ ★ ensure token 失败：start 必须返回非零且不启动控制台")
+        print(BAR)
+        auth.write_text(FAKE_AUTH_FAIL, encoding="utf-8")
+        rc, out = run(d, "start")
+        c.ok(rc != 0, "★★ ensure_token 抛错 → start 返回非零", out[-300:])
+        c.ok(not alive(xpid), "★★ 控制台没有启动")
+        c.ok("启动网页控制台" not in out, "没有进入 start_console", out[-300:])
+        c.ok("should-not-print" not in out, "失败后没有继续打印 describe", out[-300:])
+        run(d, "stop")
+        kill_all(d)
 
         print()
         print(BAR)

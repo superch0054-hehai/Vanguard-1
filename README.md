@@ -74,4 +74,4 @@ ssh ty1200 'cd ~/batterylab && bash scripts/dh_service.sh restart'
 
 多源标准读取入口、字段和新增厂商示例见 [`docs/多源数据统一契约.md`](docs/多源数据统一契约.md)。
 
-统一数据接口 v1 已接入页面、分析工作台、Agent 逐圈指标和报告任务包。运行与字段规则见上面的多源数据契约；完整数据链路验收：`python3 tests/selftest_analysis_pipeline.py`（报告部分使用已有 matplotlib 环境）。
+统一数据接口 v1 已接入报告任务包与共享摘要，分析函数同时兼容标准字段与既有原始字段；页面、分析工作台和 Agent 逐圈指标经只读快照读取，口径已与标准读取对账一致。运行与字段规则见上面的多源数据契约；完整数据链路验收：`python3 tests/selftest_analysis_pipeline.py`（报告部分使用已有 matplotlib 环境）。

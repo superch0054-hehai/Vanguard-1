@@ -88,6 +88,22 @@ def manifest_for(root: Path, instrument_id: str) -> list[dict]:
             if instrument_id_of(rec) == instrument_id]
 
 
+def soh_for(root: Path, rec: dict) -> dict:
+    """展示层 SOH：有桶按只读快照现算，无桶/失败回退 manifest 缓存。"""
+    try:
+        import soh_view
+        return soh_view.display_soh(Path(root), rec)
+    except Exception:  # noqa: BLE001 —— 缺失/异常时退回缓存，页面不崩
+        soh = rec.get("soh") if isinstance(rec, dict) else None
+        return soh if isinstance(soh, dict) else {}
+
+
+def _with_soh(root: Path, rec: dict) -> dict:
+    if not isinstance(rec, dict):
+        return rec
+    return {**rec, "soh": soh_for(root, rec)}
+
+
 def status(root: Path) -> dict:
     try:
         return _console().load_status(Path(root))
@@ -211,7 +227,8 @@ def derive_experiments(root: Path) -> list[dict]:
     params = start_params(root)
     snaps = {s.get("channel"): s for s in snapshots(root)}
     groups: dict[str, dict] = {}
-    for rec in rows:
+    for raw in rows:
+        rec = _with_soh(root, raw)
         channel = str(rec.get("channel") or "")
         p = params.get(channel) if isinstance(params.get(channel), dict) else {}
         batch = str((p or {}).get("batch") or "").strip()
@@ -345,7 +362,8 @@ def today(root: Path, share_dir=None, donghua=None) -> dict:
         seen.add(item["title"])
         unique.append(item)
 
-    recent = sorted(rows, key=_sort_time, reverse=True)[:7]
+    recent = [_with_soh(root, rec)
+              for rec in sorted(rows, key=_sort_time, reverse=True)[:7]]
     report_items = reports(root, share_dir)
     return {
         "snapshots": snaps,

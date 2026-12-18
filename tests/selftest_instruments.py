@@ -192,6 +192,47 @@ class InstrumentsTests(unittest.TestCase):
             self.assertEqual(channels[0], f"27-214-{index}-1")
             self.assertEqual(channels[-1], f"27-214-{index}-8")
 
+    # -- 展示分组（温度分区）-----------------------------------------------
+
+    def test_display_groups_by_temperature_zone(self):
+        """214 现场三个温区：45 ℃ = 单元 1–4，60 ℃ = 单元 5–8，低温 = 9–10。"""
+        spec = self.spec_by_id("neware_bts_214")
+        grouped = instruments.display_groups(spec)
+        self.assertEqual([name for name, _ in grouped],
+                         ["45 ℃（单元 1–4）", "60 ℃（单元 5–8）",
+                          "低温（单元 9–10）"])
+        self.assertEqual([len(chs) for _, chs in grouped], [32, 32, 16])
+        self.assertEqual(grouped[0][1][0], "27-214-1-1")
+        self.assertEqual(grouped[0][1][-1], "27-214-4-8")
+        self.assertEqual(grouped[1][1][0], "27-214-5-1")
+        self.assertEqual(grouped[1][1][-1], "27-214-8-8")
+        self.assertEqual(grouped[2][1][0], "27-214-9-1")
+        self.assertEqual(grouped[2][1][-1], "27-214-10-8")
+        flat = [ch for _, chs in grouped for ch in chs]
+        self.assertEqual(len(flat), 80)
+        self.assertEqual(sorted(flat), sorted(spec.channels), "分区不许漏/重通道")
+
+    def test_display_groups_without_zones_is_units(self):
+        spec = replace(self.spec_by_id("neware_bts_214"), zones=())
+        self.assertEqual(instruments.display_groups(spec),
+                         instruments.groups(spec))
+
+    def test_display_groups_reject_duplicate_or_unknown_units(self):
+        spec = self.spec_by_id("neware_bts_214")
+        with self.assertRaises(instruments.RegistryError):
+            instruments.display_groups(
+                replace(spec, zones=(("45 ℃", (1, 2)), ("60 ℃", (1,)))))
+        with self.assertRaises(instruments.RegistryError):
+            instruments.display_groups(replace(spec, zones=(("45 ℃", (1, 99)),)))
+
+    def test_display_groups_keep_uncovered_units(self):
+        """分区没写全不能丢通道：剩下的单元单独成组排在最后。"""
+        spec = self.spec_by_id("neware_bts_214")
+        grouped = instruments.display_groups(
+            replace(spec, zones=(("45 ℃", (1, 2, 3, 4)),)))
+        self.assertEqual([name for name, _ in grouped],
+                         ["45 ℃（单元 1–4）"] + [f"单元 {i}" for i in range(5, 11)])
+
     # -- collect -----------------------------------------------------------
 
     def test_collect_none_yields_no_channels(self):

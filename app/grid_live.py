@@ -24,6 +24,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from soh_view import display_soh
+
 # 看板固定八通道（2026-11-11：10-1..10-8 全部为实验室专属通道）。
 LIVE_CHANNELS = ("27-188-10-1", "27-188-10-2", "27-188-10-3", "27-188-10-4",
                  "27-188-10-5", "27-188-10-6", "27-188-10-7", "27-188-10-8")
@@ -69,31 +71,24 @@ def empty_snapshot(key: str, message: str = "", stale: bool = False) -> dict[str
                 stepId=None)
 
 
-# manifest 索引缓存：按 manifest 的 (mtime, size) 失效。一次快照要查 8 个通道，
-# 以前每路都全量扫一遍 manifest；缓存后一次快照只读一次（manifest 变了才重读）。
+# manifest 解析缓存：按 manifest 的 (mtime, size) 失效。一次快照要查 8 个通道，
+# 以前每路都全量扫一遍 manifest；解析结果缓存后一次快照只读一次（manifest 变了才重读）。
+# ★ SOH 不在这里整体缓存 —— 每次由 `display_soh` 按桶指纹取现算值/回退缓存，
+#   这样桶的 steps/progress 变化（manifest 不变）也能立即刷新。
 _MANIFEST_CACHE: dict[str, tuple[tuple[int, int], dict[str, Any]]] = {}
 
 
-def _manifest_index(data_dir: Path) -> dict[str, Any]:
-    """`manifest.jsonl` → `{"soh": {(channel, testid): pct|None}, "keys": {(channel, testid)}}`。
-
-    * `soh` 是原样的保持率映射（同 key 取最后一行，与 manifest 约定一致）；
-    * `keys` 是**真的建过桶**的 `(channel, testid)` 集合：页面据此决定卡片上
-      给不给“分析 →”入口（`collect=none` 的设备一个桶都没有，不能把人带进
-      别人的数据）。坏行跳过不抛（manifest 是采集器追加写的，半行不罕见）。
-    """
-    path = Path(data_dir) / "manifest.jsonl"
-    empty: dict[str, Any] = {"soh": {}, "keys": set()}
+def _load_manifest_records(path: Path) -> dict[str, Any]:
+    """解析 manifest.jsonl → `{"records": {key: rec}, "keys": set(key)}`（坏行跳过）。"""
     try:
         stat = path.stat()
     except OSError:
-        return empty
+        return {"records": {}, "keys": set()}
     stamp = (stat.st_mtime_ns, stat.st_size)
     cached = _MANIFEST_CACHE.get(str(path))
     if cached is not None and cached[0] == stamp:
         return cached[1]
-    soh_map: dict[tuple[str, str], float | None] = {}
-    keys: set[tuple[str, str]] = set()
+    records: dict[tuple[str, str], dict] = {}
     try:
         with path.open("r", encoding="utf-8") as fh:
             for line in fh:
@@ -101,33 +96,142 @@ def _manifest_index(data_dir: Path) -> dict[str, Any]:
                     record = json.loads(line)
                 except json.JSONDecodeError:
                     continue
+                if not isinstance(record, dict):
+                    continue
                 channel = record.get("channel")
                 testid = record.get("testid")
                 if channel is None or testid is None:
                     continue
-                key = (str(channel), str(testid))
-                keys.add(key)
-                soh = record.get("soh")
-                soh_map[key] = (
-                    numeric(soh.get("capacity_retention_pct"))
-                    if isinstance(soh, dict) and soh.get("available") else None)
+                records[(str(channel), str(testid))] = record
     except OSError:
-        return empty
-    result = {"soh": soh_map, "keys": keys}
+        return {"records": {}, "keys": set()}
+    result: dict[str, Any] = {"records": records, "keys": set(records)}
     _MANIFEST_CACHE[str(path)] = (stamp, result)
     return result
 
 
+def _soh_from_record(data_dir: Path, record: dict) -> float | None:
+    """单条 manifest 记录的展示 SOH 保持率（float|None）。"""
+    soh = display_soh(Path(data_dir), record)
+    return (numeric(soh.get("capacity_retention_pct"))
+            if isinstance(soh, dict) and soh.get("available") else None)
+
+
+class _LazyManifestIndex(dict):
+    """`_manifest_index` 的兼容返回形状：构造只解析 manifest，`soh` 首次访问才算。
+
+    热路径（214 `neware_stream` 的 `["keys"]`）只需要 keys，不应为全部记录
+    逐条调用 `display_soh`；测试/兼容调用访问 `["soh"]` 时仍得到普通 dict。
+    """
+
+    def __init__(self, data_dir: Path, records: dict[tuple[str, str], dict]):
+        super().__init__()
+        self._data_dir = Path(data_dir)
+        self._records = records
+        self._soh_ready = False
+        super().__setitem__("keys", set(records))
+
+    def _ensure_soh(self) -> None:
+        if self._soh_ready:
+            return
+        soh_map: dict[tuple[str, str], float | None] = {}
+        for key, record in self._records.items():
+            soh_map[key] = _soh_from_record(self._data_dir, record)
+        super().__setitem__("soh", soh_map)
+        self._soh_ready = True
+
+    def __getitem__(self, key):
+        if key == "soh":
+            self._ensure_soh()
+        return super().__getitem__(key)
+
+    def get(self, key, default=None):
+        if key == "soh":
+            self._ensure_soh()
+        return super().get(key, default)
+
+    def __contains__(self, key):
+        if key == "soh":
+            return True
+        return super().__contains__(key)
+
+    def __iter__(self):
+        self._ensure_soh()
+        return super().__iter__()
+
+    def __len__(self):
+        self._ensure_soh()
+        return super().__len__()
+
+    def keys(self):
+        self._ensure_soh()
+        return super().keys()
+
+    def items(self):
+        self._ensure_soh()
+        return super().items()
+
+    def values(self):
+        self._ensure_soh()
+        return super().values()
+
+    def __eq__(self, other):
+        self._ensure_soh()
+        return super().__eq__(other)
+
+    def __ne__(self, other):
+        self._ensure_soh()
+        return super().__ne__(other)
+
+    def __repr__(self):
+        self._ensure_soh()
+        return super().__repr__()
+
+    def copy(self):
+        self._ensure_soh()
+        return super().copy()
+
+
+def _manifest_index(data_dir: Path) -> dict[str, Any]:
+    """`manifest.jsonl` → `{"soh": {(channel, testid): pct|None}, "keys": {(channel, testid)}}`。
+
+    * `soh` 每个 key 取本记录经 `display_soh(Path(data_dir), record)` 得到的
+      保持率：有桶按只读快照现算，无桶/失败回退 manifest 缓存（同 key 取最后一行）；
+    * `keys` 是**真的建过桶**的 `(channel, testid)` 集合：页面据此决定卡片上
+      给不给“分析 →”入口（`collect=none` 的设备一个桶都没有，不能把人带进
+      别人的数据）。坏行跳过不抛（manifest 是采集器追加写的，半行不罕见）。
+    * 仅测试/兼容路径使用；`build_snapshot` / `current_soh` 不调用全量映射。
+    """
+    path = Path(data_dir) / "manifest.jsonl"
+    empty: dict[str, Any] = {"soh": {}, "keys": set()}
+    try:
+        loaded = _load_manifest_records(path)
+    except OSError:
+        return empty
+    records = loaded.get("records") or {}
+    if not records:
+        return empty
+    return _LazyManifestIndex(Path(data_dir), records)
+
+
 def _manifest_soh_map(data_dir: Path) -> dict[tuple[str, str], float | None]:
-    """兼容入口：只取 SOH 映射（`current_soh` 继续用它）。"""
-    return _manifest_index(Path(data_dir))["soh"]
+    """兼容入口：只取 SOH 映射（返回普通 dict）。"""
+    index = _manifest_index(Path(data_dir))
+    return index["soh"]
 
 
 def current_soh(data_dir: Path, channel: str, test_id: Any) -> float | None:
-    """只认同通道、同测试号的摘要；同 key 取最后一行（与 manifest 约定一致）。"""
+    """只认同通道、同测试号的摘要；同 key 取最后一行（与 manifest 约定一致）。
+
+    热路径只取目标 key 的记录并调用一次 `display_soh`，不构建全量 SOH map。
+    """
     if not test_id:
         return None
-    return _manifest_soh_map(Path(data_dir)).get((str(channel), str(test_id)))
+    loaded = _load_manifest_records(Path(data_dir) / "manifest.jsonl")
+    record = (loaded.get("records") or {}).get((str(channel), str(test_id)))
+    if not isinstance(record, dict):
+        return None
+    return _soh_from_record(Path(data_dir), record)
 
 
 def build_snapshot(client: Any, data_dir: Path,
@@ -193,10 +297,10 @@ def build_snapshot(client: Any, data_dir: Path,
     except (NewareError, ValueError, OSError):
         tests = {}
 
-    index = (_manifest_index(Path(data_dir)) if any(tests.values())
-             else {"soh": {}, "keys": set()})
-    soh_map = index["soh"]
-    dataset_keys = index["keys"]
+    records_by_key: dict[tuple[str, str], dict] = {}
+    if any(tests.values()):
+        loaded = _load_manifest_records(Path(data_dir) / "manifest.jsonl")
+        records_by_key = loaded.get("records") or {}
     for key in LIVE_CHANNELS:
         item = result[key]
         # `hasDataset` 每行都有（bool）：页面据此决定卡片上给不给分析入口。
@@ -207,10 +311,14 @@ def build_snapshot(client: Any, data_dir: Path,
         row = live.get(key)
         test_id = tests.get(key, {}).get("testid")
         item["testId"] = test_id
-        item["hasDataset"] = bool(
+        dataset_key = (str(key), str(test_id)) if test_id is not None else None
+        has_dataset = bool(
             test_id is not None and str(test_id) != ""
-            and (str(key), str(test_id)) in dataset_keys)
-        item["soh"] = soh_map.get((key, str(test_id))) if test_id else None
+            and dataset_key in records_by_key)
+        item["hasDataset"] = has_dataset
+        record = records_by_key.get(dataset_key) if has_dataset else None
+        item["soh"] = (_soh_from_record(Path(data_dir), record)
+                       if isinstance(record, dict) else None)
         if row is None:
             item["message"] = ("实时查询失败；通道状态仍来自设备"
                                if realtime_failed else "实时数据暂不可读")
@@ -297,9 +405,43 @@ def instrument_rows(payload: dict, instrument_id: str) -> list[dict[str, Any]]:
             and (row.get("instrument_id") or LEGACY_INSTRUMENT_ID) == wanted]
 
 
+def _human_age(age: float | None) -> str:
+    """把秒数说成人话：8.8 天不要写成“763756 秒前”。"""
+    if age is None:
+        return "未知"
+    if age >= 86400:
+        return f"{int(age // 86400)} 天前"
+    if age >= 3600:
+        return f"{int(age // 3600)} 小时前"
+    if age >= 60:
+        return f"{int(age // 60)} 分钟前"
+    return f"{int(age)} 秒前"
+
+
+def _short_error(error: Any, limit: int = 78) -> str:
+    """错误原文可能多行、带排查步骤；通道卡里只放一句。
+
+    整段错误留在 `instruments[].error`（排查用），行上只给用户看得懂的一行。
+    """
+    text = " ".join(str(error or "").split())
+    if text.startswith("NewareError:"):
+        text = text[len("NewareError:"):].strip()
+    cut = text.find("。")
+    if 0 < cut < limit:
+        text = text[:cut + 1]
+    if len(text) > limit:
+        text = text[:limit - 1].rstrip("，、；,;:：(（ ") + "…"
+    return text
+
+
 def _row_staleness(row: dict[str, Any], current: float, limit: float,
-                   updated_at: Any) -> dict[str, Any]:
-    """按行判过期：用行自己的 `snapshotAt`，缺了才回落顶层 `updated_at`。"""
+                   updated_at: Any, connected: bool = True,
+                   error: str = "") -> dict[str, Any]:
+    """按行判过期：用行自己的 `snapshotAt`，缺了才回落顶层 `updated_at`。
+
+    `connected=False` 是“设备没连上”（214 BTS 关机/软件没开），不是“采集器忙”
+    —— 这两种状态给用户的下一步完全不同，不能都写成“搬运大测试数据”。
+    """
     stamp_text = row.get("snapshotAt") or updated_at
     stamp = _parse_time(stamp_text)
     age = None if stamp is None else max(0.0, current - stamp)
@@ -308,9 +450,14 @@ def _row_staleness(row: dict[str, Any], current: float, limit: float,
     row["stale"] = bool(stale)
     if stale:
         row["status"] = "offline"
-        when = "未知" if age is None else f"{int(age)} 秒前"
-        row["message"] = (f"采集器忙（可能正在搬运大测试数据）："
-                          f"快照已过期，最近一次读取在 {when}")
+        when = _human_age(age)
+        if connected is False:
+            brief = _short_error(error)
+            reason = f"（{brief}）" if brief else ""
+            row["message"] = f"设备未连接{reason}；最后快照在 {when}"
+        else:
+            row["message"] = (f"采集器忙（可能正在搬运大测试数据）："
+                              f"快照已过期，最后快照在 {when}")
     return row
 
 
@@ -322,6 +469,11 @@ def _read_v2(payload: dict, now: float | None,
     limit = float(payload.get("stale_after_s") or STALE_AFTER_S)
     updated_at = payload.get("updated_at")
     selected = instrument_rows(payload, wanted)
+    blocks = payload.get("instruments")
+    block = next((b for b in (blocks or []) if isinstance(b, dict)
+                  and (b.get("instrument_id") or LEGACY_INSTRUMENT_ID) == wanted), {})
+    connected = bool(block.get("connected", True))
+    error = str(block.get("error") or "")
 
     if wanted == LEGACY_INSTRUMENT_ID:
         by_key = {row.get("channel"): row for row in selected}
@@ -331,10 +483,11 @@ def _read_v2(payload: dict, now: float | None,
             base.update(by_key.get(key) or {})
             base["channel"] = key
             base["instrument_id"] = LEGACY_INSTRUMENT_ID
-            result.append(_row_staleness(base, current, limit, updated_at))
+            result.append(_row_staleness(base, current, limit, updated_at,
+                                         connected, error))
         return result
 
-    return [_row_staleness(dict(row), current, limit, updated_at)
+    return [_row_staleness(dict(row), current, limit, updated_at, connected, error)
             for row in selected]
 
 

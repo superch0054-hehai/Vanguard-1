@@ -13,8 +13,10 @@
 用法：python selftest_chat_sessions.py      （rc=0 全过）
 """
 import json
+import os
 import re
 import shutil
+import tempfile
 import threading
 import urllib.error
 import urllib.parse
@@ -25,6 +27,13 @@ from pathlib import Path
 from unittest import mock
 
 from _bootstrap import ROOT, TEST_DIR, TMP  # noqa: E402
+
+# ★ 批次 7：写接口认证需要独立临时 token 文件（必须在 import console 之前定型）。
+_WRITE_TOKEN_DIR = Path(tempfile.mkdtemp(prefix="chat_sessions_write_token_", dir=TMP))
+WRITE_TOKEN_PATH = _WRITE_TOKEN_DIR / ".console_write_token"
+WRITE_TOKEN = "chat-sessions-test-token-0123456789"
+WRITE_TOKEN_PATH.write_text(WRITE_TOKEN + "\n", encoding="utf-8")
+os.environ["WRITE_TOKEN_FILE"] = str(WRITE_TOKEN_PATH)
 
 import agent_trace      # noqa: E402
 import chat_routes      # noqa: E402
@@ -588,8 +597,10 @@ def _req(base: str, method: str, path: str, body=None):
     data = None
     if body is not None:
         data = body if isinstance(body, bytes) else json.dumps(body).encode("utf-8")
-    req = urllib.request.Request(base + path, data=data, method=method,
-                                 headers={"Content-Type": "application/json"})
+    req = urllib.request.Request(
+        base + path, data=data, method=method,
+        headers={"Content-Type": "application/json",
+                 "X-Lab-Write-Token": WRITE_TOKEN})
     try:
         with urllib.request.urlopen(req, timeout=10) as resp:
             return resp.status, resp.read()
@@ -610,6 +621,7 @@ def _req_declared(base: str, method: str, path: str, length: int):
     try:
         conn.putrequest(method, path)
         conn.putheader("Content-Type", "application/json")
+        conn.putheader("X-Lab-Write-Token", WRITE_TOKEN)
         conn.putheader("Content-Length", str(length))
         conn.endheaders()
         resp = conn.getresponse()

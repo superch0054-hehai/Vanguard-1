@@ -16,14 +16,24 @@ fi
 
 TMP="$ROOT/runtime/tmp"
 mkdir -p "$TMP"
-n=0; fail=0
-for f in "$ROOT"/tests/selftest_*.py; do
+n=0; fail=0; skip_records=0; skip_suites=0
+SKIP_RE='^[[:space:]]*SKIP|\.\.\. skipped|^[[:space:]]*OK \(skipped=[0-9]+\)|^[[:space:]]*跳过：'
+for f in "$ROOT"/tests/selftest*.py; do
   [ -f "$f" ] || continue
   n=$((n + 1))
   name="$(basename "$f")"
   out="$TMP/check_$name.log"
   if "$PY" "$f" >"$out" 2>&1; then
     printf "PASS %s\n" "$name"
+    if grep -aqE "$SKIP_RE" "$out"; then
+      skip_suites=$((skip_suites + 1))
+      while IFS= read -r line; do
+        line="${line%$'\r'}"
+        [ -n "$line" ] || continue
+        printf "SKIP %s: %s\n" "$name" "$line"
+        skip_records=$((skip_records + 1))
+      done <<< "$(grep -aE "$SKIP_RE" "$out")"
+    fi
     rm -f "$out"
   else
     printf "FAIL %s\n" "$name"
@@ -32,5 +42,6 @@ for f in "$ROOT"/tests/selftest_*.py; do
   fi
 done
 echo "--------------------------------"
+printf "SKIP 输出记录 %d 条，含SKIP套件 %d 个\n" "$skip_records" "$skip_suites"
 echo "套件 $n，失败 $fail"
 [ "$fail" -eq 0 ]

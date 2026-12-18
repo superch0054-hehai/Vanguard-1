@@ -119,6 +119,29 @@ class LiveAggregatorTests(unittest.TestCase):
         self.assertEqual({block["instrument_id"] for block in payload["instruments"]},
                          {LEGACY, INSTRUMENT_214})
 
+    def test_mark_disconnected_keeps_rows_and_sets_flag(self):
+        aggregator = LiveAggregator(self.data_dir, SPECS)
+        aggregator.activate(INSTRUMENT_214, CHANNELS_214)
+        aggregator.publish(INSTRUMENT_214, rows_214())
+        aggregator.mark_disconnected(INSTRUMENT_214,
+                                     "NewareError: No route to host")
+        payload = load(self.data_dir)
+        block = next(b for b in payload["instruments"]
+                     if b["instrument_id"] == INSTRUMENT_214)
+        self.assertFalse(block["connected"])
+        self.assertIn("No route to host", block["error"])
+        # 行不删：页面要能看到最后一份是多少
+        self.assertEqual(
+            len([r for r in payload["channels"]
+                 if r["instrument_id"] == INSTRUMENT_214]), 80)
+        # 重新 publish → connected 回 true、error 清掉
+        aggregator.publish(INSTRUMENT_214, rows_214())
+        payload = load(self.data_dir)
+        block = next(b for b in payload["instruments"]
+                     if b["instrument_id"] == INSTRUMENT_214)
+        self.assertTrue(block["connected"])
+        self.assertEqual(block["error"], "")
+
     def test_activated_214_with_partial_rows_is_padded(self):
         aggregator = LiveAggregator(self.data_dir, SPECS)
         aggregator.activate(INSTRUMENT_214, CHANNELS_214)

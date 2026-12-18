@@ -1205,28 +1205,62 @@ class Collector:
 
     @staticmethod
     def _append_rows(rows: list[dict[str, Any]], path: Path) -> int:
-        """追加写 CSV。列名规则与 write_rows 一致（首行键序）。
+        """追加写 CSV。既有非空文件以**首行表头为权威**（列名/列序/BOM 不改写）。
 
         ★ 编码的坑：write_rows 用 utf-8-sig（文件头带 BOM，Excel 才不乱码）。
         但 utf-8-sig 在 **append 模式**下每次写入都会再吐一个 BOM 到文件中间，
-        所以这里新文件才用 utf-8-sig，追加必须用 utf-8。
+        所以这里新文件/空文件才用 utf-8-sig，追加必须用 utf-8。
+
+        ★ 表头守卫：校验（读表头/新列拒绝）必须在打开 append 文件之前完成，
+        失败零写入（不改水位/工步/manifest）：
+          · 既有非空文件：空表头/空列名/重复列名/读取解析失败 → ValueError；
+          · 本批任一行有表头之外的键（新列）→ ValueError（含文件名与列名）；
+          · 缺列按旧表头列序补空串；行键序与表头不同时按列名对齐；
+          · 不存在或 0 字节文件：按新文件模式写一次 BOM+表头（批内键并集首见序）。
         """
         import csv as _csv
         if not rows:
             return 0
         flat = [{k: (json.dumps(v, ensure_ascii=False) if isinstance(v, (dict, list)) else v)
                  for k, v in row.items()} for row in rows]
-        fieldnames: list[str] = []
+        if not path.exists() or path.stat().st_size == 0:
+            fieldnames: list[str] = []
+            for row in flat:
+                for key in row:
+                    if key not in fieldnames:
+                        fieldnames.append(key)
+            with open(path, "w", newline="", encoding="utf-8-sig") as fh:
+                writer = _csv.DictWriter(fh, fieldnames=fieldnames,
+                                         restval="", extrasaction="raise")
+                writer.writeheader()
+                writer.writerows(flat)
+            return len(flat)
+
+        try:
+            with open(path, encoding="utf-8-sig", newline="") as fh:
+                reader = _csv.reader(fh, strict=True)
+                header = next(reader, None)
+        except (UnicodeError, _csv.Error) as exc:
+            raise ValueError(f"{path.name}：既有表头读取/解析失败（{exc}）—— 拒绝追加") from None
+        if not header or all(name == "" for name in header):
+            raise ValueError(f"{path.name}：既有表头为空 —— 拒绝追加")
+        if any(name == "" for name in header):
+            raise ValueError(f"{path.name}：既有表头含空列名 —— 拒绝追加")
+        if len(set(header)) != len(header):
+            dups = [name for i, name in enumerate(header) if name in header[:i]]
+            raise ValueError(f"{path.name}：既有表头有重复列名 {', '.join(dups)} —— 拒绝追加")
+        known = set(header)
+        extras: list[str] = []
         for row in flat:
             for key in row:
-                if key not in fieldnames:
-                    fieldnames.append(key)
-        new_file = not path.exists()
-        enc = "utf-8-sig" if new_file else "utf-8"
-        with open(path, "a" if not new_file else "w", newline="", encoding=enc) as fh:
-            writer = _csv.DictWriter(fh, fieldnames=fieldnames)
-            if new_file:
-                writer.writeheader()
+                if key not in known and key not in extras:
+                    extras.append(key)
+        if extras:
+            raise ValueError(f"{path.name}：出现表头之外的新列 {', '.join(extras)}"
+                             " —— 拒绝追加（既有表头不改写）")
+        with open(path, "a", encoding="utf-8", newline="") as fh:
+            writer = _csv.DictWriter(fh, fieldnames=header, restval="",
+                                     extrasaction="raise")
             writer.writerows(flat)
         return len(flat)
 

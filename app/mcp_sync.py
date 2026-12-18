@@ -49,10 +49,10 @@ HTTP_TIMEOUT = 20
 def expected_client() -> dict:
     """期望的客户端配置。`headers` 也从**唯一真相**派生（token 文件），不手写第二份。
 
-    ★ 没有 token 文件 → `headers: {}`（并且**先把它下发成 `{}`**，回滚时才能
-      把旧口令从 QwenPaw 那边清掉；否则"删了 token 文件、它还在带一个过期头"，
-      从两边都看不出来）。
-    ★ **这里绝不创建 token**（`read_token()` 只读）：手工跑一次 `--check` 不该
+    ★ token 不可用（缺失/空/不可读/非法 UTF-8）→ fail-closed：`_expected_headers()`
+      抛 `mcp_auth.TokenUnavailable`，在任何 HTTP 请求前失败；**绝不下发
+      `headers: {}` 清空 QwenPaw 已有 header**。
+    ★ **这里绝不创建 token**（`require_token()` 只读）：手工跑一次 `--check` 不该
       产生"悄悄启用了鉴权"的副作用 —— 创建只在 `service.sh` 里做。
     """
     return {
@@ -68,9 +68,9 @@ def expected_client() -> dict:
 
 
 def _expected_headers() -> dict:
-    """有 token → 带 `X-Lab-Token`；没有 → 空 dict（保持与升级前一致）。"""
-    tok = mcp_auth.read_token()
-    return {mcp_auth.HEADER: tok} if tok else {}
+    """合法 token → 带 `X-Lab-Token`；不可用 → fail-closed 抛错（不清空旧头）。"""
+    tok = mcp_auth.require_token()
+    return {mcp_auth.HEADER: tok}
 
 
 def _norm_headers(h) -> dict:
@@ -229,8 +229,9 @@ def apply(base: str, settle_tries: int = 8, settle_wait: float = 0.5) -> list[st
     ★ 下发之后**要等它落地再回读**：QwenPaw 的配置写入/重载不是瞬时的 ——
       实测（2026-10-16）PUT 返回 200、紧接着回读**还是旧值**，于是 `--apply` 自己报了
       "还有漂移"（假警报，看着像没生效）。等一会儿再读就对了。
-    ★ body 就是 `expected_client()` 整份（含 `headers`）—— 没有 token 时下发的是
-      `headers: {}`，**正好把回滚前的旧口令清掉**。别为了"少改一个字段"把它摘掉。
+    ★ body 就是 `expected_client()` 整份（含 `headers`）。token 不可用时
+      `expected_client()` 会在任何 HTTP 请求前抛错（fail-closed），
+      **不会下发 `headers: {}` 把 QwenPaw 的旧 header 清掉**。
     """
     exp_c, exp_p = expected_client(), expected_policy()
     done: list[str] = []
@@ -283,11 +284,17 @@ def main(argv: list[str] | None = None) -> int:
         try:
             for line in apply(args.base):
                 print("  ✅ " + line)
+        except mcp_auth.TokenUnavailable as exc:
+            print(f"  ❌ token 不可用（fail-closed）：{exc}")
+            return 2
         except (urllib.error.URLError, OSError, ValueError) as exc:
             print(f"  ❌ 下发失败：{type(exc).__name__}: {exc}")
             return 2
     try:
         bad = diff(args.base)
+    except mcp_auth.TokenUnavailable as exc:
+        print(f"❌ token 不可用（fail-closed）：{exc}")
+        return 2
     except (urllib.error.URLError, OSError, ValueError) as exc:
         print(f"❌ 连不上 QwenPaw（{args.base}）：{type(exc).__name__}: {exc}")
         return 2

@@ -20,21 +20,32 @@ from ..css import GRID_EMBED_CSS
 INSTRUMENT_ID = "neware_bts_214"
 
 
+def _group_hint(spec, rows) -> str:
+    """页副标题：分区页要说清“按什么分、每组多少路”。"""
+    if not spec.zones:
+        return f"按 {len(rows)} 个单元分组"
+    parts = [f"{label} {len(channels)} 路"
+             for (label, _), (_, channels) in zip(spec.zones, rows)]
+    return "按温度分区（" + " · ".join(parts) + "）"
+
+
 def _grid_config() -> dict:
     import paths
-    from instruments import groups, load_registry
+    from instruments import display_groups, load_registry
 
     registry = Path(paths.CONFIG_DIR) / "devices.json"
     specs = load_registry(registry)
     spec = next((s for s in specs if s.instrument_id == INSTRUMENT_ID), None)
     if spec is None:
         raise ValueError(f"设备注册表 {registry} 里没有 {INSTRUMENT_ID}")
+    rows = display_groups(spec)
     return {
         "instrument": INSTRUMENT_ID,
         "refreshMs": 2000,
         "control": False,
+        "groupHint": _group_hint(spec, rows),
         "groups": [{"name": name, "channels": list(channels)}
-                   for name, channels in groups(spec)],
+                   for name, channels in rows],
     }
 
 

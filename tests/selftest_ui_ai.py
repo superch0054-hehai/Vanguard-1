@@ -20,11 +20,19 @@ from pathlib import Path
 from _bootstrap import (ROOT, TEST_DIR, TMP, APP_DIR, SCRIPTS_DIR,
                         SCAFFOLD_DIR, MODEL_OPS_DIR, ASSETS_DIR, DONGHUA_DIR, LOGS_DIR)  # noqa: E402
 
-# 测试隔离：盒子上 ~/batterylab/.mcp_token 是真的（/mcp 要求 X-Lab-Token），
-# 但它不能影响测试里的 mcp_sync 断言（假 QwenPaw 没有 headers → 会误报漂移）。
+# 测试隔离：显式创建一份**临时 token**（不再用"文件不存在=fail-open"的旧夹具）。
 # 必须在 import console 之前设置：mcp_auth 在 import 时就算好 TOKEN_FILE。
-os.environ.setdefault("MCP_TOKEN_FILE",
-                      str(TEST_DIR / "_mcp_token_disabled"))
+# /mcp 请求都带这个测试头；假 QwenPaw 的注册也带同一测试头，不碰生产 config/token。
+_UI_AI_TEST_TOKEN = "ui-ai-test-token-0123456789abcdef"
+_UI_AI_TOKEN_DIR = Path(tempfile.mkdtemp(prefix="ui_ai_mcp_token_"))
+_UI_AI_TOKEN_PATH = _UI_AI_TOKEN_DIR / ".mcp_token"
+_UI_AI_TOKEN_PATH.write_text(_UI_AI_TEST_TOKEN + "\n", encoding="utf-8")
+os.environ["MCP_TOKEN_FILE"] = str(_UI_AI_TOKEN_PATH)
+# ★ 批次 7：写认证独立临时 token（真实 config 不碰；写请求带 X-Lab-Write-Token）。
+_UI_AI_WRITE_TOKEN = "ui-ai-write-token-0123456789abcdef"
+_UI_AI_WRITE_TOKEN_PATH = _UI_AI_TOKEN_DIR / ".console_write_token"
+_UI_AI_WRITE_TOKEN_PATH.write_text(_UI_AI_WRITE_TOKEN + "\n", encoding="utf-8")
+os.environ["WRITE_TOKEN_FILE"] = str(_UI_AI_WRITE_TOKEN_PATH)
 
 import console
 import grid_live
@@ -64,15 +72,11 @@ def _dark_blocks(css: str) -> str:
 def start_server(port: int, env: dict | None = None):
     # ★ 传**绝对路径**：真机上 --share-dir 就是绝对路径，而假入口脚本是被 bash 直接执行的，
     #   相对路径（且带反斜杠）在 Git-Bash 下找不到文件 —— 用绝对路径才与真机同形。
-    # ★ MCP token 隔离：盒子上 ~/batterylab/.mcp_token 是真的（/mcp 要求 X-Lab-Token），
-    #   测试进程若继承它，test_mcp_actions 的裸 POST 会 401。这里显式指向一个不存在的
-    #   临时文件 → 测试里的 console 不启用鉴权，和本地/盒子行为一致。
-    _disabled_token = (DATA / "_mcp_token_disabled").resolve()
-    try:
-        _disabled_token.unlink()
-    except FileNotFoundError:
-        pass
-    _env = {"MCP_TOKEN_FILE": str(_disabled_token)}
+    # ★ MCP token：显式临时 token（不再用不存在文件做 fail-open）；请求要带测试头。
+    _UI_AI_TOKEN_PATH.write_text(_UI_AI_TEST_TOKEN + "\n", encoding="utf-8")
+    _UI_AI_WRITE_TOKEN_PATH.write_text(_UI_AI_WRITE_TOKEN + "\n", encoding="utf-8")
+    _env = {"MCP_TOKEN_FILE": str(_UI_AI_TOKEN_PATH),
+            "WRITE_TOKEN_FILE": str(_UI_AI_WRITE_TOKEN_PATH)}
     _env.update(env or {})
     return subprocess.Popen(
         [sys.executable, str(APP_DIR / "console.py"), "--data-dir", str(DATA.resolve()),
@@ -185,7 +189,9 @@ def _killpg_quiet(pid: int, sig) -> None:
 
 def post(url: str) -> tuple[int, str]:
     """POST 一个小工具（起任务用；注意本文件里**只有**它会产生副作用）。"""
-    req = urllib.request.Request(url, method="POST", data=b"")
+    req = urllib.request.Request(
+        url, method="POST", data=b"",
+        headers={"X-Lab-Write-Token": _UI_AI_WRITE_TOKEN})
     try:
         with urllib.request.urlopen(req, timeout=20) as r:
             return r.status, r.read().decode("utf-8", "replace")
@@ -463,7 +469,8 @@ def test_routes() -> int:
             data=json.dumps({"channel": "27-188-10-6", "action": "light_on",
                              "confirm": True,
                              "confirmChannel": "27-188-10-6"}).encode("utf-8"),
-            headers={"Content-Type": "application/json"}, method="POST")
+            headers={"Content-Type": "application/json",
+                     "X-Lab-Write-Token": _UI_AI_WRITE_TOKEN}, method="POST")
         try:
             rctl = urllib.request.urlopen(ctl_req, timeout=5)
             c.ok(rctl.status in (400, 403), "★ 未使能时控制提交被拒", str(rctl.status))
@@ -493,7 +500,8 @@ def test_routes() -> int:
                 "confirmChannel": "27-188-10-7",
                 "stepFile": r"D:\Program Files\NEWARE\BTSClient80\StepManager\Template\a.xml",
                 "barcode": "HH-1"}).encode("utf-8"),
-            headers={"Content-Type": "application/json"}, method="POST")
+            headers={"Content-Type": "application/json",
+                     "X-Lab-Write-Token": _UI_AI_WRITE_TOKEN}, method="POST")
         try:
             rss = urllib.request.urlopen(ss_req, timeout=5)
             c.ok(rss.status in (400, 403), "★ 未使能时启动提交被拒", str(rss.status))
@@ -1164,7 +1172,7 @@ def test_dataset_page() -> int:
     src = DATA / f"channel={rec247['channel']}" / f"testid={rec247['testid']}"
 
     def _bucket(tid: int, mode: str) -> dict:
-        d = tmp_root / f"testid={tid}"
+        d = tmp_root / f"channel={rec247['channel']}" / f"testid={tid}"
         d.mkdir(parents=True)
         for n in ("detail.csv", "steps.csv"):
             if (src / n).exists():
@@ -1626,18 +1634,21 @@ def test_mcp_actions() -> int:
             c.ok(False, "控制台起不来"); return c.report()
         body = json.dumps({"jsonrpc": "2.0", "id": 9, "method": "tools/list"})
         rq = urllib.request.Request(base + "/mcp", data=body.encode(),
-                                    headers={"Content-Type": "application/json"}, method="POST")
+                                    headers={"Content-Type": "application/json",
+                                             "X-Lab-Token": _UI_AI_TEST_TOKEN}, method="POST")
         with urllib.request.urlopen(rq, timeout=20) as resp:
             got = json.loads(resp.read().decode("utf-8"))
             c.ok(resp.status == 200 and [t["name"] for t in got["result"]["tools"]] == M.tool_names(),
                  "★ POST /mcp 真能调到（这就是 agent 要连的地址）", str(got)[:80])
         rq2 = urllib.request.Request(base + "/mcp",
                                      data=json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}).encode(),
-                                     headers={"Content-Type": "application/json"}, method="POST")
+                                     headers={"Content-Type": "application/json",
+                                              "X-Lab-Token": _UI_AI_TEST_TOKEN}, method="POST")
         with urllib.request.urlopen(rq2, timeout=20) as resp2:
             c.ok(resp2.status == 202, "通知 → 202 且不回包", str(resp2.status))
         rq3 = urllib.request.Request(base + "/mcp", data="{ 这不是 JSON".encode("utf-8"),
-                                     headers={"Content-Type": "application/json"}, method="POST")
+                                     headers={"Content-Type": "application/json",
+                                              "X-Lab-Token": _UI_AI_TEST_TOKEN}, method="POST")
         try:
             with urllib.request.urlopen(rq3, timeout=20) as resp3:
                 code3 = resp3.status
@@ -1667,11 +1678,14 @@ def test_mcp_sync() -> int:
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
     import mcp_actions as M
     import mcp_sync as S
+    import mcp_auth as A
 
     state = {
         "client": {"key": S.CLIENT_KEY, "name": S.CLIENT_NAME, "description": "",
                    "enabled": True, "transport": "streamable_http", "url": S.DEFAULT_URL,
-                   "tools": M.tool_names(), "http_timeout": 20.0},
+                   "tools": M.tool_names(),
+                   "headers": {A.HEADER: _UI_AI_TEST_TOKEN},
+                   "http_timeout": 20.0},
         "policy": {"default_effect": "deny", "client_overrides": [],
                    "tool_defaults": M.policy_tool_defaults(), "tool_overrides": []},
     }
@@ -2277,7 +2291,8 @@ def test_ai_ask_route() -> int:
         req = urllib.request.Request(
             base + "/ai/sessions",
             data=json.dumps({"question": question}).encode("utf-8"),
-            headers={"Content-Type": "application/json"}, method="POST")
+            headers={"Content-Type": "application/json",
+                     "X-Lab-Write-Token": _UI_AI_WRITE_TOKEN}, method="POST")
         with urllib.request.urlopen(req, timeout=10) as resp:
             return json.loads(resp.read().decode("utf-8"))["sid"]
 
@@ -2349,9 +2364,11 @@ def test_ai_ask_route() -> int:
              "text": "本次 83.32%"},
             {"object": "response", "status": "completed"},
         ]
-        with urllib.request.urlopen(base + "/ai/ask?q=" + urllib.parse.quote("你是谁")
-                                    + "&sid=" + urllib.parse.quote(sid_a),
-                                    timeout=30) as r:
+        _ask_a = urllib.request.Request(
+            base + "/ai/ask?q=" + urllib.parse.quote("你是谁")
+            + "&sid=" + urllib.parse.quote(sid_a),
+            headers={"X-Lab-Write-Token": _UI_AI_WRITE_TOKEN})
+        with urllib.request.urlopen(_ask_a, timeout=30) as r:
             raw = r.read().decode("utf-8", "replace")
             c.ok(r.headers.get("Content-Type", "").startswith("text/event-stream"),
                  "★ /ai/ask 是 text/event-stream", r.headers.get("Content-Type"))
@@ -2488,9 +2505,11 @@ def test_ai_ask_route() -> int:
             {"object": "content", "type": "text", "delta": True, "text": "你好"},
             {"object": "response", "status": "completed"},
         ]
-        with urllib.request.urlopen(base + "/ai/ask?q=" + urllib.parse.quote("你好")
-                                    + "&sid=" + urllib.parse.quote(sid_b),
-                                    timeout=30) as rb:
+        _ask_b = urllib.request.Request(
+            base + "/ai/ask?q=" + urllib.parse.quote("你好")
+            + "&sid=" + urllib.parse.quote(sid_b),
+            headers={"X-Lab-Write-Token": _UI_AI_WRITE_TOKEN})
+        with urllib.request.urlopen(_ask_b, timeout=30) as rb:
             raw_b = rb.read().decode("utf-8", "replace")
         _done_b = json.loads(raw_b.split("event: done")[1].split("data: ", 1)[1].split(chr(10))[0])
         c.ok(_done_b.get("tools_used") == 0 and _done_b.get("no_tool_call") is True,
@@ -2524,8 +2543,10 @@ def test_ai_ask_route() -> int:
             {"object": "content", "type": "text", "delta": True, "text": "旧页面回答"},
             {"object": "response", "status": "completed"},
         ]
-        with urllib.request.urlopen(base + "/ai/ask?q=" + urllib.parse.quote("旧问题")
-                                    + "&sid=t1", timeout=30) as rl:
+        _ask_l = urllib.request.Request(
+            base + "/ai/ask?q=" + urllib.parse.quote("旧问题") + "&sid=t1",
+            headers={"X-Lab-Write-Token": _UI_AI_WRITE_TOKEN})
+        with urllib.request.urlopen(_ask_l, timeout=30) as rl:
             raw_l = rl.read().decode("utf-8", "replace")
         _done_l = json.loads(raw_l.split("event: done")[1].split("data: ", 1)[1].split(chr(10))[0])
         c.ok(_done_l.get("tools_used") == 1, "旧号这一轮也照常记账（tools_used=1）",
@@ -2545,8 +2566,10 @@ def test_ai_ask_route() -> int:
         try:
             if not wait_up("http://127.0.0.1:%d" % cport2):
                 c.ok(False, "第二个控制台起不来")
-            with urllib.request.urlopen("http://127.0.0.1:%d/ai/ask?q=x&sid=t2" % cport2,
-                                        timeout=30) as r2:
+            _ask_e = urllib.request.Request(
+                "http://127.0.0.1:%d/ai/ask?q=x&sid=t2" % cport2,
+                headers={"X-Lab-Write-Token": _UI_AI_WRITE_TOKEN})
+            with urllib.request.urlopen(_ask_e, timeout=30) as r2:
                 raw2 = r2.read().decode("utf-8", "replace")
         finally:
             proc2.terminate()
@@ -3744,19 +3767,21 @@ const out = {};
   h.ctx.aiConfirmRender({ ch_a: '10-1', ch_b: '10-2', ch_c: '10-3', ch_d: '10-4' }, true);
   out.confirm_same_again = { before: _w0, after: h.els.aiconfirm._writes };
 }
-{ /* ⑥ 语音输入：非安全上下文（HTTP 且不是本机）→ 不支持、话筒藏、提示露出 */
+{ /* ⑥ 语音输入：非安全上下文（HTTP 且不是本机）→ 话筒仍在但置灰，提示露出 */
   const h = boot([], {secure: false});
   out.rec_nonsecure = {
     supported: h.ctx.aiRecSupported(),
     mic_hidden: !!h.els.aimic.hidden,
+    mic_off: h.els.aimic.getAttribute('data-off'),
     hint_hidden: !!h.els.aimichint.hidden,
   };
 }
-{ /* ⑦ 安全上下文 → 话筒出现、提示藏起来，三个按钮都绑好了 */
+{ /* ⑦ 安全上下文 → 话筒可点、提示藏起来，三个按钮都绑好了 */
   const h = boot([], {secure: true});
   out.rec_secure = {
     supported: h.ctx.aiRecSupported(),
     mic_hidden: !!h.els.aimic.hidden,
+    mic_off: h.els.aimic.getAttribute('data-off'),
     hint_hidden: !!h.els.aimichint.hidden,
     mic_bound: typeof h.els.aimic.onclick === 'function',
     stop_bound: typeof h.els.airecstop.onclick === 'function',
@@ -4116,13 +4141,15 @@ def test_home_voice_input() -> int:
         c.ok(False, "★ 桩 DOM 里跑 home_js() 的语音输入不崩", str(exc))
         return c.report()
     _ns = o["rec_nonsecure"]
-    c.ok(_ns["supported"] is False and _ns["mic_hidden"] is True and _ns["hint_hidden"] is False,
-         "★★ 非安全上下文：aiRecSupported() 为假、话筒藏起来、提示露出来",
+    c.ok(_ns["supported"] is False and _ns["mic_hidden"] is False
+         and _ns["mic_off"] == "1" and _ns["hint_hidden"] is False,
+         "★★ 非安全上下文：aiRecSupported() 为假，话筒仍在但置灰，提示露出来",
          json.dumps(_ns, ensure_ascii=False))
     _sec = o["rec_secure"]
-    c.ok(_sec["supported"] is True and _sec["mic_hidden"] is False and _sec["hint_hidden"] is True
+    c.ok(_sec["supported"] is True and _sec["mic_hidden"] is False
+         and _sec["mic_off"] != "1" and _sec["hint_hidden"] is True
          and _sec["mic_bound"] and _sec["stop_bound"] and _sec["cancel_bound"],
-         "★ 安全上下文：话筒出现、提示藏起来、三个按钮都绑好",
+         "★ 安全上下文：话筒可点、提示藏起来、三个按钮都绑好",
          json.dumps(_sec, ensure_ascii=False))
     _a1, _a2, _a3 = o["rec_apply_empty"], o["rec_apply_append"], o["rec_apply_blank"]
     c.ok(_a1["value"] == "你好" and _a1["asked"] == 0,

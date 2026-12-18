@@ -81,7 +81,9 @@ CHAT_P2_CSS = """
 .rail-task:hover .rail-act{display:inline-block}
 /* rail 自身可滚：任务组变长时不把设备/数据集/报告顶出视口 */
 .ui-rail{overflow-y:auto}
-.qa-page{display:flex;flex-direction:column;min-height:calc(100vh - 190px)}
+/* 聊天列收窄居中：输入条不再横跨整个主区，消息阅读宽度也更舒服 */
+.qa-page{display:flex;flex-direction:column;min-height:calc(100vh - 190px);
+  width:100%;max-width:880px;margin:0 auto}
 .qa-page.new{justify-content:center}
 .qa-page.chat{justify-content:flex-start}
 .qa-new-empty{text-align:center}
@@ -93,15 +95,26 @@ CHAT_P2_CSS = """
   background:linear-gradient(90deg,var(--brand),var(--lake))}
 .qa-msgs{flex:1 1 auto;min-height:0;overflow:auto;text-align:left;padding:var(--sp-2) 0}
 .qa-head{font-size:var(--fs-sm);color:var(--mut);margin:var(--sp-1) 0 var(--sp-2)}
-.qa-composer{display:flex;align-items:flex-end;gap:var(--sp-2);
-  border:1px solid var(--glass-line);border-radius:var(--r-lg);padding:var(--sp-3);
-  background:linear-gradient(180deg,rgba(255,255,255,.93),rgba(242,249,255,.88));
-  backdrop-filter:blur(10px);margin-top:var(--sp-3);box-shadow:var(--shadow-2);
+.qa-composer{display:flex;align-items:center;gap:var(--sp-2);
+  border:1px solid var(--glass-line);border-radius:22px;padding:6px 8px 6px 10px;
+  background:linear-gradient(180deg,rgba(255,255,255,.95),rgba(242,249,255,.9));
+  backdrop-filter:blur(10px);margin-top:var(--sp-3);
+  box-shadow:0 12px 32px -22px rgba(11,58,105,.45),inset 0 1px 0 #fff;
   transition:border-color var(--dur-1),box-shadow var(--dur-1)}
 .qa-composer:focus-within{border-color:color-mix(in srgb,var(--brand) 60%,var(--line));
-  box-shadow:0 0 0 3px color-mix(in srgb,var(--brand) 13%,transparent),var(--shadow-2)}
-#aisend{border:1px solid #0a62c7;border-radius:var(--r-sm);color:#fff;
-  height:32px;min-width:34px;padding:0 var(--sp-3);cursor:pointer;
+  box-shadow:0 0 0 3px color-mix(in srgb,var(--brand) 13%,transparent),
+    0 12px 32px -22px rgba(11,58,105,.45),inset 0 1px 0 #fff}
+#aimic{width:34px;height:34px;border-radius:50%;display:grid;place-items:center;
+  color:var(--brand-2);flex:0 0 auto;padding:0;
+  background:color-mix(in srgb,var(--brand) 7%,transparent);
+  transition:background var(--dur-1),color var(--dur-1),opacity var(--dur-1)}
+#aimic:hover{background:color-mix(in srgb,var(--brand) 13%,transparent)}
+#aimic[data-off="1"]{opacity:.5;cursor:not-allowed;color:var(--mut);
+  background:color-mix(in srgb,var(--mut) 8%,transparent)}
+#aimic[data-off="1"]:hover{background:color-mix(in srgb,var(--mut) 8%,transparent)}
+#aisend{border:1px solid #0a62c7;border-radius:50%;color:#fff;
+  width:36px;height:36px;min-width:36px;padding:0;display:grid;place-items:center;
+  cursor:pointer;font-size:14px;line-height:1;
   background:linear-gradient(180deg,#2f8bef 0%,#0b6fd8 52%,#0a60c2 100%);
   box-shadow:0 6px 14px -8px rgba(11,111,216,.65),inset 0 1px 0 rgba(255,255,255,.35);
   transition:filter var(--dur-1),box-shadow var(--dur-1),transform 80ms}
@@ -113,7 +126,8 @@ CHAT_P2_CSS = """
 .qa-hint{font-size:var(--fs-label);color:var(--mut);text-align:right;
   margin:var(--sp-1) var(--sp-1) 0;white-space:nowrap}
 #aigq{flex:1;resize:none;border:0;outline:0;font:inherit;
-  line-height:var(--lh-ui);max-height:160px;background:transparent}
+  line-height:var(--lh-ui);max-height:160px;background:transparent;
+  padding:var(--sp-2) var(--sp-1);min-height:24px}
 /* 对话：用户是“按文本收缩”的气泡（靠右，最多半屏）；平台回复铺满宽度、不加气泡底 */
 .qa-msgs .aians{margin:var(--sp-2) 0;max-width:100%;padding:0;border-radius:0;
   background:transparent;font-size:var(--fs-body);line-height:1.7;white-space:pre-wrap}
@@ -568,7 +582,9 @@ function aiStateSet(st){
   var empty = document.getElementById('qa-empty');
   if (empty) empty.hidden = (st !== 'new');
   var mic = document.getElementById('aimic'), ctx = document.getElementById('aictx');
-  if (mic) mic.hidden = (st !== 'chat') || mic.hidden;
+  /* 话筒两态都显示：空状态也能用语音提问；能不能录由 aiRecHint() 置灰说明。
+     （旧逻辑在这里把空状态的话筒藏了 —— 用户 2026-12-11 问“语音输入按钮呢”。） */
+  if (mic) mic.hidden = false;
   if (ctx) ctx.hidden = (st !== 'chat');
 }
 function aiSessWhen(ts){
@@ -958,8 +974,15 @@ function aiRecHint(){
   if (s && !s.onclick) s.onclick = function(){ aiRecStop(); };
   if (c && !c.onclick) c.onclick = function(){ aiRecCancel(); };
   if (!b || !h) return;
-  if (aiRecSupported()){ b.hidden = false; h.hidden = true; }
-  else { b.hidden = true; h.hidden = false; }
+  /* ★ 话筒**始终可见**（它是入口，不能凭空消失）；录不了音时置灰 + 那句如实提示。
+     2026-12-11 用户反馈“语音输入按钮呢” —— 旧逻辑在不支持时把它整个藏掉，
+     入口没了，用户只能猜。 */
+  var ok = aiRecSupported();
+  b.hidden = false;
+  b.setAttribute('data-off', ok ? '' : '1');
+  b.setAttribute('aria-disabled', ok ? 'false' : 'true');
+  b.title = ok ? '语音输入' : '语音输入需要 HTTPS 或在本机打开';
+  h.hidden = ok;
 }
 /* ★ 只填，不发送；识别结果**替换**输入框 —— 连说几次不会叠成一串乱句。 */
 function aiRecApply(text){
@@ -998,7 +1021,12 @@ function aiRecClose(){
   var m = document.getElementById('airecmsg'); if (m) m.textContent = '';
 }
 function aiRecStart(){
-  if (!aiRecSupported()) return;
+  if (!aiRecSupported()){
+    /* 点了不可用：把“为什么”露出来，别让按钮像坏了 */
+    var h = document.getElementById('aimichint');
+    if (h) h.hidden = false;
+    return;
+  }
   var sheet = document.getElementById('airec'), msg = document.getElementById('airecmsg');
   if (sheet){ sheet.hidden = false; }
   if (msg){ msg.textContent = '正在申请麦克风…'; }

@@ -38,7 +38,7 @@ def render(root: Path, share_dir=None) -> bytes:
       <div class="aicards">{cards}</div></div>
   </div>
   <div class="qa-composer">
-    <button id="aimic" type="button" title="语音输入" aria-label="语音输入" hidden>
+    <button id="aimic" type="button" title="语音输入" aria-label="语音输入">
       <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor"
            stroke-width="2" stroke-linecap="round">
         <path d="M12 3a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3z"/>

@@ -76,6 +76,7 @@ class LiveAggregator:
         self._rows: dict[str, list[dict[str, Any]]] = {}
         self._published_at: dict[str, str | None] = {}
         self._connected: dict[str, bool] = {}
+        self._errors: dict[str, str] = {}
         self._order: list[str] = []
         self._loaded = False
         self._last_text: str | None = None
@@ -105,6 +106,7 @@ class LiveAggregator:
                         "rows": len(self._rows.get(instrument_id) or []),
                         "published_at": self._published_at.get(instrument_id),
                         "connected": bool(self._connected.get(instrument_id, False)),
+                        "error": self._errors.get(instrument_id, ""),
                         "activated": instrument_id in self._activated,
                     }
                     for instrument_id in self._order
@@ -137,7 +139,22 @@ class LiveAggregator:
             self._rows[instrument_id] = stored
             self._published_at[instrument_id] = stamp
             self._connected[instrument_id] = True
+            self._errors.pop(instrument_id, None)
             self._remember_locked(instrument_id)
+            self._write_locked()
+
+    def mark_disconnected(self, instrument_id: str, error: str = "") -> None:
+        """设备连不上时只改状态：保留最后一份行，标 `connected=false` + 原因。
+
+        ★ 不能删行/删 published_at：页面要能显示“最后一份是多少、什么时候”。
+        ★ 与 `publish()` 一样持锁同步写盘，返回即落盘。
+        """
+        instrument_id = str(instrument_id)
+        with self._lock:
+            self._ensure_loaded_locked()
+            self._remember_locked(instrument_id)
+            self._connected[instrument_id] = False
+            self._errors[instrument_id] = str(error or "")[:500]
             self._write_locked()
 
     # -- 内部 ---------------------------------------------------------------
@@ -183,6 +200,9 @@ class LiveAggregator:
             if isinstance(published_at, str) and published_at:
                 self._published_at[instrument_id] = published_at
             self._connected[instrument_id] = bool(block.get("connected", False))
+            error = block.get("error")
+            if isinstance(error, str) and error:
+                self._errors[instrument_id] = error[:500]
 
         # 记住原文：同样的内容再发布一次时不必重写（字节相等才跳过）。
         self._last_text = text
@@ -226,6 +246,7 @@ class LiveAggregator:
                 "rows": len(rows),
                 "published_at": self._published_at.get(instrument_id),
                 "connected": bool(self._connected.get(instrument_id, False)),
+                "error": self._errors.get(instrument_id, ""),
             })
         return {
             "schema_version": SCHEMA_VERSION_V2,

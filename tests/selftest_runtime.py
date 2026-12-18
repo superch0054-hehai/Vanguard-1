@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -88,6 +89,33 @@ class RuntimeTests(unittest.TestCase):
         rt.start()                      # 不许抛
         self.assertEqual(sorted(rt.adapters), ["good"])
         self.assertTrue(good.started)
+
+    def test_failed_device_retries_and_recovers(self) -> None:
+        """启动失败不再永久跳过：后台重试，BTS 恢复后自己接上。"""
+        calls: list[int] = []
+        good = StubAdapter()
+
+        def factory():
+            calls.append(1)
+            if len(calls) == 1:
+                raise RuntimeError("第一次连不上")
+            return good
+
+        rt = I.Runtime(data_dir=self.root, specs=[_spec("dev_retry")],
+                       logs_dir=self.logs, adapter_factory=factory)
+        rt.retry_interval = 0.05
+        try:
+            rt.start()
+            self.assertNotIn("dev_retry", rt.adapters)
+            deadline = time.monotonic() + 2.0
+            while "dev_retry" not in rt.adapters and time.monotonic() < deadline:
+                time.sleep(0.02)
+            self.assertIn("dev_retry", rt.adapters)
+            self.assertTrue(good.started)
+            self.assertGreaterEqual(len(calls), 2)
+        finally:
+            rt.stop()
+        self.assertTrue(good.stopped)
 
     def test_stop_clears_and_stops_every_adapter(self) -> None:
         a1 = StubAdapter()

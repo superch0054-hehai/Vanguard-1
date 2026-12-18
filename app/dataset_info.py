@@ -592,13 +592,13 @@ footer { display:flex; justify-content:space-between; gap:12px; flex-wrap:wrap;
 PAGE = """<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>BatteryLab 数据控制台</title><style>{css}</style></head>
+<title>电研智枢 数据控制台</title><style>{css}</style></head>
 <body>
 <div class="wm" aria-hidden="true"></div>
 <div class="wrap">{body}
 <footer>
   <span>河海大学 · 电池实验室</span>
-  <span>BatteryLab 控制台 v{ver} ｜ 只读界面</span>
+  <span>电研智枢 控制台 v{ver} ｜ 只读界面</span>
 </footer>
 </div></body></html>
 """
@@ -606,7 +606,7 @@ PAGE = """<!doctype html>
 def esc(v) -> str:
     return html.escape(str(v if v is not None else ""), quote=True)
 
-def brand(title: str = "BatteryLab 数据控制台",
+def brand(title: str = "电研智枢 数据控制台",
           sub: str = "河海大学 · 电池实验室") -> str:
     """旧外壳的页头：校徽 + 标题。校徽走 CSS 变量 --seal（整个页面只内嵌一份），不发额外请求。
 

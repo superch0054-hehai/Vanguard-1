@@ -47,6 +47,7 @@ PIPE_APISERVER = r"\\.\pipe\NewareBtsAPIServer"
 DEFAULT_TCP_PORT = 502
 DEFAULT_TIMEOUT = 30.0          # 协议规定单条命令最长 30 秒
 MAX_DOWNLOAD_COUNT = 1000       # download 单次最多 1000 条
+RESPONSE_HISTORY_LIMIT = 100    # 响应历史只保留最近 N 条（条数上限，不是字节上限）
 
 DEVTYPE_NAMES = {
     20: "BTS78", 21: "BTS79", 22: "BTS80", 23: "BTS81",
@@ -426,6 +427,8 @@ class NewareClient:
         resp = Response(cmd_el.text.strip() if cmd_el is not None and cmd_el.text else "?",
                         raw.decode("utf-8", "replace"), root)
         self.history.append(resp)
+        if len(self.history) > RESPONSE_HISTORY_LIMIT:
+            del self.history[:-RESPONSE_HISTORY_LIMIT]
         return resp
 
     def raw(self, body: str, timeout: float | None = None) -> Response:

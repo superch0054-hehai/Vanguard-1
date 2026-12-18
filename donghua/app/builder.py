@@ -150,6 +150,27 @@ def remote_hashes(rels, cfg):
 
 
 
+def _safe_dataset_out(datasets_dir, did):
+    """校验数据集 id 并返回限定在 datasets_dir 内的输出 JSON 路径。"""
+    if not isinstance(did, str) or not did:
+        raise ValueError("数据集 id 非法：不能为空")
+    if "\x00" in did:
+        raise ValueError("数据集 id 非法：包含 NUL 字符")
+    if Path(did).is_absolute() or os.path.isabs(did):
+        raise ValueError("数据集 id 非法：不能是绝对路径")
+    if "/" in did or "\\" in did:
+        raise ValueError("数据集 id 非法：不能包含路径分隔符")
+    if ".." in did:
+        raise ValueError("数据集 id 非法：不能包含 ..")
+    if Path(did).name != did:
+        raise ValueError("数据集 id 非法：必须是单个文件名")
+    base = Path(datasets_dir).resolve()
+    out = (base / (did + ".json")).resolve()
+    if out.parent != base:
+        raise ValueError("数据集 id 非法：目标路径不在数据集目录内")
+    return out
+
+
 def build(spec, catalog, cfg, datasets_dir, dry_run=True):
     roots = {t: (spec.get(t) or "").strip() for t in ("cv_root", "eis_root", "lsv_root")}
     files = []
@@ -186,6 +207,11 @@ def build(spec, catalog, cfg, datasets_dir, dry_run=True):
     if missing:
         raise ValueError("角色不完整：" + "；".join(m["label"] for m in missing))
 
+    name = spec.get("name") or "电化学表征数据集"
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    did = spec.get("id") or ("pbsf-" + stamp)
+    out = _safe_dataset_out(datasets_dir, did)
+
     sizes = {f["rel"]: f["size"] for f in files}
     known = _known_hashes(datasets_dir)
     hashes = {}
@@ -219,9 +245,6 @@ def build(spec, catalog, cfg, datasets_dir, dry_run=True):
             "size": h["size"],
         })
 
-    name = spec.get("name") or "电化学表征数据集"
-    stamp = time.strftime("%Y%m%d-%H%M%S")
-    did = spec.get("id") or ("pbsf-" + stamp)
     report = {
         "title": "钠离子电池醚类电解液 PBSF 添加剂电化学性能测试分析报告",
         "subtitle": "硬碳负极 CV / EIS / LSV 表征 · 基础电解液（STD）vs 1% PBSF",
@@ -260,7 +283,6 @@ def build(spec, catalog, cfg, datasets_dir, dry_run=True):
         "total_bytes": sum(f["size"] for f in files_out),
         "roots": roots,
     }
-    out = Path(datasets_dir) / (did + ".json")
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(profile, ensure_ascii=False, indent=1), encoding="utf-8")
     return profile

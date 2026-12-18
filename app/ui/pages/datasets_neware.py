@@ -37,6 +37,7 @@ def render(root: Path, share_dir=None) -> bytes:
     if rows_data:
         rows = []
         for rec in rows_data:
+            rec = {**rec, "soh": vm.soh_for(root, rec)}
             soh = rec.get("soh")
             retention = None
             if isinstance(soh, dict) and soh.get("available"):

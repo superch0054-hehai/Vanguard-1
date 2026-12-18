@@ -12,7 +12,8 @@ from . import components as c
 from .icons import icon
 from .tokens import TOKENS_CSS, UI_VERSION
 
-BRAND = "河海电池智能分析平台"
+BRAND = "电研智枢"
+BRAND_FULL = "电研智枢—基于多模态数据融合与AI Agent的电池智能平台"
 
 NAV_TREE = [
     {"key": "qa", "label": "任务列表", "href": "/neware", "icon": "chat"},
@@ -72,14 +73,15 @@ def topbar(active: str, root: Path) -> str:
     time_html = f'<span class="ui-data-time">数据 {c.esc(data_time)}</span>' if data_time else ""
     return f"""
 <header class="ui-topbar">
-  <a class="ui-brand" href="/neware" aria-label="回到平台首页">
-    <span class="ui-mark" aria-hidden="true">河</span>
+  <a class="ui-brand" href="/neware" aria-label="回到 电研智枢 首页" title="{c.esc(BRAND_FULL)}">
+    <span class="ui-mark" aria-hidden="true">电</span>
     <b>{c.esc(BRAND)}</b>
   </a>
   <span class="ui-grow"></span>
   <button class="ui-search" id="ui-search-open" type="button" aria-label="搜索或跳转">
     {icon("search", 15)}<span>搜索或跳转</span><kbd>/</kbd>
   </button>
+  <a class="ui-write" href="/write">写操作解锁</a>
   <span class="ui-service" title="{c.esc(text)}">
     <i class="ui-dot {c.esc(tone)}" aria-hidden="true"></i>
     <span>{c.esc(text)}</span>{time_html}
@@ -148,7 +150,7 @@ def search_dialog() -> str:
     entries = [
         ("任务列表", "/neware", "查新威和东华的数据与报告"),
         ("设备 · 新威", "/neware/devices/bts", "BTS 八通道"),
-        ("设备 · 新威 214", "/neware/devices/bts214", "BTS 80 通道 · 10 个单元"),
+        ("设备 · 新威 214", "/neware/devices/bts214", "BTS 80 通道 · 45 ℃ / 60 ℃ / 低温"),
         ("设备 · 东华", "/neware/devices/dh", "DH7006B 电化学表征"),
         ("数据集 · 新威 8 通道", "/neware/datasets/neware", "老设备 27-188-* 的采集数据"),
         ("数据集 · 新威 214", "/neware/datasets/neware214", "80 通道设备的归档数据（本期通常为空）"),
@@ -202,7 +204,7 @@ def page(root: Path, title: str, body: str, active: str,
 </div>
 <footer class="ui-foot">
   <span>河海大学 · 电池实验室</span>
-  <span>{c.esc(BRAND)}</span>
+  <span>{c.esc(BRAND_FULL)}</span>
 </footer>
 {search_dialog()}
 <div class="ui-toast" id="ui-toast" hidden role="status" aria-live="polite"></div>

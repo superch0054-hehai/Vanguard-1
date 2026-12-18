@@ -35,6 +35,9 @@ BAR = "=" * 66
 OUT = TMP / "collector_out"
 TESTID = "244"
 BARCODE = "D672035TAA112"
+# FakeTransport 的 download 节点经 parse_data 产出的字段（XML 属性首见序 + dbc）
+DETAIL_HEADER = ("seqid,stepid,cycleid,steptype,testtime,atime,"
+                 "volt,curr,cap,eng,CPU,dbc")
 
 
 # ---------------------------------------------------------------------------
@@ -307,6 +310,225 @@ def test_incremental(c: Checker) -> None:
     print(f"  （live 区结构：{d.parent}）")
 
 
+def test_append_header_guard(c: Checker) -> None:
+    """追加表头守卫：既有表头权威 / 新列拒绝 / 缺列补空 / 0 字节补表头 / 坏表头拒绝。"""
+    import contextlib
+    import io
+    import csv as _csv
+
+    root = OUT / "append_guard"
+    if root.exists():
+        shutil.rmtree(root)
+    root.mkdir(parents=True)
+
+    def read_csv(p: Path) -> tuple[list[str], list[dict]]:
+        with p.open(encoding="utf-8-sig", newline="") as fh:
+            rd = _csv.DictReader(fh)
+            rows = list(rd)
+            return list(rd.fieldnames or []), rows
+
+    def expect_value_error(fn):
+        try:
+            fn()
+        except ValueError as exc:
+            return exc
+        except Exception as exc:      # noqa: BLE001
+            return exc
+        return None
+
+    # ---- ① 新列拒绝：既有 seqid,cap,volt 表头，追加批含 newcol ----
+    p = root / "newcol" / "detail.csv"
+    p.parent.mkdir(parents=True)
+    before = b"seqid,cap,volt\n1,2,3\n"
+    p.write_bytes(before)
+    err = expect_value_error(lambda: C.Collector._append_rows(
+        [{"seqid": "4", "cap": "5", "volt": "6", "newcol": "x"}], p))
+    c.ok(isinstance(err, ValueError),
+         "★★ 既有表头遇新列 newcol → 抛 ValueError（不静默写新列）", repr(err))
+    msg = str(err) if err is not None else ""
+    c.ok("detail.csv" in msg and "newcol" in msg,
+         "★ 新列错误信息含文件名与新增列名", msg)
+    c.ok(str(p.parent) not in msg,
+         "★ 新列错误信息不含绝对路径", msg)
+    c.ok(p.read_bytes() == before,
+         "★★ 新列被拒绝后 detail.csv 字节不变（零写入）")
+
+    # ---- ② 列序打乱：行键序 volt,seqid,cap 必须按旧表头列名对齐 ----
+    p = root / "reorder" / "detail.csv"
+    p.parent.mkdir(parents=True)
+    hdr = b"\xef\xbb\xbfseqid,cap,volt\n1,2,3\n"
+    p.write_bytes(hdr)
+    n = C.Collector._append_rows([{"volt": "3.3", "seqid": "10", "cap": "2.2"}], p)
+    c.eq(n, 1, "列序打乱：追加 1 行返回 1")
+    raw = p.read_bytes()
+    c.ok(raw.startswith(hdr), "★★ 列序打乱：既有表头字节（含 BOM）不变")
+    c.eq(raw.count(b"\xef\xbb\xbf"), 1, "★ 列序打乱：追加后 BOM 仍只有一次")
+    fields, got = read_csv(p)
+    c.eq(fields, ["seqid", "cap", "volt"], "列序打乱：表头仍是 seqid,cap,volt")
+    c.eq(len(got), 2, "列序打乱：文件共 2 行数据")
+    c.eq(got[-1] if got else None,
+         {"seqid": "10", "cap": "2.2", "volt": "3.3"},
+         "★★ 列序打乱：按旧表头列名对齐，没有错位")
+
+    # ---- ③ 缺列兼容：行只有 seqid,cap → volt 按旧表头位置补空 ----
+    p = root / "missing" / "detail.csv"
+    p.parent.mkdir(parents=True)
+    before = b"seqid,cap,volt\n1,2,3\n"
+    p.write_bytes(before)
+    n = C.Collector._append_rows([{"seqid": "5", "cap": "6"}], p)
+    c.eq(n, 1, "缺列：追加 1 行返回 1")
+    raw = p.read_bytes()
+    c.ok(raw.startswith(before), "缺列：既有表头字节不变")
+    fields, got = read_csv(p)
+    c.eq(got[-1] if got else None,
+         {"seqid": "5", "cap": "6", "volt": ""},
+         "★★ 缺列：volt 按旧表头位置补空字符串（不挤占列）")
+
+    # ---- ④ 0 字节文件：补一次 BOM+表头再写数据 ----
+    p = root / "zero" / "detail.csv"
+    p.parent.mkdir(parents=True)
+    p.write_bytes(b"")
+    n = C.Collector._append_rows(
+        [{"seqid": "1", "cap": "2"}, {"volt": "9", "seqid": "3", "cap": "4"}], p)
+    c.eq(n, 2, "0 字节文件：追加 2 行返回 2")
+    raw = p.read_bytes()
+    first_line = raw.decode("utf-8-sig").splitlines()[:1]
+    c.ok(raw.startswith(b"\xef\xbb\xbf") and first_line == ["seqid,cap,volt"],
+         "★★ 0 字节 detail.csv 补写 BOM+表头（当前批键并集首见序）", str(first_line))
+    c.eq(raw.count(b"\xef\xbb\xbf"), 1, "0 字节补表头后 BOM 只出现一次")
+    fields, got = read_csv(p)
+    c.eq(fields, ["seqid", "cap", "volt"], "0 字节补表头：表头列正确")
+    c.eq(got, [{"seqid": "1", "cap": "2", "volt": ""},
+               {"seqid": "3", "cap": "4", "volt": "9"}],
+         "★★ 0 字节补表头：数据行按表头对齐可读回")
+
+    # ---- ⑤ 新文件 / 空行：新文件写一次表头；rows 为空不建/不改文件 ----
+    p = root / "fresh" / "detail.csv"
+    p.parent.mkdir(parents=True)
+    n = C.Collector._append_rows([{"seqid": "1", "cap": "2"}], p)
+    c.eq(n, 1, "新文件：追加 1 行返回 1")
+    raw = p.read_bytes()
+    first_line = raw.decode("utf-8-sig").splitlines()[:1]
+    c.ok(raw.startswith(b"\xef\xbb\xbf") and first_line == ["seqid,cap"],
+         "★ 新文件：写一次 BOM+表头", str(first_line))
+    c.eq(raw.count(b"\xef\xbb\xbf"), 1, "新文件：BOM 只出现一次")
+
+    p_empty = root / "empty_rows" / "detail.csv"
+    p_empty.parent.mkdir(parents=True)
+    n = C.Collector._append_rows([], p_empty)
+    c.eq(n, 0, "空行：返回 0")
+    c.ok(not p_empty.exists(), "★★ 空行：不创建文件")
+    p_zero = root / "empty_rows_zero" / "detail.csv"
+    p_zero.parent.mkdir(parents=True)
+    p_zero.write_bytes(b"")
+    n = C.Collector._append_rows([], p_zero)
+    c.eq(n, 0, "空行 + 0 字节：返回 0")
+    c.ok(p_zero.exists() and p_zero.stat().st_size == 0,
+         "★★ 空行：0 字节文件保持 0 字节（不补表头）")
+    p_keep = root / "empty_rows_keep" / "detail.csv"
+    p_keep.parent.mkdir(parents=True)
+    before_keep = b"seqid,cap\n1,2\n"
+    p_keep.write_bytes(before_keep)
+    n = C.Collector._append_rows([], p_keep)
+    c.eq(n, 0, "空行 + 已有文件：返回 0")
+    c.ok(p_keep.read_bytes() == before_keep, "★★ 空行：已有文件字节不变")
+
+    # ---- ⑥ 坏表头：重复列 / 空行 / Unicode 错 / CSV 解析错 → ValueError 且文件不变 ----
+    bad_cases = [
+        ("duplicate", b"seqid,cap,cap\n1,2,3\n", "重复列"),
+        ("blank", b"\n1,2,3\n", "空表头"),
+        ("badutf8", b"\xff\xfe,cap\n1,2\n", "Unicode 错"),
+        ("badcsv", b'"seqid,cap\n1,2\n', "CSV 解析错"),
+    ]
+    for name, content, what in bad_cases:
+        p = root / f"bad_{name}" / "detail.csv"
+        p.parent.mkdir(parents=True)
+        p.write_bytes(content)
+        err = expect_value_error(lambda p=p: C.Collector._append_rows(
+            [{"seqid": "1", "cap": "2", "volt": "3"}], p))
+        c.ok(isinstance(err, ValueError),
+             f"★★ 坏表头（{what}）→ 抛 ValueError", repr(err))
+        msg = str(err) if err is not None else ""
+        c.ok("detail.csv" in msg and str(p.parent) not in msg,
+             f"坏表头（{what}）：错误信息含文件名、不含绝对路径", msg)
+        c.ok(p.read_bytes() == content,
+             f"★★ 坏表头（{what}）：异常后文件字节不变（零写入）")
+
+    # ---- ⑦ 正常追加回归：表头字节/BOM 不变，逐列值 DictReader 读回正确 ----
+    p = root / "normal" / "detail.csv"
+    p.parent.mkdir(parents=True)
+    before = b"\xef\xbb\xbfseqid,cap,volt\n1,2,3\n"
+    p.write_bytes(before)
+    n = C.Collector._append_rows(
+        [{"seqid": "2", "cap": "3", "volt": "4"},
+         {"seqid": "3", "cap": "4", "volt": "5"}], p)
+    c.eq(n, 2, "正常追加：返回 2 行")
+    raw = p.read_bytes()
+    c.ok(raw.startswith(before), "★ 正常追加：表头首行字节不变")
+    c.eq(raw.count(b"\xef\xbb\xbf"), 1, "★ 正常追加：BOM 仍只有一次（不重复写）")
+    fields, got = read_csv(p)
+    c.eq(fields, ["seqid", "cap", "volt"], "正常追加：表头不变")
+    c.eq(got[-2:], [{"seqid": "2", "cap": "3", "volt": "4"},
+                    {"seqid": "3", "cap": "4", "volt": "5"}],
+         "★ 正常追加：逐列值可用 DictReader 读回")
+
+    p2 = root / "nobom" / "detail.csv"
+    p2.parent.mkdir(parents=True)
+    before2 = b"seqid,cap,volt\n1,2,3\n"
+    p2.write_bytes(before2)
+    n2 = C.Collector._append_rows([{"seqid": "4", "cap": "5", "volt": "6"}], p2)
+    c.eq(n2, 1, "无 BOM 既有文件：返回 1 行")
+    raw2 = p2.read_bytes()
+    c.ok(raw2.startswith(before2) and not raw2.startswith(b"\xef\xbb\xbf"),
+         "★★ 无 BOM 既有文件：表头字节不变且不额外加 BOM")
+    fields2, got2 = read_csv(p2)
+    c.eq(got2[-1] if got2 else None,
+         {"seqid": "4", "cap": "5", "volt": "6"},
+         "无 BOM 既有文件：追加行可读回")
+
+    # ---- ⑧ 集成：既有表头遇新列 → incremental_pass 返回 0，水位/steps/manifest 不变 ----
+    fake = FakeTransport()
+    fake.testid = "intnewcol"
+    fake.uploaded = 10
+    fake.detail_rows = 10
+    fake.complete = False
+    col = make_collector(fake)
+    bkt = col.bucket_dir(col.channels[0], "intnewcol")
+    if bkt.exists():
+        shutil.rmtree(bkt)
+    bkt.mkdir(parents=True)
+    detail_p = bkt / "detail.csv"
+    detail_before = b"seqid,cap,volt\n1,1,1\n2,2,2\n"
+    detail_p.write_bytes(detail_before)
+    steps_p = bkt / "steps.csv"
+    steps_before = b"seqid,cycleid\n1,1\n2,1\n"
+    steps_p.write_bytes(steps_before)
+    prog_before = json.dumps(
+        {"testid": "intnewcol", "rows_collected": 2, "last_seqid": 2,
+         "steps_rows": 2}, ensure_ascii=False)
+    (bkt / "progress.json").write_text(prog_before, encoding="utf-8")
+    mpath = col.manifest.path
+    manifest_before = mpath.read_bytes() if mpath.exists() else None
+
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        added = col.incremental_pass(col.channels)
+    out = buf.getvalue()
+    c.eq(added, 0, "★★ 集成：既有表头遇新列 → incremental_pass 返回 0")
+    c.ok(detail_p.read_bytes() == detail_before,
+         "★★ 集成：detail.csv 字节不变（零写入）")
+    c.ok(steps_p.read_bytes() == steps_before,
+         "★★ 集成：steps.csv 不变（未刷工步层）")
+    c.ok((bkt / "progress.json").read_text(encoding="utf-8") == prog_before,
+         "★★ 集成：progress.json 不变（水位未推进）")
+    c.ok((mpath.read_bytes() if mpath.exists() else None) == manifest_before,
+         "★★ 集成：manifest 不变（没记这一笔）")
+    c.ok("ERROR" in out and "detail.csv" in out and "dbc" in out,
+         "★ 集成：日志可见错误、文件名与新增列名", out)
+    c.ok(str(bkt) not in out, "★ 集成：日志错误信息不含绝对路径", out)
+    c.ok(not (bkt / "collector.lock").exists(), "★ 集成：失败后桶锁已释放")
+
+
 def test_bucket_invariant(c: Checker) -> None:
     """开工前的不变量：文件与水位必须是同一件事（10-2/264 的重复块就发生在这里）。"""
     import contextlib
@@ -482,7 +704,7 @@ def test_bucket_invariant(c: Checker) -> None:
     if bkt3.exists():
         shutil.rmtree(bkt3)
     bkt3.mkdir(parents=True)
-    (bkt3 / "detail.csv").write_text("seqid,cap\n", encoding="utf-8")   # 空明细（只有表头）
+    (bkt3 / "detail.csv").write_text(DETAIL_HEADER + "\n", encoding="utf-8")   # 空明细（只有表头）
     (bkt3 / "progress.json").write_text(json.dumps({"rows_collected": None}),
                                         encoding="utf-8")
     buf = io.StringIO()
@@ -557,7 +779,7 @@ def test_bucket_lock(c: Checker) -> None:
     if bkt.exists():
         shutil.rmtree(bkt)
     bkt.mkdir(parents=True)
-    (bkt / "detail.csv").write_text("seqid,cap\n1,1\n", encoding="utf-8")
+    (bkt / "detail.csv").write_text(DETAIL_HEADER + "\n1,1\n", encoding="utf-8")
     (bkt / "steps.csv").write_text("seqid,cycleid\n1,1\n", encoding="utf-8")
     (bkt / "progress.json").write_text(json.dumps(
         {"rows_collected": 1, "last_seqid": 1, "steps_rows": 1}), encoding="utf-8")
@@ -1254,6 +1476,12 @@ def main() -> int:
     print("⑰ 状态段先落盘（慢数值不拖状态变化）")
     print(BAR)
     test_status_segment_first(c)
+
+    print()
+    print(BAR)
+    print("⑱ 追加表头守卫（既有表头权威 / 新列拒绝 / 缺列补空 / 0 字节补表头 / 坏表头拒绝）")
+    print(BAR)
+    test_append_header_guard(c)
 
     print()
     print(BAR)

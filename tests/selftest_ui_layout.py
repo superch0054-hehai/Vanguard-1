@@ -36,6 +36,7 @@ def main() -> int:
           "整页只有一个 html/body")
     check('class="ui-topbar"' in page and 'class="ui-rail"' in page,
           "顶栏和侧栏都在")
+    check('href="/write"' in page, "顶栏有 /write 写操作解锁链接")
     for label in ("任务列表", "设备", "数据集", "报告"):
         check(f">{label}</span>" in page, f"导航包含 {label}")
     check('class="ui-nav on" href="/neware" aria-current="page"' in page,

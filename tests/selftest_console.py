@@ -10,12 +10,14 @@
     python selftest_console.py
 """
 
+import csv
 import json
 import re
 import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.parse
@@ -25,6 +27,13 @@ from _bootstrap import (ROOT, TEST_DIR, TMP, APP_DIR, SCRIPTS_DIR,
                         SCAFFOLD_DIR, MODEL_OPS_DIR, ASSETS_DIR, DONGHUA_DIR)  # noqa: E402
 
 import os                # ⑨ 段要拿本进程的 pid 当"活着的进程"用
+
+# ★ 批次 7：写接口认证用独立临时 token（必须在 import console 之前定型）。
+_WRITE_TOKEN_DIR = Path(tempfile.mkdtemp(prefix="console_write_token_", dir=TMP))
+WRITE_TOKEN_PATH = _WRITE_TOKEN_DIR / ".console_write_token"
+WRITE_TOKEN = "console-test-token-0123456789"
+WRITE_TOKEN_PATH.write_text(WRITE_TOKEN + "\n", encoding="utf-8")
+os.environ["WRITE_TOKEN_FILE"] = str(WRITE_TOKEN_PATH)
 
 import console
 import ui_ai      # 只为拿 BRAND：数据页已套新外壳，标题/页头用的是新品牌名
@@ -191,7 +200,8 @@ def post_json(url: str, body: bytes, ctype: str = "audio/wav",
       —— 「服务端抛裸异常、连接被断开」也是一种失败，必须被记成失败。
     """
     req = urllib.request.Request(url, data=body, method="POST",
-                                 headers={"Content-Type": ctype})
+                                 headers={"Content-Type": ctype,
+                                          "X-Lab-Write-Token": WRITE_TOKEN})
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
             raw = r.read().decode("utf-8", "replace")
@@ -216,6 +226,7 @@ def post_header_only(port: int, declared: int = 0, ctype: str = "audio/wav") -> 
     """
     with socket.create_connection(("127.0.0.1", port), timeout=20) as s:
         s.sendall((f"POST /ai/asr HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n"
+                   f"X-Lab-Write-Token: {WRITE_TOKEN}\r\n"
                    f"Content-Type: {ctype}\r\nContent-Length: {declared}\r\n"
                    "Connection: close\r\n\r\n").encode("ascii"))
         data = b""
@@ -232,6 +243,7 @@ def start_console(port: int, data: Path, share: Path,
                   env_extra: dict) -> subprocess.Popen:
     """起一个带指定环境变量的控制台（⑩ 段要切换"正常/没安装/会超时"）。"""
     env = dict(os.environ)
+    env.setdefault("WRITE_TOKEN_FILE", str(WRITE_TOKEN_PATH))
     env.update({k: str(v) for k, v in env_extra.items()})
     return subprocess.Popen(
         [sys.executable, str(APP_DIR / "console.py"), "--data-dir", str(data),
@@ -408,6 +420,113 @@ def test_asr_route(c: Checker) -> None:
         shutil.rmtree(root, ignore_errors=True)
 
 
+def test_export_csv_retention(c: Checker, base: str) -> None:
+    """⑪ 导出 CSV 的保持率必须与 cycle_series 同口径（基准第 4 圈）。"""
+    cycle_base = console.RETENTION_BASELINE_CYCLE
+    expected_header = [
+        "循环号", "充电容量(mAh)", "放电容量(mAh)",
+        "充电比容量(mAh/g)", "放电比容量(mAh/g)",
+        "库仑效率(%)", "能量效率(%)", "DCIR(mΩ)",
+        f"容量保持率(% 基准=第{cycle_base}圈)",
+    ]
+
+    def add_fixture(channel: str, testid: str, dis_mah: list[float],
+                    finished: bool) -> None:
+        d = DATA / f"channel={channel}" / f"testid={testid}"
+        d.mkdir(parents=True, exist_ok=True)
+        lines = ["startseqid,endseqid,stepid,cycleid,steptype,cap,eng,dcir"]
+        seq = 0
+        for i, dis_m in enumerate(dis_mah, 1):
+            seq += 1
+            lines.append(
+                f"{seq},{seq},1,{i},cc,{0.55 / 1000:.8f},0.0006,0")
+            seq += 1
+            lines.append(
+                f"{seq},{seq},2,{i},dc,{dis_m / 1000:.8f},0.00055,100")
+        (d / "steps.csv").write_text("\n".join(lines) + "\n", encoding="utf-8")
+        (d / "progress.json").write_text(
+            json.dumps({"finished": finished}), encoding="utf-8")
+        rec = {
+            "key": f"{channel}|{testid}", "channel": channel,
+            "devtype": 27, "devtype_name": "BTS85",
+            "devid": 199, "subdevid": 11, "chlid": 1,
+            "testid": str(testid), "barcode": f"D:export-{testid}",
+            "collected_at": "2026-12-16T00:00:00",
+            "upload_complete": True, "step_count": len(dis_mah) * 2,
+            "detail_count": 0, "dir": f"channel={channel}/testid={testid}",
+            "parser_version": "collector 1.0",
+            "soh": {"available": False},
+        }
+        with (DATA / "manifest.jsonl").open("a", encoding="utf-8") as f:
+            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+
+    def export_csv(channel: str, testid: str):
+        code, text = get(base + f"/export?channel={channel}&testid={testid}&what=csv")
+        raw = text.lstrip("\ufeff")
+        comments = [ln for ln in raw.splitlines() if ln.startswith("#")]
+        data_lines = [ln for ln in raw.splitlines()
+                      if ln.strip() and not ln.startswith("#")]
+        return code, text, comments, list(csv.reader(data_lines))
+
+    # ① 6 圈完成态：保持率基准第 4 圈，.4g
+    ch, tid = "27-199-11-1", "911"
+    add_fixture(ch, tid, [0.54, 0.53, 0.52, 0.51, 0.50, 0.49], True)
+    code, text, comments, table = export_csv(ch, tid)
+    c.ok(code == 200, "6 圈完成态导出 200", str(code))
+    c.ok(text.startswith("\ufeff"), "导出 CSV 仍带 BOM")
+    c.ok(any(f"第 {cycle_base} 圈放电容量" in ln for ln in comments)
+         and not any("第 1 圈放电容量" in ln for ln in comments),
+         "表头注释写第 4 圈基准（不再写第 1 圈）", " | ".join(comments[:5]))
+    header = table[0] if table else []
+    rows = table[1:] if table else []
+    c.ok(header == expected_header, "CSV 表头 9 列顺序不变且第 9 列基准=第4圈",
+         str(header))
+    c.ok([r[0] for r in rows] == ["1", "2", "3", "4", "5", "6"],
+         "6 圈完成态圈号为 1..6", str([r[0] for r in rows]))
+    c.ok(all(len(r) == 9 for r in rows),
+         "每行仍是 9 列", str([len(r) for r in rows]))
+    got = [r[8] for r in rows]
+    c.ok(got == ["105.9", "103.9", "102", "100", "98.04", "96.08"],
+         "6 圈保持率按第 4 圈基准且 .4g 输出", f"得到 {got}")
+
+    # ② 进行中 5 圈：第 4 圈=100，第 5 圈（进行中末圈）留空
+    ch, tid = "27-199-11-2", "912"
+    add_fixture(ch, tid, [0.52, 0.51, 0.50, 0.48, 0.10], False)
+    code, _text, _comments, table = export_csv(ch, tid)
+    c.ok(code == 200, "进行中 5 圈导出 200", str(code))
+    rows = table[1:] if table else []
+    c.ok([r[0] for r in rows] == ["1", "2", "3", "4", "5"],
+         "进行中 5 圈圈号为 1..5", str([r[0] for r in rows]))
+    by_cycle = {r[0]: r[8] for r in rows if len(r) >= 9}
+    c.ok(by_cycle.get("4") == "100", "进行中第 4 圈保持率=100",
+         str(by_cycle))
+    c.ok(by_cycle.get("5") == "", "进行中第 5 圈保持率留空", str(by_cycle))
+
+    # ③ 物理第 2 圈零放电：该行留空、圈号不压缩、第 4 圈=100
+    ch, tid = "27-199-11-3", "913"
+    add_fixture(ch, tid, [0.54, 0.0, 0.52, 0.51, 0.50], True)
+    code, _text, _comments, table = export_csv(ch, tid)
+    c.ok(code == 200, "物理第 2 圈零放电导出 200", str(code))
+    rows = table[1:] if table else []
+    c.ok([r[0] for r in rows] == ["1", "2", "3", "4", "5"],
+         "零放电圈不压缩物理圈号", str([r[0] for r in rows]))
+    by_cycle = {r[0]: r[8] for r in rows if len(r) >= 9}
+    c.ok(by_cycle.get("2") == "", "零放电的物理第 2 圈保持率留空",
+         str(by_cycle))
+    c.ok(by_cycle.get("4") == "100", "物理第 4 圈保持率=100", str(by_cycle))
+
+    # ④ 不足 4 圈：保持率全空
+    ch, tid = "27-199-11-4", "914"
+    add_fixture(ch, tid, [0.54, 0.53, 0.52], True)
+    code, _text, _comments, table = export_csv(ch, tid)
+    c.ok(code == 200, "不足 4 圈导出 200", str(code))
+    rows = table[1:] if table else []
+    c.ok([r[0] for r in rows] == ["1", "2", "3"],
+         "不足 4 圈圈号仍为 1..3", str([r[0] for r in rows]))
+    c.ok(all(len(r) >= 9 and r[8] == "" for r in rows),
+         "不足 4 圈保持率全空", str([r[8] for r in rows if len(r) >= 9]))
+
+
 def main() -> int:
     make_fake_data()
     make_fake_share()
@@ -417,7 +536,8 @@ def main() -> int:
     proc = subprocess.Popen(
         [sys.executable, str(APP_DIR / "console.py"), "--data-dir", str(DATA),
          "--share-dir", str(SHARE), "--port", str(port)],
-        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+        env=dict(os.environ, WRITE_TOKEN_FILE=str(WRITE_TOKEN_PATH)))
     try:
         # 等它起来
         up = False
@@ -630,8 +750,8 @@ def main() -> int:
         #   同一件事不该有两套入口/两套进度显示，它的职责已由 /ai → /ai/run 接管。
         #   那些元素（rlog/rbar/rpct/rPush/rTyping/rSetBar/rPoll）的等价断言已经
         #   在 selftest_ui_ai 里对 /ai/run 重建（⑪ 进度页 / ㉑ 数据页）。
-        c.ok('class="ui-mark"' in home2 and ">河<" in home2,
-             "新外壳品牌标记在", "ui-mark")
+        c.ok('class="ui-mark"' in home2 and ">电<" in home2,
+             "新外壳品牌标记在（电）", "ui-mark")
         c.ok('class="ui-topbar"' in home2 and 'class="ui-foot"' in home2,
              "新外壳顶栏与页脚在")
         c.ok("河海大学" in home2, "页头/页脚署了学校名")
@@ -673,6 +793,12 @@ def main() -> int:
         print("⑩ 语音输入：POST /ai/asr（WAV 校验 / 超时 / 临时文件清理）")
         print(BAR)
         test_asr_route(c)
+
+        print()
+        print(BAR)
+        print("⑪ ★ 导出 CSV 的保持率：与 cycle_series 同口径（基准第 4 圈）")
+        print(BAR)
+        test_export_csv_retention(c, base)
 
         print()
         print(BAR)

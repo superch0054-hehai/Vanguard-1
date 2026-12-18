@@ -54,13 +54,15 @@ class PipelineTest(unittest.TestCase):
         self.assertEqual(RP.platform_share_by_cycle(points, .1), RP.platform_share_by_cycle(raw, .1))
         self.assertEqual(F.dqdv_per_cycle(points, [1, 5]), F.dqdv_per_cycle(raw, [1, 5]))
 
-    def test_actual_page_agent_and_report_use_unified_reader(self):
+    def test_report_summary_and_snapshot_agent_match_unified_reader(self):
         root = GOLDEN.parent.parent
         channel = "27-188-10-4"
         rec = {"channel": channel, "testid": "266", "dir": str(GOLDEN)}
         expected = probe.soh_preview(F.load_steps(GOLDEN / "steps.csv"), probe.bucket_finished(GOLDEN))
+        from make_share import resolve_soh as share_resolve_soh
         with patch.object(N, "open_dataset", wraps=N.open_dataset) as opened:
             self.assertEqual(dataset_info.resolve_soh(root, rec), expected)
+            self.assertEqual(share_resolve_soh(rec, GOLDEN)[0], expected)
             result = mcp_actions.tool_cycle_metrics(root, {"dataset_id": "neware_bts_188:27-188-10-4:266"})
             self.assertFalse(result.is_error, result.text)
             self.assertEqual(result.meta["total_cycles"], expected["cycle_count"])
@@ -120,8 +122,10 @@ class PipelineTest(unittest.TestCase):
             with socket.socket() as sock:
                 sock.bind(("127.0.0.1", 0))
                 port = sock.getsockname()[1]
+            token_file = target / "mcp_token"
+            token_file.write_text("test-mcp-token", encoding="utf-8")
             env = {**os.environ, "BATTERYLAB_CONFIG_DIR": str(config),
-                   "MCP_TOKEN_FILE": str(target / "absent-token")}
+                   "MCP_TOKEN_FILE": str(token_file)}
             cmd = [sys.executable, str(APP_DIR / "console.py"), "--data-dir", str(root),
                    "--share-dir", str(target / "share"), "--port", str(port)]
             with (target / "console.log").open("w+") as log:
@@ -145,7 +149,8 @@ class PipelineTest(unittest.TestCase):
                         "jsonrpc": "2.0", "id": 1, "method": "tools/call",
                         "params": {"name": "lab_cycle_metrics", "arguments": {
                             "dataset_id": "neware_bts_188:27-188-10-4:266"}}}).encode(),
-                        headers={"Content-Type": "application/json"})
+                        headers={"Content-Type": "application/json",
+                                 "X-Lab-Token": "test-mcp-token"})
                     with urllib.request.urlopen(request, timeout=10) as response:
                         reply = json.load(response)
                     self.assertFalse(reply["result"].get("isError"), reply)

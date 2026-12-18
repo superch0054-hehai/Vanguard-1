@@ -52,7 +52,7 @@ BK="$RUNTIME_DIR/backups/deploy/_backup_${STAMP}_部署"
 T0=$SECONDS
 
 CHECK_ONLY=0
-RUN_TESTS=0
+RUN_TESTS=1
 SHARE_MODE=auto      # auto | yes | no
 DIRTY_OK=0
 for a in "$@"; do
@@ -81,17 +81,27 @@ TEST_FIXTURES_DATA="$(find tests/fixtures/dev_data -type f 2>/dev/null | sort)"
 # config/ 以前从不部署。devices.json 不含密钥，但盒子没有它就只能看到老 8 路。
 CONFIG_FILES="$(ls config/devices.json 2>/dev/null)"
 MAPPING_FILES="$(find config/mappings -maxdepth 1 -name '*.json' -type f 2>/dev/null | sort)"
-SCRIPTS="$(ls scripts/*.sh 2>/dev/null)"
+SCRIPTS="$(ls scripts/*.sh scripts/check_delivery.py 2>/dev/null)"
 ASSETS="$(ls assets/echarts.min.js assets/battery_grid_web.html 2>/dev/null)"
 # v2 整站前端：页面模块（app/ui/**/*.py）和静态资源（assets/ui/*）。
 APP_UI="$(find app/ui -name '*.py' 2>/dev/null | sort)"
 ASSETS_UI="$(find assets/ui -type f 2>/dev/null | sort)"
 ROOT_FILES="VERSION"
 SHARE_TOOLS_PY="app/probe.py app/figures.py app/figures_mpl.py app/report_pack.py app/report_build.py app/paths.py app/analysis_data.py app/measurement_contract.py app/normalized.py app/data_contract.py app/data_quality.py app/validate.py"
-# 报告脚本唯一出处 = scaffold；任务包/共享目录里的副本是构建产物，不算第二份。
-SINGLE_HOME_PY="compose_paragraphs.py render.py validate_paragraphs.py"
 # 共享报告工具使用离线标准读取；不复制设备连接与控制模块。
 SHARE_ADAPTERS="app/adapters/__init__.py app/adapters/base.py app/adapters/mapping.py app/adapters/neware_csv.py app/adapters/registry.py"
+# 递归实际上传的源目录/文件；清单同时用于核对，避免整目录 scp 留下未核对的深层文件。
+SCAFFOLD_FILES="$(find scaffold -type f ! -path '*/__pycache__/*' ! -name '*.pyc' 2>/dev/null | sort)"
+SCAFFOLD_PROMPT_FILES="$(find scaffold/提示词 -type f ! -path '*/__pycache__/*' ! -name '*.pyc' 2>/dev/null | sort)"
+DONGHUA_FILES="$(find donghua/app donghua/datasets donghua/samples -type f ! -path '*/__pycache__/*' ! -name '*.pyc' 2>/dev/null | sort
+printf '%s\n' donghua/requirements.txt donghua/config.report-pc.example.json)"
+DONGHUA_PIPELINE_FILES="$(find donghua/app/pipeline -type f ! -path '*/__pycache__/*' ! -name '*.pyc' 2>/dev/null | sort)"
+REQUIRED_FILES="VERSION tests/_bootstrap.py config/devices.json scripts/check_delivery.py
+assets/echarts.min.js assets/battery_grid_web.html $SHARE_TOOLS_PY $SHARE_ADAPTERS
+$MAPPING_FILES $TEST_FIXTURES_DATA scaffold/$ENTRY
+donghua/requirements.txt donghua/config.report-pc.example.json"
+# 报告脚本唯一出处 = scaffold；任务包/共享目录里的副本是构建产物，不算第二份。
+SINGLE_HOME_PY="compose_paragraphs.py render.py validate_paragraphs.py"
 
 die() { echo "❌ $*" >&2; exit 1; }
 step() { printf '\n── %s ── [%ss]\n' "$*" "$((SECONDS - T0))"; }
@@ -106,36 +116,39 @@ trap 'rm -rf "$TMP_D"' EXIT
 # 哈希表（纯 bash 比对，避免每文件起 awk/grep 子进程 —— Windows 上进程开销比计算还大）
 declare -A RH=() LH=() CHG_SET=()
 
-# ── 0. 本地自检（可选） ─────────────────────────────────────────────────────
-if [ "$RUN_TESTS" = "1" ]; then
+# ── 0. 本地自检（正式部署必须通过；--check 不跑） ────────────────────────────
+if [ "$CHECK_ONLY" = "0" ] && [ "$RUN_TESTS" = "1" ]; then
   step "0. 本地跑全套 selftest"
-  bad=0
-  for f in $TESTS; do
-    if python "$f" >/dev/null 2>&1; then printf "  ✅ %s\n" "$f"; else printf "  ❌ %s\n" "$f"; bad=1; fi
-  done
-  [ "$bad" = "0" ] || die "本地自检有红的，先修再部署"
+  bash scripts/check.sh || die "本地自检有红的，先修再部署"
 fi
 
 # ── 1. 清点 ─────────────────────────────────────────────────────────────────
 step "1. 清点要部署的文件"
 missing=""
-for f in $APP_PY $APP_ADAPTERS $APP_UI $TESTS $TEST_FIXTURES $TEST_FIXTURES_214 $TEST_FIXTURES_DATA $CONFIG_FILES $MAPPING_FILES $SCRIPTS $ASSETS $ASSETS_UI $ROOT_FILES; do [ -f "$f" ] || missing="$missing $f"; done
+for f in $REQUIRED_FILES; do [ -f "$f" ] || missing="$missing $f"; done
 [ -d scaffold ] || die "缺少 scaffold/"
 [ -d model_ops ] || die "缺少 model_ops/"
 [ -d donghua ] || die "缺少 donghua/"
-[ -z "$missing" ] || echo "  ⚠️ 本地缺少（跳过）：$missing"
+[ -z "$missing" ] || die "本地缺少必需文件：$missing"
+require_nonempty() { [ -n "$2" ] || die "必需清单为空：$1"; }
+require_nonempty "APP_PY" "$APP_PY"
+require_nonempty "APP_ADAPTERS" "$APP_ADAPTERS"
+require_nonempty "APP_UI" "$APP_UI"
+require_nonempty "TESTS" "$TESTS"
+require_nonempty "TEST_FIXTURES" "$TEST_FIXTURES"
+require_nonempty "TEST_FIXTURES_214" "$TEST_FIXTURES_214"
+require_nonempty "TEST_FIXTURES_DATA" "$TEST_FIXTURES_DATA"
+require_nonempty "MAPPING_FILES" "$MAPPING_FILES"
+require_nonempty "SHARE_ADAPTERS" "$SHARE_ADAPTERS"
+require_nonempty "SCRIPTS" "$SCRIPTS"
+require_nonempty "ASSETS" "$ASSETS"
+require_nonempty "ASSETS_UI" "$ASSETS_UI"
+require_nonempty "SCAFFOLD_FILES" "$SCAFFOLD_FILES"
+require_nonempty "SCAFFOLD_PROMPT_FILES" "$SCAFFOLD_PROMPT_FILES"
+require_nonempty "DONGHUA_FILES" "$DONGHUA_FILES"
+require_nonempty "DONGHUA_PIPELINE_FILES" "$DONGHUA_PIPELINE_FILES"
 
 ssh -o ConnectTimeout=12 "$BOX" true 2>/dev/null || die "连不上 $BOX（ssh 配好了吗）"
-
-# ── 1b. 本地 .sh 行尾符归一（LF） ───────────────────────────────────────────
-step "1b. 本地 .sh 行尾符归一（LF）"
-fixed=""
-for f in scripts/*.sh scaffold/*.sh model_ops/*.sh; do
-  [ -f "$f" ] || continue
-  if file "$f" | grep -q CRLF; then sed -i 's/\r$//' "$f"; fixed="$fixed $f"; fi
-done
-[ -n "$fixed" ] && echo "  🔧 已转 LF：$fixed" || echo "  ✅ 本地 .sh 都已是 LF"
-find app tests scripts scaffold model_ops donghua -name __pycache__ -type d -prune -exec rm -rf {} + 2>/dev/null || true
 
 lhash_all() {
   cut -f1 "$PAIRS" | sort -u | PYTHONUTF8=1 python -c '
@@ -181,8 +194,16 @@ build_pairs() {
   for f in $SHARE_ADAPTERS; do [ -f "$f" ] && printf '%s\t%s\t%s\n' "$f" "$TOOLS/adapters/${f##*/}" "报告工具/adapters/${f##*/}"; done
   for f in $MAPPING_FILES; do [ -f "$f" ] && printf '%s\t%s\t%s\n' "$f" "$TOOLS/mappings/${f##*/}" "报告工具/mappings/${f##*/}"; done
   for f in $SHARE_TOOLS_PY; do [ -f "$f" ] && printf '%s\t%s\t%s\n' "$f" "$TOOLS/${f##*/}" "报告工具/${f##*/}"; done
-  for f in scaffold/*; do [ -f "$f" ] && printf '%s\t%s\t%s\n' "$f" "$SCAFFOLD_DIR/${f##*/}" "scaffold/${f##*/}"; done
-  for f in scaffold/*; do [ -f "$f" ] && printf '%s\t%s\t%s\n' "$f" "$SHARE_SCAFFOLD/${f##*/}" "共享脚手架/${f##*/}"; done
+  for f in $SCAFFOLD_FILES; do
+    rel="${f#scaffold/}"
+    printf '%s\t%s\t%s\n' "$f" "$SCAFFOLD_DIR/$rel" "scaffold/$rel"
+    printf '%s\t%s\t%s\n' "$f" "$SHARE_SCAFFOLD/$rel" "共享脚手架/$rel"
+  done
+  for f in $DONGHUA_FILES; do
+    [ -f "$f" ] || continue
+    rel="${f#donghua/}"
+    printf '%s\t%s\t%s\n' "$f" "$DONGHUA_DIR/$rel" "donghua/$rel"
+  done
   for f in model_ops/*; do [ -f "$f" ] && printf '%s\t%s\t%s\n' "$f" "$OPS_DIR/${f##*/}" "model_ops/${f##*/}"; done
   [ -f "scaffold/$ENTRY" ] && printf '%s\t%s\t%s\n' "scaffold/$ENTRY" "$SHARE/$ENTRY" "共享根/$ENTRY"
 }
@@ -243,6 +264,16 @@ if [ "$CHECK_ONLY" = "1" ]; then
   exit "$fail"
 fi
 
+# ── 1b. 本地 .sh 行尾符归一（LF） ───────────────────────────────────────────
+step "1b. 本地 .sh 行尾符归一（LF）"
+fixed=""
+for f in scripts/*.sh scaffold/*.sh model_ops/*.sh; do
+  [ -f "$f" ] || continue
+  if file "$f" | grep -q CRLF; then sed -i 's/\r$//' "$f"; fixed="$fixed $f"; fi
+done
+[ -n "$fixed" ] && echo "  🔧 已转 LF：$fixed" || echo "  ✅ 本地 .sh 都已是 LF"
+find app tests scripts scaffold model_ops donghua -name __pycache__ -type d -prune -exec rm -rf {} + 2>/dev/null || true
+
 step "2b. 本次差异"
 compare_all 0
 n_diff=$?
@@ -267,30 +298,32 @@ fi
 # ── 4. 备份盒子上将被覆盖的文件 ────────────────────────────────────────────
 step "4. 备份盒子上将被覆盖的文件 → $BK"
 {
-  echo "mkdir -p '$BK/app' '$BK/app/ui' '$BK/app/adapters' '$BK/config' '$BK/config/mappings' '$BK/assets' '$BK/assets/ui' '$BK/tests' '$BK/tests/fixtures' '$BK/tests/fixtures/neware214' '$BK/tests/fixtures/dev_data' '$BK/scripts' '$BK/报告工具' '$BK/报告工具/adapters' '$BK/报告工具/mappings' '$BK/脚手架' '$BK/model_ops' '$BK/donghua' '$BK/legacy_flat'"
-  for f in $APP_PY; do echo "[ -f '$APP/$(basename "$f")' ] && cp -a '$APP/$(basename "$f")' '$BK/app/'"; done
-  for f in $TESTS; do echo "[ -f '$TESTS_DIR/$(basename "$f")' ] && cp -a '$TESTS_DIR/$(basename "$f")' '$BK/tests/'"; done
-  for f in $TEST_FIXTURES; do echo "[ -f '$TESTS_DIR/fixtures/$(basename "$f")' ] && cp -a '$TESTS_DIR/fixtures/$(basename "$f")' '$BK/tests/fixtures/'"; done
-  for f in $TEST_FIXTURES_214; do echo "[ -f '$TESTS_DIR/fixtures/neware214/$(basename "$f")' ] && cp -a '$TESTS_DIR/fixtures/neware214/$(basename "$f")' '$BK/tests/fixtures/neware214/'"; done
-  for f in $APP_ADAPTERS; do echo "[ -f '$APP/adapters/$(basename "$f")' ] && cp -a '$APP/adapters/$(basename "$f")' '$BK/app/adapters/'"; done
-  echo "[ -d '$TESTS_DIR/fixtures/dev_data' ] && cp -a '$TESTS_DIR/fixtures/dev_data/.' '$BK/tests/fixtures/dev_data/'"
-  for f in $CONFIG_FILES; do echo "[ -f '$CONFIG_DIR/$(basename "$f")' ] && cp -a '$CONFIG_DIR/$(basename "$f")' '$BK/config/'"; done
-  for f in $MAPPING_FILES; do echo "[ -f '$CONFIG_DIR/mappings/$(basename "$f")' ] && cp -a '$CONFIG_DIR/mappings/$(basename "$f")' '$BK/config/mappings/'"; done
-  for f in $SCRIPTS; do echo "[ -f '$SCRIPTS_DIR/$(basename "$f")' ] && cp -a '$SCRIPTS_DIR/$(basename "$f")' '$BK/scripts/'"; done
-  for f in $ASSETS; do echo "[ -f '$ASSETS_DIR/$(basename "$f")' ] && cp -a '$ASSETS_DIR/$(basename "$f")' '$BK/assets/'"; done
-  for f in $SHARE_TOOLS_PY; do echo "[ -f '$TOOLS/$(basename "$f")' ] && cp -a '$TOOLS/$(basename "$f")' '$BK/报告工具/'"; done
-  echo "[ -d '$TOOLS/adapters' ] && cp -a '$TOOLS/adapters/.' '$BK/报告工具/adapters/'"
-  echo "[ -d '$TOOLS/mappings' ] && cp -a '$TOOLS/mappings/.' '$BK/报告工具/mappings/'"
-  echo "[ -d '$SCAFFOLD_DIR' ] && cp -a '$SCAFFOLD_DIR/.' '$BK/脚手架/'"
-  echo "[ -d '$APP/ui' ] && cp -a '$APP/ui/.' '$BK/app/ui/'"
-  echo "[ -d '$ASSETS_DIR/ui' ] && cp -a '$ASSETS_DIR/ui/.' '$BK/assets/ui/'"
-  echo "[ -d '$OPS_DIR' ] && cp -a '$OPS_DIR/.' '$BK/model_ops/'"
-  echo "[ -d '$DONGHUA_DIR' ] && cp -a '$DONGHUA_DIR/.' '$BK/donghua/' 2>/dev/null || true"
-  for f in $ROOT_FILES; do echo "[ -f '$LAB/$f' ] && cp -a '$LAB/$f' '$BK/'"; done
-  echo "[ -f '$SHARE/$ENTRY' ] && cp -a '$SHARE/$ENTRY' '$BK/入口脚本.sh'"
+  echo 'backup_cp() { [ -e "$1" ] || return 0; cp -a "$1" "$2" || exit 1; }'
+  echo "mkdir -p '$BK/app' '$BK/app/ui' '$BK/app/adapters' '$BK/config' '$BK/config/mappings' '$BK/assets' '$BK/assets/ui' '$BK/tests' '$BK/tests/fixtures' '$BK/tests/fixtures/neware214' '$BK/tests/fixtures/dev_data' '$BK/scripts' '$BK/报告工具' '$BK/报告工具/adapters' '$BK/报告工具/mappings' '$BK/脚手架' '$BK/共享脚手架' '$BK/model_ops' '$BK/donghua' '$BK/legacy_flat'"
+  for f in $APP_PY; do echo "backup_cp '$APP/$(basename "$f")' '$BK/app/'"; done
+  for f in $TESTS; do echo "backup_cp '$TESTS_DIR/$(basename "$f")' '$BK/tests/'"; done
+  for f in $TEST_FIXTURES; do echo "backup_cp '$TESTS_DIR/fixtures/$(basename "$f")' '$BK/tests/fixtures/'"; done
+  for f in $TEST_FIXTURES_214; do echo "backup_cp '$TESTS_DIR/fixtures/neware214/$(basename "$f")' '$BK/tests/fixtures/neware214/'"; done
+  echo "backup_cp '$TESTS_DIR/fixtures/dev_data/.' '$BK/tests/fixtures/dev_data/'"
+  for f in $APP_ADAPTERS; do echo "backup_cp '$APP/adapters/$(basename "$f")' '$BK/app/adapters/'"; done
+  for f in $CONFIG_FILES; do echo "backup_cp '$CONFIG_DIR/$(basename "$f")' '$BK/config/'"; done
+  for f in $MAPPING_FILES; do echo "backup_cp '$CONFIG_DIR/mappings/$(basename "$f")' '$BK/config/mappings/'"; done
+  for f in $SCRIPTS; do echo "backup_cp '$SCRIPTS_DIR/$(basename "$f")' '$BK/scripts/'"; done
+  for f in $ASSETS; do echo "backup_cp '$ASSETS_DIR/$(basename "$f")' '$BK/assets/'"; done
+  for f in $SHARE_TOOLS_PY; do echo "backup_cp '$TOOLS/$(basename "$f")' '$BK/报告工具/'"; done
+  for f in $SHARE_ADAPTERS; do echo "backup_cp '$TOOLS/adapters/$(basename "$f")' '$BK/报告工具/adapters/'"; done
+  for f in $MAPPING_FILES; do echo "backup_cp '$TOOLS/mappings/$(basename "$f")' '$BK/报告工具/mappings/'"; done
+  echo "backup_cp '$SCAFFOLD_DIR/.' '$BK/脚手架/'"
+  echo "backup_cp '$SHARE_SCAFFOLD/.' '$BK/共享脚手架/'"
+  echo "backup_cp '$APP/ui/.' '$BK/app/ui/'"
+  echo "backup_cp '$ASSETS_DIR/ui/.' '$BK/assets/ui/'"
+  echo "backup_cp '$OPS_DIR/.' '$BK/model_ops/'"
+  echo "backup_cp '$DONGHUA_DIR/.' '$BK/donghua/'"
+  for f in $ROOT_FILES; do echo "backup_cp '$LAB/$f' '$BK/'"; done
+  echo "backup_cp '$SHARE/$ENTRY' '$BK/入口脚本.sh'"
   # 过渡期：旧扁平目录里的同名 .py/.sh 也留一份，回滚时不用找
-  echo "for f in '$LAB'/*.py '$LAB'/*.sh; do [ -f \"\$f\" ] && cp -a \"\$f\" '$BK/legacy_flat/'; done 2>/dev/null || true"
-} | ssh "$BOX" bash
+  echo "for f in '$LAB'/*.py '$LAB'/*.sh; do backup_cp \"\$f\" '$BK/legacy_flat/'; done"
+} | ssh "$BOX" bash || die "盒子上备份失败：$BK（不上传）"
 ssh "$BOX" "ls '$BK' 2>/dev/null | head -20" | sed 's/^/  /'
 
 # 备份轮转：只留最近 3 个

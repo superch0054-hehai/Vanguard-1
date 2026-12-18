@@ -450,6 +450,8 @@ def _cycle_error(status: str, message: str, dataset_ids: list[str] | None = None
         "no_steps": "这个数据集还没有工步层数据（steps.csv），暂时给不了逐圈指标。",
         "no_usable_cycles": f"这个数据集没有可用的放电圈：{message}。",
         "data_corrupt": f"这个数据集的工步层数据读不出来：{message}。",
+        "snapshot_busy": "这个数据集正在被采集器写入，暂时不能读取，请稍后重试。",
+        "data_unavailable": "这个数据集暂时无法读取（存储访问失败或文件不可读）。",
     }
     text = texts.get(status, f"逐圈指标查询失败：{message}。")
     meta = {"ok": False, "status": status,
@@ -518,8 +520,8 @@ def _drop_interior_cycle(rows: list[dict], baseline_cycle) -> bool:
 def tool_cycle_metrics(root: Path, args: dict | None = None) -> ToolResult:
     """一份数据集的逐圈指标（只读，`lab_cycle_metrics`）。
 
-    ★ 与页面/报告同一份读取函数：`dataset_info.resolve_dataset` → `figures.load_analysis_steps`
-      → `probe.bucket_finished` → `probe.soh_preview` + `probe.cycle_series`。
+    ★ 与页面/报告同一份读取函数：`dataset_info.resolve_dataset` → `dataset_access.open_snapshot`
+      → `probe.soh_preview` + `probe.cycle_series`。
       **不读 detail.csv，不出现任何文件路径**。
     ★ `meta.data_fingerprint = sha256(steps.csv 原始字节)`：两次调用的指纹不同，
       即说明桶被补写/重写（数字能钉到本次读取的字节）。
@@ -530,6 +532,7 @@ def tool_cycle_metrics(root: Path, args: dict | None = None) -> ToolResult:
     import figures
     import probe
     import dataset_info as console
+    import dataset_access
 
     if args is None:
         args = {}
@@ -566,8 +569,7 @@ def tool_cycle_metrics(root: Path, args: dict | None = None) -> ToolResult:
     if err:
         return _cycle_error("invalid_argument", err)
 
-    rec: dict | None = None
-    ddir: Path | None = None
+    run = None
     if dataset_id:
         parsed = data_contract.parse_dataset_id(dataset_id)
         if parsed is None:
@@ -576,8 +578,8 @@ def tool_cycle_metrics(root: Path, args: dict | None = None) -> ToolResult:
                 f"dataset_id 格式不对：{dataset_id!r}（应为 <instrument>:<channel>:<testid>）")
         if _collect_mode(parsed["instrument_id"]) == "none":
             return _instrument_not_collected(parsed["instrument_id"])
-        rec, ddir = console.resolve_dataset(root, dataset_id)
-        if ddir is None or not Path(ddir).is_dir():
+        run = dataset_access.resolve_run(root, dataset_id)
+        if run is None:
             return _cycle_error("dataset_not_found", dataset_id, [dataset_id])
     else:
         try:
@@ -600,27 +602,24 @@ def tool_cycle_metrics(root: Path, args: dict | None = None) -> ToolResult:
         parsed = data_contract.parse_dataset_id(dataset_id) or {}
         if _collect_mode(str(parsed.get("instrument_id") or "")) == "none":
             return _instrument_not_collected(str(parsed.get("instrument_id") or ""))
-        rec, ddir = console.resolve_dataset(root, dataset_id)
-        if ddir is None or not Path(ddir).is_dir():
+        run = dataset_access.resolve_run(root, dataset_id)
+        if run is None:
             return _cycle_error("dataset_not_found", dataset_id, [dataset_id])
 
-    sp = Path(ddir) / "steps.csv"
-    if not sp.exists() or not sp.is_file():
-        return _cycle_error("no_steps", "", [dataset_id])
     try:
-        fingerprint = hashlib.sha256(sp.read_bytes()).hexdigest()
-        steps = figures.load_analysis_steps(sp)
-    except (OSError, UnicodeDecodeError, csv.Error, ValueError) as exc:
-        return _cycle_error("data_corrupt", type(exc).__name__, [dataset_id])
-    if not steps:
-        return _cycle_error("no_steps", "", [dataset_id])
+        snapshot = dataset_access.open_snapshot(run)
+        metrics = dataset_access.snapshot_metrics(snapshot)
+    except dataset_access.DatasetAccessError as exc:
+        status = str(exc.status or "data_unavailable")
+        message = str(exc.message or "")
+        if status == "no_steps":
+            return _cycle_error("no_steps", "", [dataset_id])
+        return _cycle_error(status, message, [dataset_id])
 
-    try:
-        finished = probe.bucket_finished(ddir)
-        soh = probe.soh_preview(steps, finished=finished)
-        series = probe.cycle_series(steps, finished=finished)
-    except (OSError, ValueError, TypeError) as exc:
-        return _cycle_error("data_corrupt", type(exc).__name__, [dataset_id])
+    soh = metrics["soh"]
+    series = metrics["series"]
+    finished = metrics["finished"]
+    fingerprint = metrics["fingerprint"]
     if not series.get("available"):
         return _cycle_error(
             "no_usable_cycles",
@@ -668,7 +667,7 @@ def tool_cycle_metrics(root: Path, args: dict | None = None) -> ToolResult:
                       for k in range(remaining)}
         rows = [selected[i] for i in sorted(forced | set(picked))]
 
-    version = data_contract.dataset_version(rec) if isinstance(rec, dict) else ""
+    version = run.dataset_version if run is not None else ""
     warnings: list[str] = []
     if series.get("dropped_last_cycle") is not None:
         warnings.append(
@@ -694,11 +693,23 @@ def tool_cycle_metrics(root: Path, args: dict | None = None) -> ToolResult:
         lines += [_cycle_metric_line(c) for c in rows]
         return "\n".join(lines)
 
-    def _data() -> dict:
+    def _legacy_data() -> dict:
         return {"summary": soh, "cycles": rows,
                 "total": series.get("total"),
                 "dropped_last_cycle": series.get("dropped_last_cycle"),
                 "baseline_cycle": baseline_cycle}
+
+    def _data() -> dict:
+        out = _legacy_data()
+        out["run"] = run.public_dict()
+        out["snapshot"] = {
+            "snapshot_id": snapshot.snapshot_id,
+            "steps_sha256": snapshot.steps_sha256,
+            "progress_sha256": snapshot.progress_sha256,
+            "finished": finished,
+            "row_count": snapshot.row_count,
+        }
+        return out
 
     text = ""
     while True:
@@ -710,11 +721,8 @@ def tool_cycle_metrics(root: Path, args: dict | None = None) -> ToolResult:
                 "warnings": warnings}
         if version:
             meta["dataset_version"] = version
-        content = data_contract.content_version(rec) if isinstance(rec, dict) else ""
-        if content:
-            meta["content_version"] = content
         text = _render()
-        payload = {"meta": meta, "data": _data()}
+        payload = {"meta": meta, "data": _legacy_data()}
         text_ok = len(text.encode("utf-8")) <= _CYCLE_TEXT_MAX_BYTES
         struct_ok = len(json.dumps(payload, ensure_ascii=False).encode("utf-8")) \
             <= _CYCLE_STRUCT_MAX_BYTES

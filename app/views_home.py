@@ -8,12 +8,15 @@ from pathlib import Path
 from urllib.parse import quote
 
 import paths
-from figures import MASS_G, ce_never_healthy, cycles_of, load_analysis_steps as load_steps, sp_implausible
+import data_contract
+import dataset_access
+from soh_view import display_soh
+from figures import MASS_G, ce_never_healthy, cycles_of, sp_implausible
 from neware_client import STEPTYPE_NAMES
 from dataset_info import (
-    VERSION, esc, find_dataset_dirs, human_dur, human_qty, human_size,
-    latest_status_age, load_manifest, load_status, page, resolve_soh,
-    retention_caveat, steps_preview,
+    STEPS_PREVIEW_ROWS, VERSION, esc, find_dataset_dirs, human_dur, human_qty,
+    human_size, latest_status_age, load_manifest, load_status, page,
+    resolve_soh, retention_caveat,
 )
 from ui import layout as ui_layout
 from ui.shell import human_ts
@@ -64,7 +67,7 @@ def render_home(root: Path, share_dir: Path | None, msg: str = "") -> bytes:
     rows = []
     n_flagged = 0
     for r in recs:
-        soh = resolve_soh(root, r)
+        soh = display_soh(root, r)
         ret = soh.get("capacity_retention_pct")
         # ★ 2026-10-16 起基准圈是**第 4 圈**（用户拍板）：分子末圈 ÷ **第 4 圈**。
         #   没跑到第 4 圈就明确写"未到基准圈"，**不许**拿第 1 圈凑一个数出来。
@@ -185,6 +188,39 @@ def render_home(root: Path, share_dir: Path | None, msg: str = "") -> bytes:
     return ui_layout.page(root, "数据", body, "/neware/datasets/neware",
                           extra_css=DATA_CSS)
 
+DETAIL_ERROR_TITLE = "数据详情暂不可用"
+DETAIL_ERROR_TEXTS = {
+    "snapshot_busy": "数据集正在被采集器写入，请稍后重试。",
+    "data_unavailable": "数据集暂时无法读取，请稍后重试。",
+    "data_corrupt": "数据文件损坏或格式不正确，无法查看详情。",
+    "generic": "数据详情暂时无法使用，请稍后重试。",
+}
+_DETAIL_ERROR_BY_STATUS = {
+    "snapshot_busy": "snapshot_busy",
+    "data_unavailable": "data_unavailable",
+    "data_corrupt": "data_corrupt",
+}
+
+def _detail_error_kind(exc: BaseException) -> str:
+    if isinstance(exc, dataset_access.DatasetAccessError):
+        status = getattr(exc, "status", "")
+        return _DETAIL_ERROR_BY_STATUS.get(status, "generic")
+    return "generic"
+
+def _detail_error_page(root: Path, kind: str) -> bytes:
+    """详情页读取失败时的固定整页错误页（HTTP 200；不泄路径/异常/数据）。"""
+    key = kind if kind in DETAIL_ERROR_TEXTS else "generic"
+    msg = DETAIL_ERROR_TEXTS[key]
+    body = (
+        '<div class="banner">'
+        f'<h1>{DETAIL_ERROR_TITLE}</h1>'
+        f'<p>{esc(msg)}</p>'
+        '<p><a class="btn" href="/neware/datasets/neware">打开数据集页</a></p>'
+        '</div>'
+    )
+    return ui_layout.page(root, DETAIL_ERROR_TITLE, body,
+                          "/neware/datasets/neware", extra_css=DETAIL_CSS)
+
 def render_dataset(root: Path, rec: dict) -> bytes:
     """单颗电芯的详情页（从数据页那行的「查看」进来）。
 
@@ -197,10 +233,8 @@ def render_dataset(root: Path, rec: dict) -> bytes:
         ③ 返回改 ui.shell。
       ⚠ 旧外壳 page()/CSS/PAGE 仍留着 —— 404 与出错页还在用（本页 404 也走那边）。
     """
-    soh = resolve_soh(root, rec)
     ddir = find_dataset_dirs(root, rec)
-
-    outlier = retention_caveat(soh)
+    soh = rec.get("soh") if isinstance(rec.get("soh"), dict) else {}
 
     # 逐圈数据**先算一次**：下面指标表那两颗 ⚠ 要不要显示，取决于 sp_bad / ce_bad。
     # （踩过：在指标表里用了 ce_bad，而它要到后面的图表段才赋值 —— 详情页直接 500，
@@ -208,14 +242,40 @@ def render_dataset(root: Path, rec: dict) -> bytes:
     sp_bad = None       # 比容量超出合理量级时的最大值（质量假设用错了）
     ce_bad = None       # 整段测试的放电/充电容量比最大值（低于 50% = 电芯没在放电）
     cs: list[dict] = []
-    if ddir and (ddir / "steps.csv").exists():
+    steps: list[dict] = []
+    if ddir is not None:
         try:
-            cs = cycles_of(load_steps(ddir / "steps.csv"), mass_g=MASS_G)
+            dataset_id = data_contract.dataset_id_for_record(rec)
+            if not dataset_id:
+                return _detail_error_page(root, "data_unavailable")
+            run = dataset_access.resolve_run(root, dataset_id)
+            if run is None:
+                return _detail_error_page(root, "data_unavailable")
+            snapshot = dataset_access.open_snapshot(run)
+            metrics = dataset_access.snapshot_metrics(snapshot)
+            soh_value = metrics["soh"] if isinstance(metrics, dict) else None
+        except dataset_access.DatasetAccessError as exc:
+            if getattr(exc, "status", "") == "no_steps":
+                # 目录在但还没有有效工步层：按旧空图路径降级（缓存 soh、空 cs/steps）
+                soh = rec.get("soh") if isinstance(rec.get("soh"), dict) else {}
+            else:
+                return _detail_error_page(root, _detail_error_kind(exc))
         except Exception:
-            cs = []
+            return _detail_error_page(root, "generic")
+        else:
+            soh = soh_value if isinstance(soh_value, dict) else {}
+            try:
+                cs = cycles_of(snapshot.steps, mass_g=MASS_G)
+            except (OSError, ValueError, TypeError):
+                cs = []
+            except Exception:
+                return _detail_error_page(root, "generic")
+            steps = snapshot.steps[:STEPS_PREVIEW_ROWS]
         if cs:
             sp_bad = sp_implausible(cs)
             ce_bad = ce_never_healthy(cs)
+
+    outlier = retention_caveat(soh)
 
     metrics = []
     for key, label, unit in KEY_METRICS:
@@ -228,7 +288,6 @@ def render_dataset(root: Path, rec: dict) -> bytes:
         if v is not None:
             metrics.append(f"<tr><td>{esc(label)}</td><td><b>{esc(v)}{unit}</b></td></tr>")
 
-    steps = steps_preview(ddir) if ddir else []
     if steps:
         rows_html = []
         for i, r in enumerate(steps, 1):
