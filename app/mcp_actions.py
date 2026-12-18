@@ -70,6 +70,11 @@ def _dataset_meta_for_record(rec: dict) -> dict:
     version = data_contract.dataset_version(rec)
     if version:
         meta["dataset_version"] = version
+    # 内容版本（指纹优先）—— 与 dataset_version 并存，不替换：
+    # 前者是"数据是哪一版"，后者是"最后一次记录时间"，两者含义不同。
+    content = data_contract.content_version(rec)
+    if content:
+        meta["content_version"] = content
     return meta
 
 
@@ -515,8 +520,8 @@ def _drop_interior_cycle(rows: list[dict], baseline_cycle) -> bool:
 def tool_cycle_metrics(root: Path, args: dict | None = None) -> ToolResult:
     """一份数据集的逐圈指标（只读，`lab_cycle_metrics`）。
 
-    ★ 与页面/报告同一份读取函数：`dataset_info.resolve_dataset` → `figures.load_steps`
-      → `probe.bucket_finished` → `probe.soh_preview` + `probe.cycle_series`。
+    ★ 与页面/报告同一份读取函数：`dataset_info.resolve_dataset` → `dataset_access.open_snapshot`
+      → `probe.soh_preview` + `probe.cycle_series`。
       **不读 detail.csv，不出现任何文件路径**。
     ★ `meta.data_fingerprint = sha256(steps.csv 原始字节)`：两次调用的指纹不同，
       即说明桶被补写/重写（数字能钉到本次读取的字节）。

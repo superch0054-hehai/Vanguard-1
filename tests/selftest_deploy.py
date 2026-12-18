@@ -141,8 +141,12 @@ class Sandbox:
         _write(p / "VERSION", "test\n")
         _write(p / "app/main.py", "# app\n")
         _write(p / "app/adapters/adapter.py", "# adapter\n")
+        for name in ("__init__", "base", "mapping", "neware_csv", "registry"):
+            _write(p / f"app/adapters/{name}.py", f"# {name}\n")
         _write(p / "app/ui/page.py", "# page\n")
-        for name in ("probe", "figures", "figures_mpl", "report_pack", "report_build", "paths"):
+        for name in ("probe", "figures", "figures_mpl", "report_pack", "report_build", "paths",
+                     "analysis_data", "measurement_contract", "normalized", "data_contract",
+                     "data_quality", "validate"):
             _write(p / f"app/{name}.py", f"# {name}\n")
         _write(p / "tests/_bootstrap.py", "# bootstrap\n")
         _write(
@@ -155,7 +159,12 @@ class Sandbox:
         )
         _write(p / "tests/fixtures/sample.xml", "<data/>\n")
         _write(p / "tests/fixtures/neware214/sample.json", "{}\n")
+        _write(p / "tests/fixtures/dev_data/channel=27-188-10-4/testid=266/steps.csv", "steps\n")
+        _write(p / "tests/fixtures/dev_data/channel=27-188-10-4/testid=266/detail.csv", "detail\n")
+        _write(p / "tests/fixtures/dev_data/channel=27-188-10-4/testid=266/progress.json", "{}\n")
+        _write(p / "tests/fixtures/dev_data/manifest.jsonl", "{}\n")
         _write(p / "config/devices.json", "{}\n")
+        _write(p / "config/mappings/neware_bts.json", "{}\n")
         _write(p / "scripts/check_delivery.py", "# delivery\n")
         _write(
             p / "scripts/check.sh",
@@ -195,8 +204,12 @@ class Sandbox:
         for rel in self.project.glob("app/*.py"):
             r = rel.relative_to(self.project).as_posix()
             self._copy_to_remote(r, f"{lab}/app/{rel.name}")
-        for name in ("probe", "figures", "figures_mpl", "report_pack", "report_build", "paths"):
+        for name in ("probe", "figures", "figures_mpl", "report_pack", "report_build", "paths",
+                     "analysis_data", "measurement_contract", "normalized", "data_contract",
+                     "data_quality", "validate"):
             self._copy_to_remote(f"app/{name}.py", f"{share}/报告工具/{name}.py")
+        for name in ("__init__", "base", "mapping", "neware_csv", "registry"):
+            self._copy_to_remote(f"app/adapters/{name}.py", f"{share}/报告工具/adapters/{name}.py")
         for rel in self.project.glob("app/adapters/*.py"):
             r = rel.relative_to(self.project).as_posix()
             self._copy_to_remote(r, f"{lab}/app/adapters/{rel.name}")
@@ -214,7 +227,17 @@ class Sandbox:
             if rel.is_file():
                 self._copy_to_remote(rel.relative_to(self.project).as_posix(),
                                      f"{lab}/tests/fixtures/neware214/{rel.relative_to(self.project / 'tests/fixtures/neware214').as_posix()}")
+        for rel in self.project.glob("tests/fixtures/dev_data/**/*"):
+            if rel.is_file():
+                sub = rel.relative_to(self.project / "tests/fixtures/dev_data").as_posix()
+                self._copy_to_remote(rel.relative_to(self.project).as_posix(),
+                                     f"{lab}/tests/fixtures/dev_data/{sub}")
         self._copy_to_remote("config/devices.json", f"{lab}/config/devices.json")
+        for rel in self.project.glob("config/mappings/*.json"):
+            self._copy_to_remote(rel.relative_to(self.project).as_posix(),
+                                 f"{lab}/config/mappings/{rel.name}")
+            self._copy_to_remote(rel.relative_to(self.project).as_posix(),
+                                 f"{share}/报告工具/mappings/{rel.name}")
         for rel in self.project.glob("scripts/*.sh"):
             self._copy_to_remote(rel.relative_to(self.project).as_posix(), f"{lab}/scripts/{rel.name}")
         self._copy_to_remote("scripts/check_delivery.py", f"{lab}/scripts/check_delivery.py")

@@ -55,7 +55,7 @@ def make_fake_data() -> None:
                     n += 1
                     rows.append(
                         f"{n},{cyc * 2 + (1 if st == 'cc' else 2)},{cyc},{st},"
-                        f"{i * 1000},{cyc},{v0 + (v1 - v0) * i / 5:.4f},{cur},"
+                        f"{i * 1000},2026-10-01 00:00:00,{v0 + (v1 - v0) * i / 5:.4f},{cur},"
                         f"{cap0 * i / 5:.6f},{cap0 * i / 5 * 2.5:.6f},34.9,[]")
         (d / "detail.csv").write_text("\n".join(rows) + "\n", encoding="utf-8")
         (d / "progress.json").write_text(

@@ -11,7 +11,7 @@ from datetime import datetime
 from pathlib import Path
 
 import data_contract
-from figures import load_steps
+from figures import load_analysis_steps as load_steps
 from make_share import first_cycle_outlier_ratio
 from probe import RETENTION_BASELINE_CYCLE, bucket_finished, soh_preview
 

@@ -4890,9 +4890,9 @@ def _cycle_steps(cycles: int, *, start: float = 0.0010,
         dis = start - step * (i - 1)
         chg = dis * 1.01
         n = i * 2
-        lines.append(f"{n},{n},1,1,{i},dc,1000,2026-01-01 00:00:00,"
+        lines.append(f"{n},{n},{n},1,{i},dc,1000,2026-01-01 00:00:00,"
                      f"1,0,0,0,{dis!r},{dis * 2!r},{1000 + i},[]")
-        lines.append(f"{n + 1},{n + 1},2,2,{i},cc,1000,2026-01-01 00:01:00,"
+        lines.append(f"{n + 1},{n + 1},{n + 1},2,{i},cc,1000,2026-01-01 00:01:00,"
                      f"0,1,0,0,{chg!r},{chg * 2!r},0,[]")
     return "\n".join(lines) + "\n"
 

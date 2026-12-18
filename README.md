@@ -70,4 +70,8 @@ ssh ty1200 'cd ~/batterylab && bash scripts/dh_service.sh restart'
 - 看板快照：`runtime/data/grid_live.json`（运行时缓存，不是数据资产）
 - 日志：`runtime/logs/`；状态/租约：`runtime/state/`；备份：`runtime/backups/`
 
-口径、字段、单位与合并契约见 `AGENTS.md` 的「五之二、边端数据契约」。
+口径、字段、单位与合并契约见 [`docs/数据契约.md`](docs/数据契约.md)（唯一真相是 `app/data_contract.py`）。
+
+多源标准读取入口、字段和新增厂商示例见 [`docs/多源数据统一契约.md`](docs/多源数据统一契约.md)。
+
+统一数据接口 v1 已接入报告任务包与共享摘要，分析函数同时兼容标准字段与既有原始字段；页面、分析工作台和 Agent 逐圈指标经只读快照读取，口径已与标准读取对账一致。运行与字段规则见上面的多源数据契约；完整数据链路验收：`python3 tests/selftest_analysis_pipeline.py`（报告部分使用已有 matplotlib 环境）。
