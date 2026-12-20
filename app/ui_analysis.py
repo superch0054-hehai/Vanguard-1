@@ -12,7 +12,7 @@
   * 保持率基准圈 = `probe.RETENTION_BASELINE_CYCLE`（第 4 圈，单一出处）；
   * 数据读取统一走 `dataset_access` 只读快照（持锁各取一次 steps/progress，
     锁外算指标），同一份快照里的 finished 与指标一起决定末圈剔除和曲线区间；
-  * 圈数/容量一律现算（`cycles_of(snapshot.steps)` / 快照指标），**不读 manifest
+  * 圈数/容量一律现算（`cycles_of(snapshot.canonical_steps)` / 快照指标），**不读 manifest
     里缓存的圈数**（那是采集那一刻按当时代码算的，口径改过就过期；下拉框里也不写圈数）；
   * **不传 mass_g**：本页画放电容量（mAh）。比容量要活性物质质量，而质量是"人给"的
     信息（协议报文里没有这个字段），这一页不引入质量假设。
@@ -140,7 +140,7 @@ def read_dataset(root: Path, rec: dict) -> dict:
         fin = snapshot.finished
         try:
             # ★ 不传 mass_g：只画放电容量（mAh），不引入活性物质质量的假设。
-            cycles = cycles_of(snapshot.steps)
+            cycles = cycles_of(snapshot.canonical_steps)
         except (OSError, ValueError, TypeError):
             cycles = []          # 坏文件当"没有数据"，页面不许 500
 

@@ -265,7 +265,7 @@ def render_dataset(root: Path, rec: dict) -> bytes:
         else:
             soh = soh_value if isinstance(soh_value, dict) else {}
             try:
-                cs = cycles_of(snapshot.steps, mass_g=MASS_G)
+                cs = cycles_of(snapshot.canonical_steps, mass_g=MASS_G)
             except (OSError, ValueError, TypeError):
                 cs = []
             except Exception:

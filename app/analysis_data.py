@@ -42,8 +42,13 @@ def load_measurements(path: str | Path, table: str, **kwargs) -> list[dict]:
     if ds.kind != "cycler":
         raise ContractError(f"充放电分析不能处理 {ds.kind} 数据")
     rows = list(ds.iter_table(table))
+    require_capacity(rows, table)
+    return rows
+
+
+def require_capacity(rows: list[dict], table: str = "steps") -> None:
+    """标准读取和快照分析共用容量前提，不将缺失容量算成零。"""
     # 缺少容量不能退化成一条全零曲线；原始数据仍可通过标准入口读取。
     active = {"cc", "cv", "cccv", "pcccv", "cp", "cr", "pulse", "dc", "dv", "cccd", "dp", "dr"}
     if any(row["kind"] in active and row["capacity_ah"] is None for row in rows):
         raise ContractError(f"{table}: 缺少 capacity_ah，无法进行容量分析")
-    return rows

@@ -1267,8 +1267,8 @@ def test_resolve_run_and_metrics_contract(c: Checker) -> None:
         finally:
             probe.soh_preview = orig_soh
             probe.cycle_series = orig_series
-        c.ok(calls.get("soh") == (snap.steps, snap.finished)
-             and calls.get("series") == (snap.steps, snap.finished)
+        c.ok(calls.get("soh") == (snap.canonical_steps, snap.finished)
+             and calls.get("series") == (snap.canonical_steps, snap.finished)
              and out["soh"] == {"sentinel": "soh", "available": True}
              and out["series"] == {"sentinel": "series", "available": True}
              and out["finished"] == snap.finished

@@ -21,7 +21,12 @@ import json
 import os
 import time
 from dataclasses import dataclass, field
+from functools import cached_property
 from pathlib import Path
+
+from adapters.mapping import Mapping
+from adapters.registry import AdapterRegistry
+from measurement_contract import ContractError
 
 import data_contract
 import dataset_info
@@ -154,6 +159,24 @@ class DatasetSnapshot:
     snapshot_id: str
     lock_window_s: float = field(default=0.0)
 
+    @cached_property
+    def canonical_steps(self) -> list[dict]:
+        """分析消费者使用标准字段；原始 steps 继续供来源预览使用。
+
+        只转换本次捕获的行，不重新打开桶；映射在捕获时冻结。
+        """
+        from normalized import assign_step_cycles
+        try:
+            mapping = getattr(self, "_mapping", None)
+            if mapping is None:
+                mapping = AdapterRegistry().load_mapping("neware_bts")
+            source = AdapterRegistry().from_capture(mapping, {"steps": self.steps_bytes})
+            rows = list(source.iter_table("steps"))
+            assign_step_cycles(rows, mapping)
+            return rows
+        except (ValueError, TypeError, OSError) as exc:
+            raise DatasetAccessError("data_corrupt", type(exc).__name__) from exc
+
 
 _MISSING = object()
 _EXTRA = object()
@@ -163,10 +186,10 @@ def _sha256_hex(raw: bytes) -> str:
     return hashlib.sha256(raw).hexdigest()
 
 
-def _parse_steps_bytes(raw: bytes) -> list[dict]:
+def _parse_steps_bytes(raw: bytes, mapping: Mapping | None = None) -> list[dict]:
     """按 figures.load_steps 等价口径解析 steps 原始 bytes（锁外调用）。"""
     try:
-        text = raw.decode("utf-8-sig")
+        text = raw.decode(mapping.definition.get("encoding", "utf-8-sig") if mapping else "utf-8-sig")
     except UnicodeDecodeError as exc:
         raise DatasetAccessError("data_corrupt", type(exc).__name__) from exc
     if "\x00" in text:
@@ -174,7 +197,11 @@ def _parse_steps_bytes(raw: bytes) -> list[dict]:
     try:
         reader = csv.DictReader(
             io.StringIO(text, newline=""), strict=True,
+            delimiter=mapping.definition.get("delimiter", ",") if mapping else ",",
             restkey=_EXTRA, restval=_MISSING)
+        header = reader.fieldnames
+        if header and (len(header) != len(set(header)) or any(not h for h in header)):
+            raise DatasetAccessError("data_corrupt", "ContractError")
         out: list[dict] = []
         for row in reader:
             for key, value in row.items():
@@ -330,17 +357,23 @@ def _read_raw_once(path: Path) -> bytes | None:
             "data_unavailable", f"数据集暂时无法读取（{type(exc).__name__}）") from exc
 
 
-def open_snapshot(run: Run) -> DatasetSnapshot:
+def open_snapshot(run: Run, *, mapping: Mapping | str | Path | None = None) -> DatasetSnapshot:
     """按 collector.lock 协议捕获 steps/progress 原始字节并解析成快照。"""
     bucket = getattr(run, "_bucket_dir", None)
     if bucket is None:
         raise DatasetAccessError("data_unavailable", "数据集暂时无法读取（no_bucket）")
+    try:
+        selected = AdapterRegistry().load_mapping(mapping if mapping is not None else "neware_bts")
+        if selected.definition["kind"] != "cycler" or "steps" not in selected.definition["tables"]:
+            raise ContractError("工步快照需要 cycler.steps 映射")
+    except (ValueError, TypeError, OSError) as exc:
+        raise DatasetAccessError("data_corrupt", type(exc).__name__) from exc
     bucket = Path(bucket)
     lock_path = bucket / "collector.lock"
     own, stat_key = _acquire_lock(lock_path)
     window_start = time.perf_counter()
     try:
-        steps_raw = _read_raw_once(bucket / "steps.csv")
+        steps_raw = _read_raw_once(bucket / selected.definition["tables"]["steps"]["file"])
         progress_raw = _read_raw_once(bucket / "progress.json")
     finally:
         _release_lock(lock_path, own, stat_key)
@@ -350,13 +383,14 @@ def open_snapshot(run: Run) -> DatasetSnapshot:
     if steps_raw is None:
         raise DatasetAccessError("no_steps", "数据集还没有工步层数据")
     steps_sha256 = _sha256_hex(steps_raw)
-    steps = _parse_steps_bytes(steps_raw)
+    steps = (_parse_steps_bytes(steps_raw) if mapping is None
+             else _parse_steps_bytes(steps_raw, selected))
     if not steps:
         raise DatasetAccessError("no_steps", "数据集还没有工步层数据")
     row_count = len(steps)
     finished, progress_sha256 = _parse_progress_bytes(progress_raw, row_count)
     snapshot_id = _snapshot_id_for(steps_sha256, progress_sha256)
-    return DatasetSnapshot(
+    snapshot = DatasetSnapshot(
         run=run,
         steps_bytes=steps_raw,
         steps_sha256=steps_sha256,
@@ -369,13 +403,18 @@ def open_snapshot(run: Run) -> DatasetSnapshot:
         lock_window_s=lock_window_s,
     )
 
+    object.__setattr__(snapshot, "_mapping", selected)
+    return snapshot
+
 
 def snapshot_metrics(snapshot: DatasetSnapshot) -> dict:
     """只吃快照，原样调用 probe.soh_preview / cycle_series（同一 rows/finished）。"""
     import probe
+    from analysis_data import require_capacity
     try:
-        soh = probe.soh_preview(snapshot.steps, finished=snapshot.finished)
-        series = probe.cycle_series(snapshot.steps, finished=snapshot.finished)
+        require_capacity(snapshot.canonical_steps)
+        soh = probe.soh_preview(snapshot.canonical_steps, finished=snapshot.finished)
+        series = probe.cycle_series(snapshot.canonical_steps, finished=snapshot.finished)
     except (OSError, ValueError, TypeError) as exc:
         raise DatasetAccessError("data_corrupt", type(exc).__name__) from exc
     return {

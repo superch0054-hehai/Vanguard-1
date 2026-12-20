@@ -46,6 +46,16 @@ def _digest(value: Any) -> str:
                                     ensure_ascii=False).encode()).hexdigest()
 
 
+def assign_step_cycles(steps: list[dict], mapping: Mapping) -> list[int] | None:
+    """已标准化工步的分圈规则；文件和快照共用，保持既有算法。"""
+    if mapping.definition["kind"] != "cycler" or mapping.definition["cycle_rule"] != "step_sequence":
+        return []
+    indices = probe.cycle_index_of(steps)
+    for i, row in enumerate(steps):
+        row["cycle"] = indices[i] if indices else None
+    return indices
+
+
 class NormalizedDataset:
     def __init__(self, source: SourceAdapter, *, dataset_id: str | None = None,
                  subjects: dict[str, str | None] | None = None):
@@ -91,11 +101,9 @@ class NormalizedDataset:
                 raise ContractError(f"{path.name}: 数据在读取期间发生变化，请重新打开数据集")
 
     def _prepare_cycles(self) -> None:
-        indices = probe.cycle_index_of([{"steptype": r["kind"]} for r in self._steps])
+        indices = assign_step_cycles(self._steps, self.source.mapping)
         if not indices:
             self._notes.append("工步方向序列不足以可靠分圈；cycle 为 null，source_cycle 保留原值")
-        for i, row in enumerate(self._steps):
-            row["cycle"] = indices[i] if indices else None
         intervals = [r["start_seq"] is not None for r in self._steps]
         if any(intervals) and not all(intervals):
             raise ContractError("部分工步缺少定位区间，不能给明细分配绝对圈号")

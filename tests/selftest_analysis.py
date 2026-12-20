@@ -184,12 +184,12 @@ def _capture_call(fn):
 def _steps_text(cycles: int, *, chg_start: float = 0.00060,
                 chg_step: float = 0.000005, dis_start: float = 0.00055,
                 dis_step: float = 0.000010) -> str:
-    rows = ["cycleid,steptype,cap,eng,dcir"]
+    rows = ["cycleid,stepid,steptype,cap,eng,dcir"]
     for cyc in range(1, cycles + 1):
         chg = chg_start - cyc * chg_step
         dis = dis_start - cyc * dis_step
-        rows.append(f"{cyc},cc,{chg:.9f},{chg:.9f},0")
-        rows.append(f"{cyc},dc,{dis:.9f},{dis:.9f},{100 + cyc}")
+        rows.append(f"{cyc},1,cc,{chg:.9f},{chg:.9f},0")
+        rows.append(f"{cyc},2,dc,{dis:.9f},{dis:.9f},{100 + cyc}")
     return "\n".join(rows) + "\n"
 
 
@@ -662,8 +662,8 @@ def test_static() -> int:
          "★★ read_dataset 不再走 dataset_info 读盘 / 旧 bucket_finished / load_steps",
          f"legacy_calls={sorted(legacy_calls)}")
     c.ok("RETENTION_BASELINE_CYCLE" in src
-         and "cycles_of(snapshot.steps)" in src and "mass_g=" not in src,
-         "★ 基准圈仍单一出处；曲线按 snapshot.steps 现算且不传 mass_g")
+         and "cycles_of(snapshot.canonical_steps)" in src and "mass_g=" not in src,
+         "★ 基准圈仍单一出处；曲线按 snapshot.canonical_steps 现算且不传 mass_g")
     return c.report()
 
 

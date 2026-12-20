@@ -45,7 +45,7 @@ CH2 = "27-188-10-2"
 CH214 = "27-214-1-1"
 TID = "900"
 TID214 = "332"
-HEADER = "cycleid,steptype,cap,eng,dcir"
+HEADER = "cycleid,stepid,steptype,cap,eng,dcir"
 
 
 class Checker:
@@ -82,9 +82,9 @@ def make_steps(cycles: int = 5, *, last_dis: float | None = None,
     for i in range(1, cycles + 1):
         dis = dis_values[i - 1]
         chg = dis * 1.01
-        lines.append(f"{i},cc,{chg!r},{chg * 2!r},0")
+        lines.append(f"{i},1,cc,{chg!r},{chg * 2!r},0")
         if not charge_only:
-            lines.append(f"{i},dc,{dis!r},{dis * 2!r},{1000 + i}")
+            lines.append(f"{i},2,dc,{dis!r},{dis * 2!r},{1000 + i}")
     return ("\n".join(lines) + "\n").encode("utf-8")
 
 

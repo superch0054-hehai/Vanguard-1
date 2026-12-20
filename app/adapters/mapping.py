@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 import hashlib
+import io
 import json
 import math
 from pathlib import Path
@@ -89,6 +90,30 @@ class Mapping:
     @property
     def id(self) -> str:
         return self.definition["id"]
+
+    def validate_header(self, table: str, header: list[str] | None) -> None:
+        if not header or len(header) != len(set(header)) or any(not h for h in header):
+            raise ContractError(f"{table}: 表头为空或重复")
+        required = {rule["source"] for target, rule in self.definition["tables"][table]["columns"].items()
+                    if TABLES[table][target].required and not (table == "steps" and target == "step_index")}
+        if self.definition["kind"] == "cycler" and self.definition["cycle_rule"] == "source":
+            required.add(self.definition["tables"][table]["columns"]["source_cycle"]["source"])
+        if not required <= set(header):
+            raise ContractError(f"{table}: 缺少来源列 {required - set(header)}")
+
+    def convert_rows(self, table: str, rows) -> Iterator[dict[str, Any]]:
+        """文件读取与已捕获快照共用的映射；不访问来源路径。"""
+        for ordinal, raw in enumerate(rows, 1):
+            if ordinal == 1:
+                self.validate_header(table, list(raw))
+            if None in raw or any(v is None for v in raw.values()):
+                raise ContractError("数据行列数与表头不符")
+            result = self.convert(table, raw, ordinal)
+            if self.definition["current_sign"] == "charge_negative":
+                for key in ("current_a", "start_current_a", "end_current_a"):
+                    if result.get(key) is not None:
+                        result[key] = -result[key]
+            yield result
 
     def convert(self, table: str, raw: dict[str, Any], ordinal: int) -> dict[str, Any]:
         spec = self.definition["tables"][table]
@@ -266,20 +291,30 @@ class MappingAdapter:
                 reader = csv.DictReader(fh, delimiter=mapping.definition.get("delimiter", ","))
                 self._validate_header(table, reader.fieldnames)
 
+    @classmethod
+    def from_capture(cls, mapping: Mapping, tables: dict[str, bytes]):
+        """从已捕获字节建立 CSV 适配器，转换期间不访问来源目录。"""
+        adapter = cls.__new__(cls)
+        adapter.root = Path(".")
+        adapter.mapping = mapping
+        adapter.kind = mapping.definition["kind"]
+        adapter._files = {table: Path(mapping.definition["tables"][table]["file"])
+                          for table in tables}
+        adapter._captured = {adapter._files[table]: raw for table, raw in tables.items()}
+        return adapter
+
     def _reader(self, path: Path):
-        return path.open("r", encoding=self.mapping.definition.get("encoding", "utf-8-sig"), newline="")
+        encoding = self.mapping.definition.get("encoding", "utf-8-sig")
+        if hasattr(self, "_captured"):
+            return io.StringIO(self._captured[path].decode(encoding), newline="")
+        return path.open("r", encoding=encoding, newline="")
 
     def _validate_header(self, table: str, header: list[str] | None) -> None:
-        if not header or len(header) != len(set(header)) or any(not h for h in header):
-            raise ContractError(f"{table}: 表头为空或重复")
-        required = {rule["source"] for target, rule in self.mapping.definition["tables"][table]["columns"].items()
-                    if TABLES[table][target].required and not (table == "steps" and target == "step_index")}
-        if self.kind == "cycler" and self.mapping.definition["cycle_rule"] == "source":
-            required.add(self.mapping.definition["tables"][table]["columns"]["source_cycle"]["source"])
-        if not required <= set(header):
-            raise ContractError(f"{table}: 缺少来源列 {required - set(header)}")
+        self.mapping.validate_header(table, header)
 
     def source_files(self) -> dict[str, Path]:
+        if hasattr(self, "_captured"):
+            return dict(self._files)
         return {table: self.root / spec["file"]
                 for table, spec in self.mapping.definition["tables"].items()
                 if (self.root / spec["file"]).is_file()}
@@ -292,17 +327,9 @@ class MappingAdapter:
             raise UnsupportedTable(f"{self.mapping.id}: 未提供 {table}")
         path = self._files[table]
         with self._reader(path) as fh:
-            reader = csv.DictReader(fh, delimiter=self.mapping.definition.get("delimiter", ","))
+            reader = csv.DictReader(fh, delimiter=self.mapping.definition.get("delimiter", ","), strict=True)
             self._validate_header(table, reader.fieldnames)
-            for ordinal, raw in enumerate(reader, 1):
-                try:
-                    if None in raw or any(v is None for v in raw.values()):
-                        raise ContractError("数据行列数与表头不符")
-                    result = self.mapping.convert(table, raw, ordinal)
-                    if self.mapping.definition["current_sign"] == "charge_negative":
-                        for key in ("current_a", "start_current_a", "end_current_a"):
-                            if result.get(key) is not None:
-                                result[key] = -result[key]
-                    yield result
-                except (ContractError, ValueError) as exc:
-                    raise ContractError(f"{path.name}:{reader.line_num} [{self.mapping.id}] {exc}") from exc
+            try:
+                yield from self.mapping.convert_rows(table, reader)
+            except (ContractError, ValueError, csv.Error) as exc:
+                raise ContractError(f"{path.name}:{reader.line_num} [{self.mapping.id}] {exc}") from exc

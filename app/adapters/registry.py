@@ -32,6 +32,26 @@ class AdapterRegistry:
             raise ContractError(f"未注册适配器 {name!r}")
         return self._factories[name](root, mapping)
 
+    def load_mapping(self, mapping: Mapping | str | Path) -> Mapping:
+        """显式映射解析，不读取来源文件；快照捕获可复用。"""
+        if isinstance(mapping, Mapping):
+            return Mapping.from_dict(mapping.definition)
+        path = Path(mapping)
+        if not path.is_file():
+            if path.name != str(mapping) or path.name in (".", ".."):
+                raise ContractError(f"映射不存在: {mapping}")
+            path = self.mapping_dir / (str(mapping) + ".json")
+        return Mapping.load(path)
+
+    def from_capture(self, mapping: Mapping, tables: dict[str, bytes]) -> SourceAdapter:
+        """注册适配器须显式支持字节捕获；不回退为普通 CSV。"""
+        name = mapping.definition["adapter"]
+        factory = self._factories.get(name)
+        capture = getattr(factory, "from_capture", None)
+        if capture is None:
+            raise ContractError(f"适配器 {name!r} 不支持快照输入")
+        return capture(mapping, tables)
+
     def resolve(self, root: Path, mapping: Mapping | str | Path | None = None, *,
                 table: str | None = None) -> SourceAdapter:
         root = Path(root)
@@ -45,15 +65,7 @@ class AdapterRegistry:
             return candidate
 
         if mapping is not None:
-            if not isinstance(mapping, Mapping):
-                path = Path(mapping)
-                if not path.is_file():
-                    # 名称查找也不得逃出映射目录。
-                    if path.name != str(mapping) or path.name in (".", ".."):
-                        raise ContractError(f"映射不存在: {mapping}")
-                    path = self.mapping_dir / (str(mapping) + ".json")
-                mapping = Mapping.load(path)
-            return self._create(root, select(mapping))
+            return self._create(root, select(self.load_mapping(mapping)))
         candidates = []
         for path in sorted(self.mapping_dir.glob("*.json")):
             candidate = Mapping.load(path)  # 坏配置不可当作“未找到”忽略。

@@ -23,7 +23,6 @@
 """
 from __future__ import annotations
 
-import csv
 import statistics
 import time
 from dataclasses import dataclass, field
@@ -31,6 +30,7 @@ from pathlib import Path
 from typing import Any
 
 import probe
+from analysis_data import load_measurements
 
 RETENTION_LOW_PCT = 50.0       # 保持率低于这个值 → 建议暂停
 RETENTION_MIN_CYCLES = 5       # 少于这个圈数不判（基准圈是第 4 圈）
@@ -61,14 +61,13 @@ def _f(value: Any) -> float | None:
 
 
 def _steptype(row: dict[str, Any]) -> str:
-    return str(row.get("steptype") or "").strip().lower()
+    return str(row.get("kind") or "").strip().lower()
 
 
 def _load_steps(path: Path) -> list[dict[str, Any]]:
     try:
-        with path.open("r", encoding="utf-8-sig", newline="") as fh:
-            return list(csv.DictReader(fh))
-    except OSError:
+        return load_measurements(path, "steps")
+    except (OSError, ValueError):
         return []
 
 
@@ -78,7 +77,7 @@ def _mean_discharge_ma(block: list[dict[str, Any]]) -> float | None:
     for row in block:
         if _steptype(row) not in probe.DISCHARGING_STEPTYPES:
             continue
-        cur = _f(row.get("startcurr"))
+        cur = _f(row.get("start_current_a"))
         if cur is not None:
             vals.append(abs(cur) * 1000.0)
     return sum(vals) / len(vals) if vals else None
@@ -125,8 +124,8 @@ def build_context(ddir: Path, finished_hint: bool | None = None) -> Context:
     buckets: dict[tuple[str, str], list[float]] = {}
     for row in steps:
         stype = _steptype(row)
-        sid = str(row.get("stepid") or "")
-        ms = _f(row.get("steptime"))
+        sid = str(row.get("step") or "")
+        ms = _f(row.get("duration_ms"))
         if stype and sid and ms and ms > 0:
             buckets.setdefault((stype, sid), []).append(ms / 1000.0)
     ctx.step_seconds = {key: statistics.median(vals)

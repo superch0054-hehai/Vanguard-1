@@ -12,7 +12,7 @@
   4. 旧读盘入口全部隔离、快照四入口各一次、cycles_of 失败降级/generic；
   5. 错误页矩阵（直接函数 + 真实 HTTP）：busy/unavailable/corrupt/generic、
      ID 空/resolve_run None、无目录/no_steps 兼容、no_steps+锁 busy 优先；
-  6. 静态 AST：快照四入口、cycles_of(snapshot.steps, mass_g=MASS_G)、
+  6. 静态 AST：快照四入口、cycles_of(snapshot.canonical_steps, mass_g=MASS_G)、
      无旧读取调用、成功页 DETAIL_CSS 结构保留。
 另含真实 244 golden 的详情页关键内容（576 圈 / 77.5 / 无 300 截断 / 无锁残留）。
 """
@@ -602,7 +602,7 @@ def test_t1_old_readers_isolated(c: Checker) -> None:
         c.ok(not (bucket / "collector.lock").exists(),
              "T1-4 旧入口抛错循环后无锁残留")
 
-        # 单次 render_dataset 的快照四入口各 1 次；cycles_of 吃到 snapshot.steps
+        # 单次 render_dataset 的快照四入口各 1 次；cycles_of 吃到 snapshot.canonical_steps
         seen = {"cycles": 0, "steps_len": None, "mass_g": None}
         orig_cycles = views_home.cycles_of
         snap_holder = {}
@@ -630,8 +630,8 @@ def test_t1_old_readers_isolated(c: Checker) -> None:
              str(calls))
         c.ok(seen["cycles"] == 1 and seen["mass_g"] == figures.MASS_G
              and "snapshot" in snap_holder
-             and seen.get("steps") is snap_holder["snapshot"].steps,
-             "T1-4 ★ cycles_of 只调用 1 次且参数是 snapshot.steps / mass_g=MASS_G",
+             and seen.get("steps") is snap_holder["snapshot"].canonical_steps,
+             "T1-4 ★ cycles_of 只调用 1 次且参数是 snapshot.canonical_steps / mass_g=MASS_G",
              f"cycles={seen['cycles']} mass_g={seen['mass_g']}")
         c.ok("<h1>数据集详情</h1>" in html and _main_option(html) is not None,
              "T1-4 快照调用后成功页仍带图表")
@@ -1013,8 +1013,8 @@ def test_static_ast(c: Checker) -> None:
     if cycles_calls:
         cc = cycles_calls[0]
         c.ok(bool(cc.args) and isinstance(cc.args[0], ast.Attribute)
-             and chain(cc.args[0]) == "snapshot.steps",
-             "R5-6 cycles_of 第一个参数是 snapshot.steps")
+             and chain(cc.args[0]) == "snapshot.canonical_steps",
+             "R5-6 cycles_of 第一个参数是 snapshot.canonical_steps")
         c.ok(any(kw.arg == "mass_g" and chain(kw.value) == "MASS_G"
                  for kw in cc.keywords),
              "R5-6 cycles_of 保留 mass_g=MASS_G")

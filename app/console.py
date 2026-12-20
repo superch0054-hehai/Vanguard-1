@@ -377,7 +377,7 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         try:
-            cs = cycles_of(snapshot.steps, mass_g=MASS_G)
+            cs = cycles_of(snapshot.canonical_steps, mass_g=MASS_G)
             if not cs:
                 self._send(no_cycles_page, 404)
                 return
