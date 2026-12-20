@@ -166,7 +166,10 @@ class PipelineTest(unittest.TestCase):
                         process.wait(timeout=5)
 
     def test_report_cli_from_actual_standalone_deploy_manifest(self):
-        script = (ROOT / "部署.sh").read_text()
+        deploy_script = ROOT / "部署.sh"
+        if not deploy_script.is_file():
+            self.skipTest("盒子上按约定不带 部署.sh；独立部署包清单检查只在本地仓库跑")
+        script = deploy_script.read_text()
         def files(name):
             return re.search(r'^' + name + r'="([^"\n]+)"', script, re.M).group(1).split()
         with tempfile.TemporaryDirectory() as temp:
