@@ -7,7 +7,7 @@
 #   bash 模型切换.sh status   看容器 + 12345 端口当前服务模型
 set -u
 
-IMG='harbor.iluvatar.com.cn:10443/saas/mr-bi150-4.4.0-x86-ubuntu20.04-py3.10-poc-vllm-omni:v1.1.1'
+IMG='harbor.iluvatar.com.cn:10443/saas/mr-bi150-5.0.1-x86-ubuntu24.04-py3.12-poc-vllm:0.31.0.qwen4-202612100002'
 PORT=12345
 JERRY=/home/admin/jerry
 LAB=/home/admin/batterylab
@@ -41,9 +41,14 @@ run_ctr() {
   docker inspect "$IMG" >/dev/null 2>&1 || { say "❌ 本地没有镜像 $IMG（先 docker load）"; return 1; }
   stop_ctr
   docker run -d --name "$NAME" --network host --privileged \
-    -v /dev:/dev -v "$JERRY:$JERRY" -v "$LAB:$LAB" \
+    -v /dev:/dev \
+    -v /usr/local/corex/lib64/libcuda.so.1:/usr/local/corex/lib64/libcuda.so.1:ro \
+    -v /usr/local/corex/lib64/libcuda.so:/usr/local/corex/lib64/libcuda.so:ro \
+    -v /usr/local/corex/lib64/libixml.so:/usr/local/corex/lib64/libixml.so:ro \
+    -v /usr/local/corex/bin/ixsmi:/usr/local/corex/bin/ixsmi:ro \
+    -v "$JERRY:$JERRY" -v "$LAB:$LAB" \
     --shm-size=16g \
-    --restart=always "$IMG" /bin/bash "$script" >/dev/null
+    --restart=always --entrypoint bash "$IMG" "$script" >/dev/null
   wait_model
 }
 

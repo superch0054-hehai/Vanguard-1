@@ -43,9 +43,7 @@
 set -u
 D35=/home/admin/jerry/Qwen3.6-35B-A3B-W4A8
 
-export VLLM_ENFORCE_CUDA_GRAPH=1
-export VLLM_KV_DISABLE_CROSS_GROUP_SHARE=1
-export VLLM_W8A8_MOE_USE_W4A8=1     # ★ 文档：W4A8 模型专用（2026-10-13 补上）
+# 新镜像 vllm 0.31.0 不再使用旧的 4.4.0 三个环境变量（已确认可正常加载 Qwen3.6）。
 
 exec python3 -m vllm.entrypoints.openai.api_server \
   --model "$D35" \
@@ -61,4 +59,5 @@ exec python3 -m vllm.entrypoints.openai.api_server \
   --enable-chunked-prefill \
   --enable-auto-tool-choice \
   --tool-call-parser qwen3_coder \
+  --reasoning-parser qwen3 \
   -tp 1

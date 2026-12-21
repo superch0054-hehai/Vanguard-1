@@ -9,7 +9,7 @@
 |---|---|
 | 在服务的模型 | **`Qwen3.6-35B-A3B-W4A8`**（容器 `qwen36`） |
 | 端口 | `12345`（`http://127.0.0.1:12345/v1`），OpenAI 兼容 |
-| 镜像 | `harbor.iluvatar.com.cn:10443/saas/mr-bi150-4.4.0-x86-ubuntu20.04-py3.10-poc-vllm-omni:v1.1.1` |
+| 镜像 | `harbor.iluvatar.com.cn:10443/saas/mr-bi150-5.0.1-x86-ubuntu24.04-py3.12-poc-vllm:0.31.0.qwen4-202612100002`（已实测兼容 Qwen3.6；旧 4.4.0 镜像不再需要） |
 | 权重目录 | `/home/admin/jerry/Qwen3.6-35B-A3B-W4A8` |
 | 思考 | 服务端默认开启：`--default-chat-template-kwargs '{"enable_thinking": true}'`；Qwen3.6 模板只支持开/关，没有 low/high 档位 |
 | 上下文 | `--max-model-len 131072` |
