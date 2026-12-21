@@ -66,7 +66,7 @@ import urllib.request
 #   而且从日志上看不出来谁对。
 # ---------------------------------------------------------------------------
 MAX_TOKENS = 1024          # 退化熔断：约 1024 token（≈22 秒）就停，不占满 65k 上下文
-MAX_INPUT_LENGTH = 131072  # 与 vLLM --max-model-len 对齐，压缩点 0.8×=104858
+MAX_INPUT_LENGTH = 102400  # 与 Qwen4 vLLM --max-model-len 对齐，压缩点 0.8×=81920
 THINKING = False           # 关思考：开着时正文可能为空（finish_reason=length）
 TEMPERATURE = 0.2          # 与现场实测一致（2026-10-26 回读值）
 OVERRIDE_KEY = "generate_kwargs"
