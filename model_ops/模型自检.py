@@ -81,9 +81,9 @@ def t_alias() -> None:
         d = ask("只回答两个字：收到", model=ALIAS, max_tokens=16)
         served = d.get("model")
         content = (d["choices"][0]["message"].get("content") or "").strip()
-        ok(bool(content), f"旧名 {ALIAS} 仍可请求（报告链路兼容）", f"实际由 {served} 回答")
+        ok(bool(content), f"模型名 {ALIAS} 可请求", f"实际由 {served} 回答")
     except Exception as exc:                                     # noqa: BLE001
-        ok(False, f"旧名 {ALIAS} 可请求", f"{type(exc).__name__}: {exc}")
+        ok(False, f"模型名 {ALIAS} 可请求", f"{type(exc).__name__}: {exc}")
 
 
 def t_thinking() -> None:

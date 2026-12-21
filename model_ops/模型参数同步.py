@@ -415,7 +415,7 @@ def _print_head(base: str, state: dict) -> None:
 
 def _print_drift(drift: list[str], hint: str = "") -> None:
     if not drift:
-        print("✅ 一致：关思考 + max_tokens 熔断 + 显式 131072 上下文窗口都在位")
+        print(f"✅ 一致：关思考 + max_tokens 熔断 + 显式 {MAX_INPUT_LENGTH} 上下文窗口都在位")
         return
     print(f"❌ 有 {len(drift)} 处漂移" + (f"（{hint}）" if hint else "") + "：")
     for item in drift:

@@ -356,8 +356,8 @@ def check_deep(c: Checker, base: str) -> None:
     c.ok(res.get("ok") is False and res.get("failed") == ["工具调用探针"],
          "退化（length + 一长串 !）→ failed=[工具调用探针]", str(res.get("failed")))
     c.ok("退化" in detail_of(res, "工具调用探针")
-         and "qwen36" in detail_of(res, "工具调用探针"),
-         "★ 失败详情直接给处置（重建 qwen36 容器），不用人去猜",
+         and "vllm4" in detail_of(res, "工具调用探针"),
+         "★ 失败详情直接给处置（重建 vllm4 容器），不用人去猜",
          detail_of(res, "工具调用探针"))
     c.ok(st["chat_calls"] == 1, "退化场景也只请求 1 次（不重试轰炸模型）",
          str(st["chat_calls"]))

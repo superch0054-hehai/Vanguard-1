@@ -44,7 +44,7 @@ DEFAULT_MODEL_BASE = "http://127.0.0.1:12345"
 HTTP_TIMEOUT = 8          # 配置接口是本机/局域网；慢成这样已经算坏了
 PROBE_TIMEOUT = 60        # 探针要让模型真生成一次（预热后通常 1~3 秒，留足余量）
 CLIENT_KEY = "lab-actions"
-PREFERRED_MODEL_HINT = "Qwen3.6-35B"
+PREFERRED_MODEL_HINT = ("Qwen4-35B", "Qwen3.6-35B")
 MAX_TOKENS_CAP = 2048
 REQUIRED_VERSION = (2, 2)                 # major=2 且 minor>=2
 DEGEN_PREFIX_CHARS = 12                   # 开头这么多个非空白字符全是标点 → 判退化
@@ -313,7 +313,8 @@ def _check_probe(ctx: dict) -> dict:
         model = wanted
     else:
         # 优先 35B：盒子上服务的就是它；换回 27B 时这条也会回落到第一个
-        model = next((i for i in ids if PREFERRED_MODEL_HINT.lower() in i.lower()), ids[0])
+        model = next((i for i in ids
+                      if any(h.lower() in i.lower() for h in PREFERRED_MODEL_HINT)), ids[0])
 
     body = {
         "model": model,
@@ -346,7 +347,7 @@ def _check_probe(ctx: dict) -> dict:
     if reason == "length" or degenerate_text(content):
         raise HealthError(
             f"{model}：finish_reason={reason!r}，content={content[:40]!r} —— "
-            f"模型工具调用路径退化，需重建 qwen36 容器"
+            f"模型工具调用路径退化，需重建 vllm4 容器"
             f"（bash ~/batterylab/model_ops/模型切换.sh to-35b）")
     raise HealthError(
         f"{model}：finish_reason={reason!r}、tool_calls={len(calls)} 个、"
