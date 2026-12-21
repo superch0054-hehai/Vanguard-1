@@ -857,6 +857,12 @@ function aiAsk(){
           + (AI_SID ? ('&sid=' + encodeURIComponent(AI_SID)) : '');
   fetch(url)
     .then(function(r){
+      if (r.status === 401){
+        aiNeedUnlock(box, t.why);
+        aiScrollEnd(t.turn);
+        if (send) send.disabled = false;
+        return;
+      }
       if (!r.ok || !r.body) throw new Error('HTTP ' + r.status);
       var rd = r.body.getReader(), dec = new TextDecoder(), buf = "";
       function pump(){
@@ -917,6 +923,13 @@ function aiAsk(){
       aiScrollEnd(t.turn);
       if (send) send.disabled = false;
     });
+}
+/* 401：写操作认证未解锁（不是模型/网络故障）。给出明确提示与 /write 入口，不走规则版简版回答。 */
+function aiNeedUnlock(box, note){
+  box = box || document.getElementById('aians');
+  note = note || document.getElementById('aiwhy');
+  if (box) box.textContent = '写操作未解锁，暂时不能使用 AI 助手。';
+  if (note) note.innerHTML = "写操作未解锁：请先 <a class='aibtn2' href='/write'>写操作解锁</a>，输入口令后再提问。";
 }
 /* target 缺省时回退到旧的全局 #aido（向后兼容；新代码一律传本轮的动作格） */
 function aiActions(list, target){

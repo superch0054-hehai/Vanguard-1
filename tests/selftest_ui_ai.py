@@ -3386,7 +3386,7 @@ function boot(frames, opts) {
                   const root = m ? els[m[1]] : null;
                   return root ? root.querySelectorAll(m[2]) : [];
                 } };
-  const asks = [], posts = [], timers = [], session_urls = [];
+  const asks = [], posts = [], timers = [], session_urls = [], fallbacks = [];
   /* ★ P2 批 2：两轮提问要能喂**不同的** SSE 帧；不传 secondFrames 时每问都用同一组。 */
   const askFrames = [frames];
   if (opts.secondFrames) askFrames.push(opts.secondFrames);
@@ -3396,6 +3396,9 @@ function boot(frames, opts) {
     opts = opts || {};
     if (u.indexOf('/ai/ask') === 0) {
       asks.push(u);
+      if (bootOpts.askStatus && bootOpts.askStatus !== 200) {
+        return thenable({ ok: false, status: bootOpts.askStatus, body: null });
+      }
       const q = (askFrames[Math.min(askN, askFrames.length - 1)] || []).slice();
       askN += 1;
       return thenable({ ok: true, status: 200, body: { getReader: () => ({ read: () => {
@@ -3429,6 +3432,7 @@ function boot(frames, opts) {
       return thenable({ ok: true, status: 200, json: () => ({ ok: true }) });
     }
     /* 退回规则后端那条路（本组用例不该走到它；走到了这里返回一句话，别让桩炸） */
+    if (u.indexOf('/ai/chat?') === 0) fallbacks.push(u);
     return thenable({ ok: true, status: 200, json: () => ({ text: '简版回答', actions: [] }) });
   };
   const sandbox = {
@@ -3444,7 +3448,7 @@ function boot(frames, opts) {
   vm.runInContext(SRC, ctx, { filename: 'home_js_under_test.js' });
   /* ctx 也交出去：桩里要能直接调页面上的函数（如 aiNewChat） */
   return { els: els, marks: marks, qmarks: qmarks, smarks: smarks, ctx: ctx, asks: asks,
-           posts: posts, timers: timers, session_urls: session_urls, doc: doc,
+           posts: posts, timers: timers, session_urls: session_urls, fallbacks: fallbacks, doc: doc,
            ask: () => ctx.aiAsk() };
 }
 
@@ -3767,6 +3771,14 @@ const out = {};
   h.ctx.aiConfirmRender({ ch_a: '10-1', ch_b: '10-2', ch_c: '10-3', ch_d: '10-4' }, true);
   out.confirm_same_again = { before: _w0, after: h.els.aiconfirm._writes };
 }
+{ /* ⑤' /ai/ask 401：提示去 /write 解锁，不走规则版简版回答 */
+  const h = boot([], {askStatus: 401});
+  h.els.aigq.value = '现在一共有多少通道在跑实验';
+  h.ask();
+  const note = partOf(lastTurn(h.els), 'aiwhy');
+  out.ask_401 = { ans: ansText(h.els), note_html: note ? note.innerHTML : '',
+                  fallbacks: h.fallbacks.length, send_disabled: !!h.els.aisend.disabled };
+}
 { /* ⑥ 语音输入：非安全上下文（HTTP 且不是本机）→ 话筒仍在但置灰，提示露出 */
   const h = boot([], {secure: false});
   out.rec_nonsecure = {
@@ -3920,6 +3932,13 @@ def test_home_js_ask_behaviour() -> int:
     c.ok(o.get("send_after_error", {}).get("disabled") is False,
          "★ 流里报错（走 aiFallback）后发送按钮也恢复",
          json.dumps(o.get("send_after_error"), ensure_ascii=False))
+    _o401 = o.get("ask_401", {})
+    c.ok("写操作未解锁" in _o401.get("ans", "")
+         and "href='/write'" in _o401.get("note_html", "")
+         and _o401.get("fallbacks") == 0
+         and _o401.get("send_disabled") is False,
+         "★★ /ai/ask 401 → 明确提示去 /write 解锁，不走简版回答",
+         json.dumps(_o401, ensure_ascii=False))
     _cn = o.get("ctrl_n", {})
     c.ok(_cn.get("before") == "qa-page chat" and _cn.get("after") == "qa-page new"
          and _cn.get("prevented") is True,
