@@ -10,6 +10,7 @@ MODEL_DIR=/model/Qwen4-35B-A3B-W4A8-E8H8
 exec vllm serve \
   --model "$MODEL_DIR" \
   --served-model-name Qwen4-35B-A3B-W4A8-E8H8 \
+  --default-chat-template-kwargs '{"enable_thinking": false}' \
   --trust-remote-code \
   --max-model-len 102400 \
   --gpu-memory-utilization 0.95 \

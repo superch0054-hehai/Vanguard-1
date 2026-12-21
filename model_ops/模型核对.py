@@ -24,9 +24,13 @@ import sys
 
 D = sys.argv[1] if len(sys.argv) > 1 else "/home/admin/jerry/Qwen4-35B-A3B-W4A8-E8H8"
 REQUIRED = ("config.json", "generation_config.json", "model.safetensors.index.json",
-            "tokenizer.json", "tokenizer_config.json", "vocab.json", "merges.txt",
+            "tokenization_qwen4.py", "encoding_qwen4.py", "processing_qwen4.py",
+            "tokenizer_config.json", "tiktoken.model",
             # 这个族是多模态（image-text-to-text）：vLLM 起服务要图像/视频预处理配置
-            "preprocessor_config.json", "processor_config.json")
+            "preprocessor_config.json", "processor_config.json", "video_preprocessor_config.json",
+            "tokenizer-compat/tokenizer.json", "tokenizer-compat/tokenizer_config.json",
+            "tokenizer-compat/vocab.json", "tokenizer-compat/merges.txt",
+            "tokenizer-compat/chat_template.jinja")
 bad = []
 
 print(f"目录: {D}")
