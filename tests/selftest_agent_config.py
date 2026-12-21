@@ -37,7 +37,7 @@ BAR = "=" * 66
 
 # 假服务的模型身份（真机就是这个；别改成一串占位符 —— 用例要照真机形状写）
 PROVIDER = "openai-custom"
-MODEL_ID = "Qwen3.8-27B-AWQ-INT4"
+MODEL_ID = "Qwen4-35B-A3B-W4A8-E8H8"
 
 
 class Checker:
@@ -240,11 +240,12 @@ def closed_port() -> int:
 # ---------------------------------------------------------------------------
 def test_constants(c: Checker, ms) -> None:
     print(BAR); print("① 期望值写成模块常量（单一出处）"); print(BAR)
-    c.ok(ms.MAX_TOKENS == 1024, "max_tokens = 1024（退化熔断）", str(ms.MAX_TOKENS))
+    c.ok(ms.MAX_TOKENS == 4096, "max_tokens = 4096（思考模式防截断）", str(ms.MAX_TOKENS))
     c.ok(ms.MAX_INPUT_LENGTH == 102400,
          "max_input_length = 102400（与 vLLM --max-model-len 对齐）",
          str(ms.MAX_INPUT_LENGTH))
     c.ok(ms.THINKING is True, "enable_thinking = true（开启 Qwen4 思考）", repr(ms.THINKING))
+    c.ok(ms.REASONING_EFFORT == "low", "reasoning_effort = low", repr(ms.REASONING_EFFORT))
     c.ok(ms.TEMPERATURE == 0.2, "temperature = 0.2", repr(ms.TEMPERATURE))
     c.ok(ms.EXPECTED_CONFIG_OVERRIDES == ["generate_kwargs"],
          "config_overrides 含 generate_kwargs", str(ms.EXPECTED_CONFIG_OVERRIDES))
@@ -253,8 +254,9 @@ def test_constants(c: Checker, ms) -> None:
     c.ok(set(body) == {"generate_kwargs", "config_overrides", "max_input_length"},
          "★ PUT body 顶层三个键（形状照 AGENTS 记的接口）", str(list(body)))
     c.ok(body.get("generate_kwargs") == {
-        "extra_body": {"chat_template_kwargs": {"enable_thinking": True}},
-        "temperature": 0.2, "max_tokens": 1024},
+        "extra_body": {"chat_template_kwargs": {
+            "enable_thinking": True, "reasoning_effort": "low"}},
+        "temperature": 0.2, "max_tokens": 4096},
         "PUT body 的 generate_kwargs 就是期望值", str(body.get("generate_kwargs")))
     c.ok(body.get("max_input_length") == 102400,
          "★ PUT body 顶层带 max_input_length=102400（显式压过 qwen3.8 的 1M 目录）",
@@ -272,9 +274,11 @@ def test_constants(c: Checker, ms) -> None:
              str(ms.expected_generate_kwargs()))
         state = {
             "generate_kwargs": {
-                "max_tokens": 1024,
+                "max_tokens": 4096,
                 "temperature": ms.TEMPERATURE,
-                "extra_body": {"chat_template_kwargs": {"enable_thinking": ms.THINKING}},
+                "extra_body": {"chat_template_kwargs": {
+                    "enable_thinking": ms.THINKING,
+                    "reasoning_effort": ms.REASONING_EFFORT}},
             },
             "config_overrides": ["generate_kwargs"],
             "max_input_length": ms.MAX_INPUT_LENGTH,
@@ -301,7 +305,8 @@ def test_check(c: Checker, ms, fake: FakePaw) -> None:
     c.ok(rc == 0, "全部一致 → rc=0", out[-200:])
     c.ok("一致" in out, "输出里说清一致")
     c.ok(fake.puts == [], "★ --check 一个写请求都不发（只读）")
-    c.ok("max_tokens=1024" in out and "enable_thinking=true" in out,
+    c.ok("max_tokens=4096" in out and "enable_thinking=true" in out
+         and "reasoning_effort" in out and "low" in out,
          "★ 读的是 extra_models[] 那一项（provider 顶层那个 {} 不算数）", out[-240:])
 
     # ① max_tokens 漂移（退化熔断没了 —— 2026-10-26 那条占槽 20 分钟的事故）
@@ -311,7 +316,7 @@ def test_check(c: Checker, ms, fake: FakePaw) -> None:
     rc, out, _ = run_sync(ms, "--base", fake.base, "--check")
     c.ok(rc == 1, "max_tokens=2048 → rc=1", out[-160:])
     lines = drift_lines(out)
-    c.ok(any("max_tokens" in x and "2048" in x and "1024" in x for x in lines),
+    c.ok(any("max_tokens" in x and "2048" in x and "4096" in x for x in lines),
          "★ 逐项打印，且写出「现在 / 应为」两个值", str(lines))
 
     # ② 思考没开（被改成 false）
@@ -322,6 +327,15 @@ def test_check(c: Checker, ms, fake: FakePaw) -> None:
     c.ok(rc == 1, "enable_thinking=false → rc=1", out[-160:])
     c.ok(any("enable_thinking" in x for x in drift_lines(out)),
          "★ 指出的是 enable_thinking 这一项", str(drift_lines(out)))
+
+    # ②' reasoning_effort 漂移（不是 low）
+    gk = ms.expected_generate_kwargs()
+    gk["extra_body"]["chat_template_kwargs"]["reasoning_effort"] = "high"
+    fake.reset(gk=gk)
+    rc, out, _ = run_sync(ms, "--base", fake.base, "--check")
+    c.ok(rc == 1 and any("reasoning_effort" in x and "high" in x and "low" in x
+                         for x in drift_lines(out)),
+         "reasoning_effort=high → rc=1 且指出应为 low", out[-200:])
 
     # ③ temperature 漂移
     gk = ms.expected_generate_kwargs()
@@ -366,8 +380,8 @@ def test_check(c: Checker, ms, fake: FakePaw) -> None:
     # ⑥ 这些键全缺 → 三项都报（不许静默当一致）
     fake.reset(gk={}, overrides=["generate_kwargs"])
     rc, out, _ = run_sync(ms, "--base", fake.base, "--check")
-    c.ok(rc == 1 and len(drift_lines(out)) == 3,
-         "★ generate_kwargs 为空 → 三项都报（缺了就是漂移）", str(drift_lines(out)))
+    c.ok(rc == 1 and len(drift_lines(out)) == 4,
+         "★ generate_kwargs 为空 → max_tokens/思考/思考强度/temperature 四项都报", str(drift_lines(out)))
 
 
 # ---------------------------------------------------------------------------
@@ -379,6 +393,7 @@ def test_apply(c: Checker, ms, fake: FakePaw) -> None:
     gk = ms.expected_generate_kwargs()
     gk["max_tokens"] = 2048
     gk["temperature"] = 0.9
+    gk["extra_body"]["chat_template_kwargs"]["reasoning_effort"] = "high"
     fake.reset(gk=gk, overrides=[],
                max_input_length=1_000_000, max_input_length_configured=False)
 
@@ -418,7 +433,7 @@ def test_apply(c: Checker, ms, fake: FakePaw) -> None:
 def test_apply_mismatch(c: Checker, ms, fake: FakePaw) -> None:
     print(BAR); print("④ --apply 后读回不一致 → rc=1（不假装成功）"); print(BAR)
 
-    fake.reset(gk={"max_tokens": 4096}, overrides=[], ignore_put=True)
+    fake.reset(gk={"max_tokens": 2048}, overrides=[], ignore_put=True)
     rc, out, _ = run_sync(ms, "--base", fake.base, "--apply")
     c.ok(rc == 1, "★ rc=1（接口没坏、是配置没落地 —— 不能报 2 更不能报 0）", out[-260:])
     c.ok(len(fake.puts) == 1, "PUT 确实发过（不是没试就放弃）", str(len(fake.puts)))

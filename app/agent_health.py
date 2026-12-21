@@ -45,7 +45,8 @@ HTTP_TIMEOUT = 8          # 配置接口是本机/局域网；慢成这样已经
 PROBE_TIMEOUT = 60        # 探针要让模型真生成一次（预热后通常 1~3 秒，留足余量）
 CLIENT_KEY = "lab-actions"
 PREFERRED_MODEL_HINT = ("Qwen4-35B", "Qwen3.6-35B")
-MAX_TOKENS_CAP = 2048
+MAX_TOKENS_CAP = 8192
+VALID_REASONING_EFFORTS = ("off", "low", "high", "xhigh")
 REQUIRED_VERSION = (2, 2)                 # major=2 且 minor>=2
 DEGEN_PREFIX_CHARS = 12                   # 开头这么多个非空白字符全是标点 → 判退化
 
@@ -215,6 +216,10 @@ def _check_model_config(ctx: dict) -> dict:
     if thinking is not True:
         problems.append("extra_body.chat_template_kwargs.enable_thinking 不是 true"
                         f"（现在是 {thinking!r}；当前要求开启 Qwen4 思考）")
+    effort = _dig(gk, "extra_body", "chat_template_kwargs", "reasoning_effort")
+    if effort is not None and effort not in VALID_REASONING_EFFORTS:
+        problems.append(f"extra_body.chat_template_kwargs.reasoning_effort={effort!r} 不合法"
+                        f"（可选 {'/'.join(VALID_REASONING_EFFORTS)}）")
     temp = gk.get("temperature")
     if temp is None:
         problems.append("缺 temperature")
@@ -223,7 +228,8 @@ def _check_model_config(ctx: dict) -> dict:
 
     return {"name": T_MODEL, "ok": True,
             "detail": (f"{provider_id} / {model_id}：max_tokens={mt}、"
-                       f"enable_thinking=true、temperature={temp}")}
+                       f"enable_thinking=true、reasoning_effort={effort or 'default'}、"
+                       f"temperature={temp}")}
 
 
 # ---------------------------------------------------------------------------
