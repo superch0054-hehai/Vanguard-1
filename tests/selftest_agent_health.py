@@ -193,10 +193,10 @@ def check_all_green(c: Checker) -> None:
          str(st["chat_calls"]))
     body = st["last_body"] or {}
     tools = body.get("tools") or []
-    c.ok(body.get("tool_choice") == "auto" and body.get("max_tokens") == 64
+    c.ok(body.get("tool_choice") == "auto" and body.get("max_tokens") == 1024
          and body.get("temperature") == 0
          and tools and tools[0].get("function", {}).get("name") == "lab_cell_summary",
-         "★ 探针请求体照契约（tools / tool_choice=auto / max_tokens=64 / temperature=0）",
+         "★ 探针请求体照契约（tools / tool_choice=auto / max_tokens=1024 / temperature=0）",
          str(body)[:240])
     c.ok(body.get("messages") == [{"role": "user",
                                    "content": "请调用 lab_cell_summary 工具查询 10-1 的容量保持率，不要直接回答。"}],

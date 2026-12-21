@@ -4,7 +4,7 @@
 
     python3 模型核对.py [目录]
     python3 模型核对.py                       # 默认查 35B
-    python3 模型核对.py /home/admin/jerry/Qwen3.8-27B-AWQ-INT4
+    python3 模型核对.py /home/admin/jerry/Qwen3.6-35B-A3B-W4A8
 
 四条独立证据（任一条不过就打印缺什么、退出码 1，可直接当"切换前闸门"）：
   ① 分片清单与 index.json 对得上（index 里列了几个分片，磁盘上就该有几个）；

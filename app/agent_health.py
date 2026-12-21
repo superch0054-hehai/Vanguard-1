@@ -321,7 +321,7 @@ def _check_probe(ctx: dict) -> dict:
         #   “工具路径坏了”。这里用一句**必须查数据**的问题，并要求真的发起工具调用。
         "messages": [{"role": "user",
                       "content": "请调用 lab_cell_summary 工具查询 10-1 的容量保持率，不要直接回答。"}],
-        "max_tokens": 64,
+        "max_tokens": 1024,
         "temperature": 0,
         "tools": [PROBE_TOOL],
         "tool_choice": "auto",
