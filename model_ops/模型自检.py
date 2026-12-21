@@ -89,7 +89,7 @@ def t_alias() -> None:
 
 def t_thinking() -> None:
     """默认开启思考：请求应返回 reasoning_content；正文也应正常给出。"""
-    d = ask("用一句话说明钠离子电池硬碳负极的储钠机理。", max_tokens=1024)
+    d = ask("用一句话说明钠离子电池硬碳负极的储钠机理。", max_tokens=4096)
     ch = d["choices"][0]
     msg = ch["message"]
     content = (msg.get("content") or "").strip()
