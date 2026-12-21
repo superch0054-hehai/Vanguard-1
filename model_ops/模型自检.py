@@ -4,15 +4,15 @@
 
     python3 模型自检.py                  # 全项：在服务什么 + 旧名别名 + 关思考 + 速度
     python3 模型自检.py status           # 只看 /v1/models 与端口
-    python3 模型自检.py alias            # 用默认模型名再发一次请求
+    python3 模型自检.py alias            # 只用旧名 Qwen3.8-27B-AWQ-INT4 发一次请求
     python3 模型自检.py thinking         # 关思考是否生效（**最容易翻车的一项**）
     python3 模型自检.py bench            # 固定短提示的生成速度（tok/s）
     python3 模型自检.py prefill          # ≈2.5 万字长提示的首字延迟（报告链路那个量级）
-    python3 模型自检.py --url http://127.0.0.1:12345/v1 --model Qwen4-35B-A3B-W4A8-E8H8
+    python3 模型自检.py --url http://10.201.9.180:12345/v1 --model Qwen3.6-35B-A3B-W4A8
 
 为什么要有它（都是踩过的）：
-  · **模型名**：报告链路（write_ai_sections.py）请求的是服务端挂的模型名，必须与
-    --served-model-name 一致，否则报告会在调模型那一步 404 —— 这里先探出来。
+  · **别名**：启动参数里挂了旧名 Qwen3.8-27B-AWQ-INT4，报告链路（write_ai_sections.py）
+    请求的就是旧名。哪天别名被去掉而代码没改，报告会在调模型那一步 404 —— 这里先探出来。
   · **关思考**：本族模型默认开着思考，实测把输出预算全烧在思考上 → `content` 为空、
     `finish_reason=length`（同样 2 分 58 秒，开思考回答 0 字符、关思考 4865 字符）。
     这一项**必须**在服务端关（见 启动_qwen36.sh 的 --default-chat-template-kwargs）。
@@ -29,8 +29,8 @@ import urllib.error
 import urllib.request
 
 URL = "http://127.0.0.1:12345/v1"
-MODEL = "Qwen4-35B-A3B-W4A8-E8H8"
-ALIAS = "Qwen4-35B-A3B-W4A8-E8H8"
+MODEL = "Qwen3.6-35B-A3B-W4A8"
+ALIAS = MODEL
 
 _argv = [a for a in sys.argv[1:] if not a.startswith("--")]
 for _i, _a in enumerate(sys.argv[1:]):
@@ -78,7 +78,8 @@ def t_status() -> None:
 
 def t_alias() -> None:
     try:
-        d = ask("只回答两个字：收到", model=ALIAS, max_tokens=16)
+        d = ask("只回答两个字：收到", model=ALIAS, max_tokens=32,
+                chat_template_kwargs={"enable_thinking": False})
         served = d.get("model")
         content = (d["choices"][0]["message"].get("content") or "").strip()
         ok(bool(content), f"模型名 {ALIAS} 可请求", f"实际由 {served} 回答")
@@ -87,19 +88,16 @@ def t_alias() -> None:
 
 
 def t_thinking() -> None:
-    """不做任何 kwargs 发一次：content 必须非空 —— 空就说明"思考"把预算烧光了。"""
-    d = ask("用一句话说明钠离子电池硬碳负极的储钠机理。", max_tokens=200)
+    """默认开启思考：请求应返回 reasoning_content；正文也应正常给出。"""
+    d = ask("用一句话说明钠离子电池硬碳负极的储钠机理。", max_tokens=1024)
     ch = d["choices"][0]
     msg = ch["message"]
     content = (msg.get("content") or "").strip()
-    reasoning = (msg.get("reasoning_content") or "").strip()
-    ok(bool(content) and len(content) > 10,
-       "关思考生效：不发任何 kwargs 也有正文",
+    reasoning = (msg.get("reasoning_content") or msg.get("reasoning") or "").strip()
+    ok(bool(reasoning) and bool(content) and len(content) > 10,
+       "思考模式生效：返回 reasoning 且正文正常",
        f"content {len(content)} 字 / reasoning {len(reasoning)} 字 / "
        f"finish={ch.get('finish_reason')}")
-    if not content:
-        print("       ↳ 修法：服务端加 --default-chat-template-kwargs '{\"enable_thinking\": false}'"
-              "（见 启动_qwen36.sh）")
 
 
 def _stream_ttft(body: dict, timeout: int = 300) -> tuple[float, int, float]:
@@ -120,7 +118,7 @@ def _stream_ttft(body: dict, timeout: int = 300) -> tuple[float, int, float]:
             except json.JSONDecodeError:
                 continue
             delta = (ev.get("choices") or [{}])[0].get("delta") or {}
-            if delta.get("content"):
+            if delta.get("content") or delta.get("reasoning_content") or delta.get("reasoning"):
                 ntok += 1
                 if ttft is None:
                     ttft = time.time() - t0

@@ -236,7 +236,7 @@ def check_model_kwargs(c: Checker) -> None:
             "chat_template_kwargs"]["enable_thinking"] = False
     rc, out, _o, _s = scenario(mutate=thinking_off)
     c.ok(rc == 1 and "enable_thinking" in fail_line(out, "模型参数"),
-         "enable_thinking=false → rc=1（当前要求开启 Qwen4 思考）",
+         "enable_thinking=false → rc=1（当前要求开启 Qwen3.6 思考）",
          fail_line(out, "模型参数"))
 
     rc, out, _o, _s = scenario(
@@ -288,8 +288,8 @@ def check_probe(c: Checker) -> None:
         mutate=lambda s: s.update(completion=degenerate))
     line = fail_line(out, "工具调用探针")
     c.ok(rc == 1, "finish_reason=length + 一长串 ! → rc=1", f"rc={rc}")
-    c.ok("退化" in line and "vllm4" in line,
-         "★★ 失败行明确提示「模型工具调用路径退化，需重建 vllm4 容器」", line)
+    c.ok("退化" in line and "qwen36" in line,
+         "★★ 失败行明确提示「模型工具调用路径退化，需重建 qwen36 容器」", line)
 
     polite = {"choices": [{"finish_reason": "stop",
                            "message": {"role": "assistant", "content": "你好！有什么可以帮你？"}}]}

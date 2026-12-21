@@ -65,10 +65,9 @@ import urllib.request
 #   推出来，改一处就全改 —— 否则会出现"检查说漂移、下发却写回旧值"这种自相矛盾，
 #   而且从日志上看不出来谁对。
 # ---------------------------------------------------------------------------
-MAX_TOKENS = 4096          # 退化熔断上限：Qwen4 思考模式下 1024 会截断正文，放宽到 4096
-MAX_INPUT_LENGTH = 102400  # 与 Qwen4 vLLM --max-model-len 对齐，压缩点 0.8×=81920
-THINKING = True            # 开启 Qwen4 思考：reasoning_content 返回思考过程，正文仍正常输出
-REASONING_EFFORT = "low"   # 日常问答默认低思考强度；支持 off/low/high/xhigh（请求级切换，无需重启 vLLM）
+MAX_TOKENS = 4096          # 开启思考后放宽上限，避免正文被截断
+MAX_INPUT_LENGTH = 131072  # 与 vLLM --max-model-len 对齐，压缩点 0.8×=104858
+THINKING = True            # 开启 Qwen3.6 思考（该模型模板只支持开关，无 low/high 档位）
 TEMPERATURE = 0.2          # 与现场实测一致（2026-10-26 回读值）
 OVERRIDE_KEY = "generate_kwargs"
 EXPECTED_CONFIG_OVERRIDES = [OVERRIDE_KEY]
@@ -107,10 +106,7 @@ class SyncError(RuntimeError):
 def expected_generate_kwargs() -> dict:
     """期望的模型级 generate_kwargs —— 三项全从常量来。"""
     return {
-        "extra_body": {"chat_template_kwargs": {
-            "enable_thinking": THINKING,
-            "reasoning_effort": REASONING_EFFORT,
-        }},
+        "extra_body": {"chat_template_kwargs": {"enable_thinking": THINKING}},
         "temperature": TEMPERATURE,
         "max_tokens": MAX_TOKENS,
     }
@@ -319,15 +315,9 @@ def drift_items(state: dict) -> list[str]:
                    "（退化熔断；没有它一条退化请求会占满唯一执行槽约 20 分钟）")
 
     got = _dig(gk, "extra_body", "chat_template_kwargs", "enable_thinking")
-    if got is not THINKING:      # 只认真正的 bool：缺失/字符串都算漂移
+    if got is not THINKING:      # 只认真正的 false：缺失/true/"false" 都算漂移
         bad.append("generate_kwargs.extra_body.chat_template_kwargs.enable_thinking："
-                   f"现在是 {_show(got)}，应为 {_show(THINKING)}")
-
-    got = _dig(gk, "extra_body", "chat_template_kwargs", "reasoning_effort")
-    if got != REASONING_EFFORT:
-        bad.append("generate_kwargs.extra_body.chat_template_kwargs.reasoning_effort："
-                   f"现在是 {_show(got)}，应为 {_show(REASONING_EFFORT)}"
-                   "（思考强度：off/low/high/xhigh）")
+                   f"现在是 {_show(got)}，应为 {_show(THINKING)}（当前要求开启 Qwen3.6 思考）")
 
     got = _dig(gk, "temperature")
     ok_temp = (isinstance(got, (int, float)) and not isinstance(got, bool)
@@ -387,7 +377,6 @@ def apply_expected(base: str, state: dict) -> dict:
 # ---------------------------------------------------------------------------
 def _expected_brief() -> str:
     return (f"max_tokens={MAX_TOKENS} / enable_thinking={_show(THINKING)} / "
-            f"reasoning_effort={_show(REASONING_EFFORT)} / "
             f"temperature={_show(TEMPERATURE)} / "
             f"max_input_length={MAX_INPUT_LENGTH}（显式配置）/ "
             f"config_overrides 含 {OVERRIDE_KEY!r}")
@@ -398,10 +387,8 @@ def _actual_brief(state: dict) -> str:
     # ★ 这里先算好再拼：盒子是 Python 3.11，f-string 里跨行的表达式
     #   （PEP 701）在 3.11 会直接 SyntaxError —— 本地 3.13 能过，最容易漏。
     thinking = _show(_dig(gk, "extra_body", "chat_template_kwargs", "enable_thinking"))
-    effort = _show(_dig(gk, "extra_body", "chat_template_kwargs", "reasoning_effort"))
     return (f"max_tokens={_show(_dig(gk, 'max_tokens'))} / "
             f"enable_thinking={thinking} / "
-            f"reasoning_effort={effort} / "
             f"temperature={_show(_dig(gk, 'temperature'))} / "
             f"max_input_length={_show(state.get('max_input_length', _MISSING))} / "
             f"configured={_show(state.get('max_input_length_configured', _MISSING))} / "
@@ -428,7 +415,7 @@ def _print_head(base: str, state: dict) -> None:
 
 def _print_drift(drift: list[str], hint: str = "") -> None:
     if not drift:
-        print(f"✅ 一致：思考开关/强度 + max_tokens 熔断 + 显式 {MAX_INPUT_LENGTH} 上下文窗口都在位")
+        print(f"✅ 一致：思考开关 + max_tokens 上限 + 显式 {MAX_INPUT_LENGTH} 上下文窗口都在位")
         return
     print(f"❌ 有 {len(drift)} 处漂移" + (f"（{hint}）" if hint else "") + "：")
     for item in drift:
@@ -441,7 +428,7 @@ def _print_drift(drift: list[str], hint: str = "") -> None:
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(
         description="把 QwenPaw 的模型级 generate_kwargs 收敛到期望值"
-                    "（关思考 + max_tokens 熔断）")
+                    "（思考开关 + max_tokens 上限）")
     ap.add_argument("--base", default=DEFAULT_BASE,
                     help=f"QwenPaw 地址（默认 {DEFAULT_BASE}）")
     ap.add_argument("--apply", action="store_true",

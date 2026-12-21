@@ -36,8 +36,8 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 MODEL_BASE = os.environ.get("MODEL_BASE", "http://127.0.0.1:12345/v1")
-# 新盒子部署 Qwen4-35B-A3B-W4A8-E8H8（容器 vllm4），端口沿用平台约定的 12345。
-MODEL = os.environ.get("MODEL_NAME", "Qwen4-35B-A3B-W4A8-E8H8")
+# 新盒子恢复 Qwen3.6-35B-A3B-W4A8（容器 qwen36），端口沿用平台约定的 12345。
+MODEL = os.environ.get("MODEL_NAME", "Qwen3.6-35B-A3B-W4A8")
 
 
 def served_models() -> list:

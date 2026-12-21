@@ -49,8 +49,8 @@ export VLLM_W8A8_MOE_USE_W4A8=1     # ★ 文档：W4A8 模型专用（2026-10-1
 
 exec python3 -m vllm.entrypoints.openai.api_server \
   --model "$D35" \
-  --served-model-name Qwen3.6-35B-A3B-W4A8 Qwen3.8-27B-AWQ-INT4 \
-  --default-chat-template-kwargs '{"enable_thinking": false}' \
+  --served-model-name Qwen3.6-35B-A3B-W4A8 \
+  --default-chat-template-kwargs '{"enable_thinking": true}' \
   --trust-remote-code \
   --max-model-len 131072 \
   --max-num-seqs 1 \
