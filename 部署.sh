@@ -21,6 +21,7 @@
 #   bash 部署.sh --share      # 强制刷新共享目录（make_share）
 #   bash 部署.sh --no-share   # 强制跳过 make_share
 #   bash 部署.sh --dirty-ok   # 允许带未提交改动部署（默认拒绝）
+#   bash 部署.sh --fast       # 当前干净 commit 已完整通过 check.sh 时，复用通过戳跳过重复全量
 #
 # 提速要点（2026-11-22）：
 #   * 远端 md5 一次批量算（路径清单走 stdin），不再每个文件一次 SSH（旧版 131 次）；
@@ -53,12 +54,14 @@ T0=$SECONDS
 
 CHECK_ONLY=0
 RUN_TESTS=1
+FAST=0
 SHARE_MODE=auto      # auto | yes | no
 DIRTY_OK=0
 for a in "$@"; do
   case "$a" in
     --check) CHECK_ONLY=1 ;;
     --with-tests) RUN_TESTS=1 ;;
+    --fast) FAST=1 ;;
     --share) SHARE_MODE=yes ;;
     --no-share) SHARE_MODE=no ;;
     --dirty-ok) DIRTY_OK=1 ;;
@@ -106,6 +109,49 @@ SINGLE_HOME_PY="compose_paragraphs.py render.py validate_paragraphs.py"
 die() { echo "❌ $*" >&2; exit 1; }
 step() { printf '\n── %s ── [%ss]\n' "$*" "$((SECONDS - T0))"; }
 
+# 完整自检通过戳：只记录“干净提交 + 完整全量 check.sh 通过”。--fast 只信这张戳。
+STAMP_FILE="runtime/tmp/check_stamp.json"
+deploy_scope_dirty() {
+  git status --porcelain -- VERSION app tests scripts scaffold model_ops donghua config \
+    assets/echarts.min.js assets/battery_grid_web.html assets/ui 部署.sh 2>/dev/null
+}
+stamp_valid() {
+  [ -f "$STAMP_FILE" ] || return 1
+  git rev-parse --git-dir >/dev/null 2>&1 || return 1
+  [ -z "$(deploy_scope_dirty)" ] || return 1
+  python - "$STAMP_FILE" <<'PY'
+import json, subprocess, sys
+try:
+    d = json.load(open(sys.argv[1], encoding="utf-8"))
+    commit = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+    py = f"{sys.version_info.major}.{sys.version_info.minor}"
+    ok = (d.get("full") is True and d.get("commit") == commit and d.get("python") == py)
+    raise SystemExit(0 if ok else 1)
+except SystemExit:
+    raise
+except Exception:
+    raise SystemExit(1)
+PY
+}
+write_stamp() {
+  git rev-parse --git-dir >/dev/null 2>&1 || return 1
+  [ -z "$(deploy_scope_dirty)" ] || return 1
+  mkdir -p runtime/tmp
+  python - "$STAMP_FILE" <<'PY'
+import json, platform, subprocess, sys, time
+commit = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+data = {
+    "full": True,
+    "commit": commit,
+    "python": f"{sys.version_info.major}.{sys.version_info.minor}",
+    "platform": platform.system(),
+    "passed_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
+}
+with open(sys.argv[1], "w", encoding="utf-8") as fh:
+    json.dump(data, fh, ensure_ascii=False, indent=2)
+PY
+}
+
 TMP_D="$(mktemp -d "${TMPDIR:-/tmp}/deploy.XXXXXX")" || die "mktemp 失败"
 PAIRS="$TMP_D/pairs.tsv"     # 本地文件<TAB>远端路径<TAB>显示名（比对实例，可重复）
 RHASH="$TMP_D/rhash.txt"     # 远端路径 → md5 / MISSING
@@ -116,10 +162,25 @@ trap 'rm -rf "$TMP_D"' EXIT
 # 哈希表（纯 bash 比对，避免每文件起 awk/grep 子进程 —— Windows 上进程开销比计算还大）
 declare -A RH=() LH=() CHG_SET=()
 
-# ── 0. 本地自检（正式部署必须通过；--check 不跑） ────────────────────────────
-if [ "$CHECK_ONLY" = "0" ] && [ "$RUN_TESTS" = "1" ]; then
-  step "0. 本地跑全套 selftest"
-  bash scripts/check.sh || die "本地自检有红的，先修再部署"
+# ── 0. 本地自检（正式部署必须通过；--check 不跑；--fast 只复用干净 commit 的通过戳） ──
+if [ "$CHECK_ONLY" = "0" ]; then
+  if [ "$FAST" = "1" ]; then
+    if stamp_valid; then
+      step "0. 复用完整检查通过戳（--fast）"
+      RUN_TESTS=0
+    else
+      die "--fast 需要当前干净提交已有完整 check.sh 通过戳；先跑 bash scripts/check.sh"
+    fi
+  fi
+  if [ "$RUN_TESTS" = "1" ]; then
+    step "0. 本地跑全套 selftest"
+    bash scripts/check.sh || die "本地自检有红的，先修再部署"
+    if write_stamp; then
+      echo "  ✅ 已记录完整检查通过戳：$STAMP_FILE"
+    else
+      echo "  ⚠ 工作区不干净或不是 git 仓库，未写通过戳"
+    fi
+  fi
 fi
 
 # ── 1. 清点 ─────────────────────────────────────────────────────────────────

@@ -463,6 +463,67 @@ def test_t4_backup_failure_blocks_upload(c: Checker) -> None:
         sb.close()
 
 
+def test_t5_fast_stamp(c: Checker) -> None:
+    print("\nT5 --fast 只复用干净提交的完整检查通过戳")
+    git = shutil.which("git")
+    if not git:
+        print("  SKIP  本机没有 git —— 跳过 --fast 用例")
+        return
+    env = dict(os.environ)
+    env.update({"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t",
+                "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"})
+
+    def commit_all(sb: Sandbox) -> str:
+        for args in (["init", "-q"], ["add", "-A"], ["commit", "-q", "-m", "init"]):
+            subprocess.run([git, "-C", str(sb.project), *args], check=True, env=env)
+        return subprocess.check_output(
+            [git, "-C", str(sb.project), "rev-parse", "HEAD"], text=True).strip()
+
+    sb = Sandbox()
+    try:
+        (sb.state / "mode").write_text("normal", encoding="utf-8")
+        r = sb.run("--fast", extra_env={"FAKE_CHECK_RC": "1"})
+        out = r.stdout + r.stderr
+        c.ok(r.returncode != 0 and "通过戳" in out,
+             "--fast 无通过戳时失败并说明原因", out)
+        c.ok(not _read_log(sb.state / "check.log").strip()
+             and not _read_log(sb.state / "ssh.log").strip(),
+             "--fast 无通过戳时不跑测试、不连 SSH")
+    finally:
+        sb.close()
+
+    sb = Sandbox()
+    try:
+        # 夹具故意放 CRLF .sh 给 --check 用例；--fast 正式部署要求工作区干净，先统一为 LF 再提交
+        (sb.project / "scripts/crlf_probe.sh").write_text(
+            "#!/bin/sh\necho probe\n", encoding="utf-8", newline="\n")
+        head = commit_all(sb)
+        (sb.state / "mode").write_text("normal", encoding="utf-8")
+        stamp = sb.project / "runtime/tmp/check_stamp.json"
+        stamp.parent.mkdir(parents=True, exist_ok=True)
+        stamp.write_text(json.dumps({
+            "full": True, "commit": head,
+            "python": f"{sys.version_info.major}.{sys.version_info.minor}",
+        }), encoding="utf-8")
+        r = sb.run("--fast", extra_env={"FAKE_CHECK_RC": "1"})
+        out = r.stdout + r.stderr
+        c.ok(r.returncode == 0,
+             "干净提交 + 有效通过戳：--fast 跳过检查并部署成功", out[-800:])
+        c.ok(not _read_log(sb.state / "check.log").strip(),
+             "有效通过戳时未调用 check.sh", _read_log(sb.state / "check.log"))
+
+        (sb.project / "app/main.py").write_text("# dirty\n", encoding="utf-8")
+        (sb.state / "ssh.log").unlink(missing_ok=True)
+        r = sb.run("--fast", extra_env={"FAKE_CHECK_RC": "1"})
+        out = r.stdout + r.stderr
+        c.ok(r.returncode != 0 and "通过戳" in out,
+             "工作区变脏后 --fast 拒绝复用通过戳", out)
+        c.ok(not _read_log(sb.state / "ssh.log").strip(),
+             "--fast 失效时在 SSH 前中止")
+    finally:
+        sb.close()
+
+
 def main() -> int:
     if not DEPLOY.is_file():
         print("SKIP 本地没有 部署.sh（盒子环境不跑发布测试）")
@@ -472,6 +533,7 @@ def main() -> int:
     test_t2_tests_before_ssh(c)
     test_t3_required_and_recursive(c)
     test_t4_backup_failure_blocks_upload(c)
+    test_t5_fast_stamp(c)
     print(f"\n合计：PASS {c.passed}，FAIL {c.failed}")
     return 1 if c.failed else 0
 

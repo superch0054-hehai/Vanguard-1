@@ -30,21 +30,29 @@ docs/         设计/计划/接入资料
 ```bash
 cd neware_comms
 python -m py_compile app/*.py tests/*.py
+# 迭代时可只跑相关套件（映射不到改动会退化为全量）
+bash scripts/check.sh --changed
+bash scripts/check.sh --only selftest_ui_ai.py
+bash scripts/check.sh          # 提交/发布前的完整回归
 for f in tests/selftest*.py; do python "$f" >/dev/null || echo "FAIL $f"; done
 ```
 
 ## 部署
 
 ```bash
-bash scripts/check.sh          # 本地/盒子 29 套，紧凑输出
+bash scripts/check.sh          # 本地/盒子全套，紧凑输出
 bash scripts/status.sh         # 版本/服务/端口/快照/租约
 bash scripts/deploy_check.sh   # 部署漂移，只打印差异
 ```
 
 ```bash
 bash 部署.sh --check      # 只核对
-bash 部署.sh              # 备份 → 上传 → LF → 逐字节核对 → 刷新共享目录
+bash 部署.sh              # 完整自检 → 备份 → 上传 → LF → 逐字节核对 → 刷新共享目录
+bash 部署.sh --fast       # 只复用“当前干净 commit 已完整通过 check.sh”的通过戳；否则拒绝
 ```
+
+完整 `check.sh` 通过后会写本地 `runtime/tmp/check_stamp.json`（不进 git）；`--fast` 仅在
+commit、Python 主次版本一致且部署范围无未提交改动时生效。正式发布仍建议默认完整部署。
 
 部署完成后重启服务：
 
