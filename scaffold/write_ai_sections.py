@@ -35,10 +35,9 @@ import urllib.request
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-MODEL_BASE = os.environ.get("MODEL_BASE", "http://10.201.9.180:12345/v1")
-# ★ 2026-10-13：盒子换成 Qwen3.6-35B-A3B-W4A8（容器 qwen36），旧的 27B 已停。
-#   服务端**同时挂着旧名的别名**，所以旧名字也还能用；但日志要报真话，默认值就写新的。
-MODEL = os.environ.get("MODEL_NAME", "Qwen3.6-35B-A3B-W4A8")
+MODEL_BASE = os.environ.get("MODEL_BASE", "http://127.0.0.1:12345/v1")
+# 新盒子部署 Qwen4-35B-A3B-W4A8-E8H8（容器 vllm4），端口沿用平台约定的 12345。
+MODEL = os.environ.get("MODEL_NAME", "Qwen4-35B-A3B-W4A8-E8H8")
 
 
 def served_models() -> list:

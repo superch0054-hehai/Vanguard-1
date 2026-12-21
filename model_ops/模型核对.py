@@ -3,8 +3,8 @@
 """模型权重完整性核对 —— 传完没有、有没有截断。**不依赖源文件，可在盒子上直接跑**。
 
     python3 模型核对.py [目录]
-    python3 模型核对.py                       # 默认查 35B
-    python3 模型核对.py /home/admin/jerry/Qwen3.8-27B-AWQ-INT4
+    python3 模型核对.py                       # 默认查 Qwen4-35B
+    python3 模型核对.py /home/admin/jerry/Qwen4-35B-A3B-W4A8-E8H8
 
 四条独立证据（任一条不过就打印缺什么、退出码 1，可直接当"切换前闸门"）：
   ① 分片清单与 index.json 对得上（index 里列了几个分片，磁盘上就该有几个）；
@@ -22,11 +22,11 @@ import os
 import struct
 import sys
 
-D = sys.argv[1] if len(sys.argv) > 1 else "/home/admin/jerry/Qwen3.6-35B-A3B-W4A8"
+D = sys.argv[1] if len(sys.argv) > 1 else "/home/admin/jerry/Qwen4-35B-A3B-W4A8-E8H8"
 REQUIRED = ("config.json", "generation_config.json", "model.safetensors.index.json",
             "tokenizer.json", "tokenizer_config.json", "vocab.json", "merges.txt",
             # 这个族是多模态（image-text-to-text）：vLLM 起服务要图像/视频预处理配置
-            "preprocessor_config.json")
+            "preprocessor_config.json", "processor_config.json")
 bad = []
 
 print(f"目录: {D}")
