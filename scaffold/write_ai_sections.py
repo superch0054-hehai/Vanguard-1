@@ -531,7 +531,7 @@ def call_model(prompt: str, max_tokens: int = 12000, live: "LiveProse | None" = 
             "messages": [{"role": "user", "content": prompt}],
             "temperature": 0.2,
             "max_tokens": max_tokens,
-            "chat_template_kwargs": {"enable_thinking": False}}
+            "chat_template_kwargs": {"enable_thinking": True}}
     if live is None:                           # 今天的老路：一次性调用（行为一字不改）
         req = urllib.request.Request(MODEL_BASE + "/chat/completions",
                                      data=json.dumps(body).encode(),

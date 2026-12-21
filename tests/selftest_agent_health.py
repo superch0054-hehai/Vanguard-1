@@ -5,7 +5,7 @@
 覆盖的故障类型（每一类都是真机上出现过或最可能出现的）：
   · 全绿 → rc=0（并核对探针请求体真的照契约发）
   · 版本不是 2.2.x / 版本字段缺失 → rc=1
-  · max_tokens 缺失 / 超 2048 / enable_thinking 不是 false → rc=1
+  · max_tokens 缺失 / 超 2048 / enable_thinking 不是 true → rc=1
   · MCP 工具列表 502 / 缺一个工具 / 有但未启用 → rc=1
   · 探针 finish_reason=length + 一长串 "!" → rc=1 且提示重建 qwen36 容器
   · 探针正常答话但不调工具 → rc=1（证明这一项不是"看到响应就算过"）
@@ -50,7 +50,7 @@ def fresh_state() -> dict:
                     "extra_models": [{"id": MODEL,
                                       "generate_kwargs": {
                                           "extra_body": {"chat_template_kwargs":
-                                                         {"enable_thinking": False}},
+                                                         {"enable_thinking": True}},
                                           "temperature": 0.2,
                                           "max_tokens": 1024}}]}],
         "tools": [{"name": n, "description": "", "input_schema": {}, "enabled": True}
@@ -231,12 +231,12 @@ def check_model_kwargs(c: Checker) -> None:
     c.ok(rc == 1 and "max_tokens=4096" in fail_line(out, "模型参数"),
          "max_tokens=4096（超 2048）→ rc=1 并报出该值", fail_line(out, "模型参数"))
 
-    def thinking_on(s):
+    def thinking_off(s):
         s["models"][0]["extra_models"][0]["generate_kwargs"]["extra_body"][
-            "chat_template_kwargs"]["enable_thinking"] = True
-    rc, out, _o, _s = scenario(mutate=thinking_on)
+            "chat_template_kwargs"]["enable_thinking"] = False
+    rc, out, _o, _s = scenario(mutate=thinking_off)
     c.ok(rc == 1 and "enable_thinking" in fail_line(out, "模型参数"),
-         "enable_thinking=true → rc=1（开着思考会烧光输出预算）",
+         "enable_thinking=false → rc=1（当前要求开启 Qwen4 思考）",
          fail_line(out, "模型参数"))
 
     rc, out, _o, _s = scenario(

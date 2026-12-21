@@ -244,7 +244,7 @@ def test_constants(c: Checker, ms) -> None:
     c.ok(ms.MAX_INPUT_LENGTH == 102400,
          "max_input_length = 102400（与 vLLM --max-model-len 对齐）",
          str(ms.MAX_INPUT_LENGTH))
-    c.ok(ms.THINKING is False, "enable_thinking = false（关思考）", repr(ms.THINKING))
+    c.ok(ms.THINKING is True, "enable_thinking = true（开启 Qwen4 思考）", repr(ms.THINKING))
     c.ok(ms.TEMPERATURE == 0.2, "temperature = 0.2", repr(ms.TEMPERATURE))
     c.ok(ms.EXPECTED_CONFIG_OVERRIDES == ["generate_kwargs"],
          "config_overrides 含 generate_kwargs", str(ms.EXPECTED_CONFIG_OVERRIDES))
@@ -253,7 +253,7 @@ def test_constants(c: Checker, ms) -> None:
     c.ok(set(body) == {"generate_kwargs", "config_overrides", "max_input_length"},
          "★ PUT body 顶层三个键（形状照 AGENTS 记的接口）", str(list(body)))
     c.ok(body.get("generate_kwargs") == {
-        "extra_body": {"chat_template_kwargs": {"enable_thinking": False}},
+        "extra_body": {"chat_template_kwargs": {"enable_thinking": True}},
         "temperature": 0.2, "max_tokens": 1024},
         "PUT body 的 generate_kwargs 就是期望值", str(body.get("generate_kwargs")))
     c.ok(body.get("max_input_length") == 102400,
@@ -301,7 +301,7 @@ def test_check(c: Checker, ms, fake: FakePaw) -> None:
     c.ok(rc == 0, "全部一致 → rc=0", out[-200:])
     c.ok("一致" in out, "输出里说清一致")
     c.ok(fake.puts == [], "★ --check 一个写请求都不发（只读）")
-    c.ok("max_tokens=1024" in out and "enable_thinking=false" in out,
+    c.ok("max_tokens=1024" in out and "enable_thinking=true" in out,
          "★ 读的是 extra_models[] 那一项（provider 顶层那个 {} 不算数）", out[-240:])
 
     # ① max_tokens 漂移（退化熔断没了 —— 2026-10-26 那条占槽 20 分钟的事故）
@@ -314,12 +314,12 @@ def test_check(c: Checker, ms, fake: FakePaw) -> None:
     c.ok(any("max_tokens" in x and "2048" in x and "1024" in x for x in lines),
          "★ 逐项打印，且写出「现在 / 应为」两个值", str(lines))
 
-    # ② 思考没关（正文可能为空）
+    # ② 思考没开（被改成 false）
     gk = ms.expected_generate_kwargs()
-    gk["extra_body"]["chat_template_kwargs"]["enable_thinking"] = True
+    gk["extra_body"]["chat_template_kwargs"]["enable_thinking"] = False
     fake.reset(gk=gk)
     rc, out, _ = run_sync(ms, "--base", fake.base, "--check")
-    c.ok(rc == 1, "enable_thinking=true → rc=1", out[-160:])
+    c.ok(rc == 1, "enable_thinking=false → rc=1", out[-160:])
     c.ok(any("enable_thinking" in x for x in drift_lines(out)),
          "★ 指出的是 enable_thinking 这一项", str(drift_lines(out)))
 

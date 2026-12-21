@@ -67,7 +67,7 @@ import urllib.request
 # ---------------------------------------------------------------------------
 MAX_TOKENS = 1024          # 退化熔断：约 1024 token（≈22 秒）就停，不占满 65k 上下文
 MAX_INPUT_LENGTH = 102400  # 与 Qwen4 vLLM --max-model-len 对齐，压缩点 0.8×=81920
-THINKING = False           # 关思考：开着时正文可能为空（finish_reason=length）
+THINKING = True            # 开启 Qwen4 思考：reasoning_content 返回思考过程，正文仍正常输出
 TEMPERATURE = 0.2          # 与现场实测一致（2026-10-26 回读值）
 OVERRIDE_KEY = "generate_kwargs"
 EXPECTED_CONFIG_OVERRIDES = [OVERRIDE_KEY]
@@ -415,7 +415,7 @@ def _print_head(base: str, state: dict) -> None:
 
 def _print_drift(drift: list[str], hint: str = "") -> None:
     if not drift:
-        print(f"✅ 一致：关思考 + max_tokens 熔断 + 显式 {MAX_INPUT_LENGTH} 上下文窗口都在位")
+        print(f"✅ 一致：思考开关 + max_tokens 熔断 + 显式 {MAX_INPUT_LENGTH} 上下文窗口都在位")
         return
     print(f"❌ 有 {len(drift)} 处漂移" + (f"（{hint}）" if hint else "") + "：")
     for item in drift:

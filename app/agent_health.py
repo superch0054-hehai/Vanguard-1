@@ -212,9 +212,9 @@ def _check_model_config(ctx: dict) -> dict:
         problems.append(f"max_tokens={mt} 不在 1~{MAX_TOKENS_CAP}"
                         f"（太小会截断正常回答，太大挡不住退化）")
     thinking = _dig(gk, "extra_body", "chat_template_kwargs", "enable_thinking")
-    if thinking is not False:
-        problems.append("extra_body.chat_template_kwargs.enable_thinking 不是 false"
-                        f"（现在是 {thinking!r}；开着思考会把输出预算烧光）")
+    if thinking is not True:
+        problems.append("extra_body.chat_template_kwargs.enable_thinking 不是 true"
+                        f"（现在是 {thinking!r}；当前要求开启 Qwen4 思考）")
     temp = gk.get("temperature")
     if temp is None:
         problems.append("缺 temperature")
@@ -223,7 +223,7 @@ def _check_model_config(ctx: dict) -> dict:
 
     return {"name": T_MODEL, "ok": True,
             "detail": (f"{provider_id} / {model_id}：max_tokens={mt}、"
-                       f"enable_thinking=false、temperature={temp}")}
+                       f"enable_thinking=true、temperature={temp}")}
 
 
 # ---------------------------------------------------------------------------

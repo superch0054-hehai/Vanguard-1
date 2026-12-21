@@ -77,7 +77,7 @@ def fresh_state() -> dict:
                     "extra_models": [{"id": MODEL,
                                       "generate_kwargs": {
                                           "extra_body": {"chat_template_kwargs":
-                                                         {"enable_thinking": False}},
+                                                         {"enable_thinking": True}},
                                           "temperature": 0.2,
                                           "max_tokens": 1024}}]}],
         "tools": [{"name": n, "description": "", "input_schema": {}, "enabled": True}
