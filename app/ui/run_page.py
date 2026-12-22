@@ -491,7 +491,7 @@ def metrics_rows(root: Path, chs: list[str]) -> list[list[str]]:
     """四颗电芯的关键指标 —— **只用不需要「活性物质质量」的量**。
 
     ★ 比容量（mAh·g⁻¹）要质量，而质量在本项目是"人给的 / 报告里暂定 2 mg"，
-      页面**不擅自折算**（AGENTS.md 五、数据口径）。
+      页面**不擅自折算**，口径由后端统一给出。
     ★ 数据来源 = console.channel_soh()：它取该通道**当前**那个数据集（live 优先、同目录取最大
       testid —— 取**哪一份**与 report_pack.load_cell 一致）、并用 steps.csv **现算**
       （probe.soh_preview）。★ 2026-10-16 起**计算口径也一致了**：容量保持率的基准圈统一为

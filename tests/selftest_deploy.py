@@ -524,6 +524,40 @@ def test_t5_fast_stamp(c: Checker) -> None:
         sb.close()
 
 
+def test_t6_dirty_gate(c: Checker) -> None:
+    print("\nT6 普通部署只接受干净提交（脏树在备份/上传前中止）")
+    git = shutil.which("git")
+    if not git:
+        print("  SKIP  本机没有 git —— 跳过脏树闸用例")
+        return
+    env = dict(os.environ)
+    env.update({"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t",
+                "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"})
+    sb = Sandbox()
+    try:
+        (sb.project / "scripts/crlf_probe.sh").write_text(
+            "#!/bin/sh\necho probe\n", encoding="utf-8", newline="\n")
+        for args in (["init", "-q"], ["add", "-A"], ["commit", "-q", "-m", "init"]):
+            subprocess.run([git, "-C", str(sb.project), *args], check=True, env=env)
+        (sb.state / "mode").write_text("normal", encoding="utf-8")
+
+        r_clean = sb.run()
+        out_clean = r_clean.stdout + r_clean.stderr
+        c.ok(r_clean.returncode == 0, "干净提交普通部署成功", out_clean[-800:])
+        c.ok("部署范围内无未提交改动" in out_clean, "干净提交通过脏树闸")
+
+        (sb.project / "app/main.py").write_text("# dirty\n", encoding="utf-8")
+        scp_before = _read_log(sb.state / "scp.log")
+        r_dirty = sb.run()
+        out = r_dirty.stdout + r_dirty.stderr
+        scp_after = _read_log(sb.state / "scp.log")
+        c.ok(r_dirty.returncode != 0 and "未提交改动" in out,
+             "脏树普通部署失败并说明原因", out[-600:])
+        c.ok(scp_after == scp_before, "脏树在任意 scp 上传前中止")
+    finally:
+        sb.close()
+
+
 def main() -> int:
     if not DEPLOY.is_file():
         print("SKIP 本地没有 部署.sh（盒子环境不跑发布测试）")
@@ -534,6 +568,7 @@ def main() -> int:
     test_t3_required_and_recursive(c)
     test_t4_backup_failure_blocks_upload(c)
     test_t5_fast_stamp(c)
+    test_t6_dirty_gate(c)
     print(f"\n合计：PASS {c.passed}，FAIL {c.failed}")
     return 1 if c.failed else 0
 

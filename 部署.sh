@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # 部署.sh —— 本地开发目录 → 盒子 ~/batterylab 的**唯一上传入口**。
 #
-# 目录整理（2026-11-04）后的布局：
+# 目录布局：
 #   ~/batterylab/app         Python 运行模块
 #   ~/batterylab/tests       selftest_*.py
 #   ~/batterylab/scripts     service.sh / dh_*.sh / td_*.sh / asr_setup.sh
@@ -23,8 +23,7 @@
 #   bash 部署.sh --dirty-ok   # 允许带未提交改动部署（默认拒绝）
 #   bash 部署.sh --fast       # 当前干净 commit 已完整通过 check.sh 时，复用通过戳跳过重复全量
 #
-# 提速要点（2026-11-22）：
-#   * 远端 md5 一次批量算（路径清单走 stdin），不再每个文件一次 SSH（旧版 131 次）；
+# 批量远端 md5（路径清单走 stdin），减少 SSH 次数；
 #   * 只 scp 缺失/内容不同的文件；全部一致时不上传；
 #   * make_share 只在共享相关内容变更时跑（盒子 /refresh 与出报告闸门可另行刷新）；
 #   * 部署前后各一次批量核对，判定口径不变（忽略行尾符）。
@@ -514,4 +513,4 @@ echo
 echo "✅ 部署完成（耗时 $((SECONDS - T0)) 秒）"
 echo "   备份：$BK"
 echo "   下一步出报告： ssh $BOX 'cd $SHARE && bash $ENTRY 10-1 10-2'"
-echo "   （体系/变量要填对时，先看 LABEL_A/LABEL_B 环境变量，见 AGENTS.md 七之三）"
+echo "   （体系/变量要填对时，先看 LABEL_A/LABEL_B 环境变量）"

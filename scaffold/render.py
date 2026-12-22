@@ -378,7 +378,7 @@ def render(ctx, labels):
                              d.get("magnitude", "—")]
                             for d in b35a.get("dimension_summary", [])])
 
-    # ---- 图表位（图号与《协会第二版报告》一致；**共 5 张**，图 6 已取消）----
+    # ---- 图表位（图号与《协会第二版报告》一致；共 6 张）----
     # ★ 图号 ↔ 用哪一对：查契约里的 figures 字段（唯一出处 = report_pack.FIGURE_PAIRS）。
     #   图1/3/4/5 = 对①（长循环）；图2 = 对②（倍率）。**不要在这里写死通道号**。
     fg = ctx.get("figures") or {}

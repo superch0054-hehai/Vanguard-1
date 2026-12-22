@@ -471,7 +471,7 @@ def build_index(recs: list[dict], generated: str, data_dir: Path,
     a("")
     a("例如 `channel=27-188-10-1/testid=247/summary.md`。")
     a("")
-    a("> ⚠️ 这些是**旧测试**：同通道当前在跑的那一轮见本目录的 `AGENTS.md`。"
+    a("> ⚠️ 这些是**旧测试**：同通道当前在跑的那一轮见本目录的数据集索引。"
       "（判断依据：该轮 `progress.json` 的 `finished` 是否为 false。）")
     a("")
     if any(not r.get("upload_complete") for r in recs):
@@ -604,7 +604,7 @@ def build_summary(r: dict, data_dir: Path, generated: str, live_entries: list[di
                       if e["channel"] == r.get("channel")), None)
     if live_same:
         L.append(f"> ⚠️ **这是旧测试**（同通道当前进行中的是 `live/testid={live_same}`）：不要把它当成当前那颗电芯，")
-        L.append("> 要出报告请走 `换通道出报告.sh`（见共享目录根的 `AGENTS.md`）。")
+        L.append("> 要出报告请走 `换通道出报告.sh`（见共享目录根的同名入口）。")
         L.append("")
     a("")
     a("## 基本信息")
@@ -844,9 +844,7 @@ def main() -> int:
         build_readme(recs, generated), encoding="utf-8")
     (share_dir / "datasets.md").write_text(
         build_index(recs, generated, data_dir, live_entries), encoding="utf-8")
-    # 根入口一页纸：写两个名字（AGENTS.md 是约定俗成的入口名，00- 开头保证排在目录最前）
-    # 不再生成共享目录根的 AGENTS.md / 00-先读我.md（那是给 Agent 的入口页，
-    # 报告链路不经过 Agent 了）。共享目录只剩下数据 + 报告工具 + 脚手架。
+    # 共享目录只保留数据 + 报告工具 + 脚手架，不生成 Agent 入口页。
     # ★ 2026-10-06：不再生成 live/ 区。
     #   水桶模型下"进行中/已结束"由每个桶自己的 progress.json 表达，
     #   live/ 这个并行目录已经取消（原来它会**每次都被重建**，
@@ -870,9 +868,8 @@ def main() -> int:
           + ("" if args.docs_only else " + CSV") + "）")
     print()
     print("AI 助手的读法：")
-    print(f"  0. 读 {share_dir}/AGENTS.md        ← ★ 要出报告就照这一页走")
-    print(f"  1. 读 {share_dir}/README.md         ← 口径规则")
-    print(f"  2. 读 {share_dir}/datasets.md       ← 知道有哪些数据")
+    print(f"  0. 读 {share_dir}/README.md         ← 口径规则")
+    print(f"  1. 读 {share_dir}/datasets.md       ← 知道有哪些数据")
     print(f"  3. 读 channel=.../testid=.../summary.md  ← 看具体某颗电池")
     return 0
 

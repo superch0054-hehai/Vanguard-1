@@ -1,16 +1,9 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""报告图的**数据与图表语义层**（旧手写 SVG 引擎保留作回退）。
+"""报告图的数据与图表语义层：ChartSpec 与六张图的构造逻辑。
 
-★ 2026-11-03：渲染换成 `figures_mpl.py`（matplotlib）。
-★ 2026-11-04：旧的手写 SVG 引擎已删除。本文件只保留 `ChartSpec`（画什么、
-  标什么、图注写什么的指令）与六张图的构造逻辑；真正的绘制统一由
-  `figures_mpl.MplCycleChart` 完成（`report_build.py` 启动时 install）。
-  盒子上 matplotlib 3.11.2 / numpy / scipy 在 `~/batterylab/vendor/dh_pkgs`（东华工作台在用），
-  系统也装了 Noto Sans CJK —— 当年"盒子装不了 matplotlib"的前提已经过时。
-
-SVG 是纯文本格式，浏览器 / Word / PPT 都能用，矢量缩放不失真。
-中文靠 `font-family` 交给渲染端（盒子只管生成，不负责渲染）。
+渲染由 `figures_mpl.MplCycleChart` 完成（`report_build.py` 启动时 install）；
+盒子上 matplotlib / numpy / scipy 位于 `~/batterylab/vendor/dh_pkgs`。
 
 用法：
     from figures import cycle_chart
@@ -608,7 +601,7 @@ def _detail_cycle_rows(detail_rows: list[dict], cycle: int,
     会把两圈并成一条曲线（`report_pack` 里"某圈容量突然翻倍"就是这个）。
 
     重算不可用时退回"明细 `cycleid` = cycle - 1"（单段循环的方案下两者一致，
-    见 AGENTS.md：明细层 cycleid 比工步层小 1）。
+    明细层 cycleid 比工步层小 1）。
     若该圈没有任何行，回退到明细里出现的最小圈号（保证首圈永远画得出来）。
 
     exact=True 时**不回退**：多圈叠加的图必须"没有就是没有"，
@@ -925,7 +918,7 @@ def cycles_of_detail(detail_rows: list[dict],
 
     与 cycles_of 的算法差异只有一处，但很关键：明细层的 cap 是**工步内累计值**，
     工步容量 = 该工步**末条** cap（时间序最后一条）—— 对明细行求和会把同一份
-    容量重复计几十遍（AGENTS.md 记过的坑）。energy 同理。
+    容量重复计几十遍。energy 同理。
 
     ★ 圈号**按工步序列重算**（`probe.cycle_index_of`），**不按明细 cycleid 累加**：
     实测一个 cycleid 里可能塞了两对充放（stepid 2/4 与 7/9），按 cycleid 累加

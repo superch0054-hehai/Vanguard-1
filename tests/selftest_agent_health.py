@@ -218,7 +218,7 @@ def check_version(c: Checker) -> None:
 
 
 def check_model_kwargs(c: Checker) -> None:
-    print(BAR); print("③ 模型参数：熔断 / 关思考"); print(BAR)
+    print(BAR); print("③ 模型参数：熔断 / 思考参数"); print(BAR)
     rc, out, _o, _s = scenario(
         mutate=lambda s: s["models"][0]["extra_models"][0]["generate_kwargs"].pop("max_tokens"))
     c.ok(rc == 1, "max_tokens 缺失 → rc=1", f"rc={rc}｜{out[-300:]}")

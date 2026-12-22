@@ -157,18 +157,10 @@ class Checker:
 
 
 def test_agent_entry(c: Checker) -> None:
-    """共享目录**根**必须有一页纸，把"要出报告走哪条路"写死。
-
-    实测病根（2026-10-03）：`报告任务`/`任务说明` 在整个共享目录里 grep 命中 0 次，
-    Agent 于是自己找 CSV 写了一份报告，还用错数据集（同通道的旧测试 247/244）。
-    路由只能写进它一进门就会读的文件里。
-    """
-    # ★ 2026-10-09 改：报告链路不再经过 Agent，所以共享目录**不再生成**入口页
-    #   （AGENTS.md / 00-先读我.md）。原来这段断言"入口页存在且指向任务说明.md"，
-    #   现在反过来断言"不再生成"，并确认给人和 Agent 的路由改由 README/datasets 承担。
+    """共享目录不生成 Agent 入口页；路由由 README/datasets 承担。"""
     for fn in ("AGENTS.md", "00-先读我.md"):
         c.ok(not (SHARE / fn).exists(),
-             f"★ 不再生成 Agent 入口页 {fn}（报告链路不经过 Agent）")
+             f"★ 不再生成 Agent 入口页 {fn}")
 
     idx = (SHARE / "datasets.md").read_text(encoding="utf-8")
     c.ok("换通道出报告.sh" in idx, "★ 索引顶部指向了报告入口（换通道出报告.sh）")
@@ -180,10 +172,12 @@ def test_agent_entry(c: Checker) -> None:
     rd = (SHARE / "README.md").read_text(encoding="utf-8")
     c.ok("要出分析报告（SOH 报告）" in rd, "★ README 第一屏就有报告路由段")
     c.ok("报告任务/" in rd, "README 目录结构里有 报告任务/")
-    # 夹具里 live 挂在 channel 27-188-10-2，所以同通道的正式数据集 244 应被标注
+    for text_name, text in (("datasets.md", idx), ("README.md", rd)):
+        c.ok("AGENTS.md" not in text, f"★ {text_name} 不引用已不存在的 AGENTS.md")
+    summaries = "\n".join(
+        p.read_text(encoding="utf-8") for p in SHARE.rglob("summary.md"))
+    c.ok("AGENTS.md" not in summaries, "★ summary.md 不引用已不存在的 AGENTS.md")
     sm = next(SHARE.glob("channel=27-188-10-2/testid=244/summary.md"), None)
-    # ★ 2026-10-06：这条横幅原来靠 live 区判断；live 取消后不再出现。
-    #   "旧测试"提示待改成按数据集列表推导（后续小活）。
     c.ok(sm is not None, "同通道的旧数据集 summary 仍在")
     sm2 = next(SHARE.glob("channel=27-188-10-1/testid=247/summary.md"), None)
     c.ok(sm2 is not None and "这是旧测试" not in sm2.read_text(encoding="utf-8"),
@@ -191,12 +185,7 @@ def test_agent_entry(c: Checker) -> None:
 
 
 def test_retention_baseline() -> int:
-    """★ 容量保持率的**基准圈 = 第 4 圈**（用户 2026-10-16 拍板）—— 直接喂合成工步验。
-
-    为什么单独测：这条口径同时决定「页面上那个数」「agent 答的数」「报告里的数」，
-    而它曾经是**第 1 圈**（于是首圈化成会把保持率压到 17% 那种假低值，实测误导过 agent）。
-    这里用"第 1 圈是化成、后续正常"的合成数据，把三种情形一次钉住。
-    """
+    """容量保持率基准圈由 `probe` 与 `report_pack` 共用，覆盖四类可用圈情形。"""
     c = Checker()
     print(BAR); print("容量保持率的基准圈（第 4 圈）"); print(BAR)
     import probe
@@ -287,6 +276,7 @@ def main() -> int:
     c = Checker()
     readme = SHARE / "README.md"
     index = SHARE / "datasets.md"
+    c.ok("AGENTS.md" not in r.stdout, "★ CLI 输出不引用已不存在的 AGENTS.md")
 
     print()
     print(BAR)

@@ -28,7 +28,7 @@ OUT_ROLE = TMP / "任务包_角色名"
 SCAFFOLD = SCAFFOLD_DIR
 BAR = "=" * 66
 
-# 期望的五张图（文件名 = 渲染模板 FIGURE:1..5 必须对上的那几张；图 6 已取消）
+# 期望的六张图（文件名 = 渲染模板 FIGURE:1..6 必须对上的那几张）
 WANT_FIGS = [
     "对比_长循环_STD_vs_1%Q④.svg",
     "对比_首效VQ_STD_vs_1%Q④.svg",
@@ -1060,7 +1060,7 @@ def main() -> int:
 
     print()
     print(BAR)
-    print("② 五张图与图位一一对上（平均电压图消失过，就是这里没测）")
+    print("② 六张图与图位一一对上（平均电压图消失过，就是这里没测）")
     print(BAR)
     for name in WANT_FIGS:
         p = OUT / "图" / name
@@ -1084,7 +1084,7 @@ def main() -> int:
          "★ CSS 真的在 <style> 里面（否则样式会当正文显示）")
     # ★ 章节与图号顺序必须与《协会第二版报告》一致：
     #   3.1 长循环 → 3.2 倍率 → 3.3 首圈库伦效率 → 3.4 平均电压 →
-    #   3.5 dQ/dV → 3.6 横向对比（图 1~5 一一对应；图 6 已取消）
+    #   3.5 dQ/dV → 3.6 横向对比（图 1~6 一一对应）
     body = tmpl.split("sec-3-1-长循环性能分析")[1].split("4.1  核心电化学性能结论")[0]
     seq = [a.strip() if a else "FIG" + b for a, b in
            re.findall(r"<h2[^>]*>([^<]+)</h2>|<!--FIGURE:(\d+)-->", body)

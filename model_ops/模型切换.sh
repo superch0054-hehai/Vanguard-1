@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Qwen3.6-35B-A3B-W4A8（容器 qwen36）启停；仅保留这一套模型，不再维护 27B。
-#   bash 模型切换.sh check    核对 35B 权重是否完整（不碰容器）
-#   bash 模型切换.sh start    启动 qwen36（等价旧 to-35b）
+# Qwen3.6-35B-A3B-W4A8（容器 qwen36）启停。
+#   bash 模型切换.sh check    核对权重是否完整（不碰容器）
+#   bash 模型切换.sh start    启动 qwen36（兼容旧 to-35b 子命令）
 #   bash 模型切换.sh stop     停止并删除 qwen36 容器
 #   bash 模型切换.sh restart  重建并启动 qwen36
 #   bash 模型切换.sh status   看容器 + 12345 端口当前服务模型

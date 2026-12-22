@@ -2,19 +2,10 @@
 # -*- coding: utf-8 -*-
 """AI 撰写判断类章节：调本机模型把 3.6/4.1/4.2/4.3/5.2 共 21 段一次写完。
 
-为什么由脚本调模型、而不是等 Agent 自己写：
-    实测 QwenPaw **不会每次重读工作流** —— 它记得"生成报告=跑那三条命令"就照旧执行，
-    于是"让 AI 写判断章节"这条永远落不了地（用户连续两次验证"无效"）。
-    把它变成**流水线内部的一步**，才是机械保证：谁来触发都一样。
-
 要点：
-  · 一次调用写完 21 段（逐段调用要一个小时；批量只付一次固定开销）；
+  · 一次调用写完 21 段；流式输出写进 `段落/_正在写.txt`，流式失败退回一次性调用；
   · 数字纪律：AI 段里不许出现测试数值（表/图号、1 wt%、n=1 除外）—— 写进提示词，也由校验器兜底；
-  · 写完交给 split_batch.py 拆段 + 过闸；不合格的**自动回灌重写一次**（只重写不合格的那几段）。
-  · ★ 2026-10-15：这次调用改**流式**（用户实测"这一步没有流式吐字"）——边收边把 JSON 里
-    的**判断正文**抠出来写进 `段落/_正在写.txt`（界面实时显示"模型在写"，每写完一段补一行
-    进度）；流式失败自动退回一次性调用。**解析 / 校验 / 落盘那条路径一个字没动**：
-    这里累加出来的整段文本 = 原来非流式接口的返回值。
+  · 写完交给 split_batch.py 拆段 + 过闸；不合格的自动回灌重写一次。
 
 用法（在任务包目录里跑）：
     python3 write_ai_sections.py            # 写 21 段 + 拆段 + 校验（失败自动重试一次）
@@ -30,6 +21,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.request
 from pathlib import Path
@@ -671,7 +663,7 @@ def _write_sections(pkg: Path, args) -> int:
         if "404" in str(e) or "Not Found" in str(e):
             print(f"   ↳ 多半是**模型名对不上**：服务端在服务 {_served or '（问不到）'}，"
                   f"而本脚本请求的是 {MODEL}。"
-                  f"改法：设 MODEL_NAME，或看 模型运维/模型切换.sh（启动脚本里挂别名）。",
+                  f"改法：设 MODEL_NAME，或看 model_ops/模型切换.sh。",
                   file=sys.stderr)
         # ★ 关键：失败时**不许**把上一轮的 AI 段留在包里（见 invalidate_ai_paragraphs）
         invalidate_ai_paragraphs(pkg, AI_BLOCKS, f"调模型失败：{type(e).__name__}")
@@ -679,12 +671,11 @@ def _write_sections(pkg: Path, args) -> int:
     try:
         blocks = parse_blocks(out)
     except Exception as e:
-        print(f"⚠️ 解析模型输出失败：{str(e)[:120]}（原样存 /tmp/ai_raw.txt 供排查）", file=sys.stderr)
+        print(f"⚠️ 解析模型输出失败：{str(e)[:120]}（原样存临时目录 ai_raw.txt 供排查）", file=sys.stderr)
         try:
-            Path("/tmp/ai_raw.txt").write_text(out, encoding="utf-8")
+            Path(tempfile.gettempdir(), "ai_raw.txt").write_text(out, encoding="utf-8")
         except OSError as _we:
-            # 盒子（Linux）上这行一定能写；Windows 本地没有 /tmp 时也不能因此**跳过**
-            # 下面的作废动作 —— 否则旧 AI 段就悄悄留在包里了。
+            # 原始输出没存下来也不能跳过后面的作废动作。
             print(f"   （原始输出没存下来：{type(_we).__name__}）", file=sys.stderr)
         invalidate_ai_paragraphs(pkg, AI_BLOCKS, "模型输出解析失败")
         return 0

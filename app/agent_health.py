@@ -8,26 +8,16 @@
     python agent_health.py --skip-probe       # 不打扰模型，只查配置
     python agent_health.py --json             # 结构化结果（给脚本/巡检用）
 
-为什么要有它（每一条都是真机上踩过的）：
-  · **关思考 / max_tokens 熔断**在 QwenPaw 的**模型级 `generate_kwargs`** 里，不是代码；
-    容器重建后可能丢 —— 丢了的表现是一条退化请求吐 `!` 到 65k 上下文，把
-    `--max-num-seqs 1` 的唯一执行槽占半小时，报告也一起卡住（2026-10-26）。
-  · **工具白名单**只认 QwenPaw 那次注册的值：少一个工具，agent 就「看不到」它，
-    而对话上只表现为"答得不全"，**从结果上看不出来**。
-  · **带 tools 的请求退化**（2026-10-27）：模型容器运行态坏了时，同一句"你好"
-    不带 tools 正常、带 tools 就吐一长串 `!`。探针这一项专门抓它，并直接指向
-    「重建 qwen36 容器」这条处置。
-
-五道检查（各自独立报 PASS/FAIL，失败那行写清缺什么）：
+五道检查（各自独立报 PASS/FAIL）：
   ① 版本          GET /api/version            必须是 2.2.x
   ② 生效模型      GET /api/agents             default agent 的 active_model
-  ③ 模型参数      GET /api/models             max_tokens 熔断 / 关思考 / temperature
+  ③ 模型参数      GET /api/models             思考参数 / max_tokens 熔断 / temperature
   ④ MCP 工具      GET /api/mcp/tools/<key>    必需工具都在且 enabled
   ⑤ 工具调用探针  POST <model>/v1/chat/completions
                                               带 tools 必须走 tool_calls（--skip-probe 可跳）
 
-★ 只读：全是 GET + 一次无副作用的 chat/completions 探针；不写任何配置、不碰容器。
-退出码：0 = 全过；1 = 有必检项失败。连不上/超时都变成 FAIL 的一行话，不抛 traceback。
+只读：全是 GET + 一次无副作用的 chat/completions 探针；不写配置、不碰容器。
+退出码：0 = 全过；1 = 有必检项失败。
 """
 from __future__ import annotations
 
@@ -174,7 +164,7 @@ def _check_agents(ctx: dict) -> dict:
 
 
 # ---------------------------------------------------------------------------
-# ③ 模型参数：关思考 + max_tokens 熔断 + temperature（容器重建后最容易丢的三样）
+# ③ 模型参数：思考参数 + max_tokens 熔断 + temperature
 # ---------------------------------------------------------------------------
 def _check_model_config(ctx: dict) -> dict:
     provider_id, model_id = ctx.get("provider") or "", ctx.get("model_id") or ""
@@ -200,9 +190,9 @@ def _check_model_config(ctx: dict) -> dict:
 
     gk = entry.get("generate_kwargs")
     if not isinstance(gk, dict):
-        # generate_kwargs 整个丢了 = 关思考与熔断都没了，退化请求会占满执行槽
+        # generate_kwargs 缺失 = 思考参数与熔断都没了，退化请求会占满执行槽
         raise HealthError(f"{provider_id} / {model_id} 的模型条目里没有 generate_kwargs"
-                          f"（关思考与 max_tokens 熔断都在这层，丢了会退化）")
+                          f"（思考参数与 max_tokens 熔断都在这层，丢了会退化）")
 
     problems: list[str] = []
     mt = gk.get("max_tokens")

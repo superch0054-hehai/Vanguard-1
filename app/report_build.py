@@ -367,7 +367,7 @@ def main() -> int:
 
     # ---- 2. 数据契约 ----
     generated = datetime.now().strftime("%Y-%m-%d %H:%M")
-    # 产物名要能一眼看出"这是哪两颗的"（身份放文件名，不放目录 —— 见 AGENTS.md 七之四）
+    # 产物名带全部通道，身份放文件名而不是目录。
     _keys = list(cells)
     # 契约里那个单值 mass_mg 取**第一颗**实际用的质量（与旧行为一致：没 map 时
     # 它就是 mass_parts[0]）；逐通道的真实值/来源另用 mass_notes 与 per_channel 带上。
@@ -454,7 +454,8 @@ def main() -> int:
             "dqdv_cycles_missing": c["dqdv_cycles_missing"],
         })
     # ★ 图号 ↔ 用哪一对：**唯一出处**在契约里（report_pack.FIGURE_PAIRS）
-    #   图1/3/4/5 = 对①（长循环）；图2 = 对②（倍率）；图 6 已取消 —— 共 5 张。
+    # 改动
+#   - 图 1/3/4/5 = 对①（长循环）；图 2 = 对②（倍率）；图 6 = 对②（倍率 dQ/dV）。
     fmap = ctx.get("figures") or {}
     vs1 = fmap.get("pair1") or "_vs_".join(labels[k] for k in cells)
     vs2 = fmap.get("pair2") or vs1

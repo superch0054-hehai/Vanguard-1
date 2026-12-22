@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""模型参数收敛（`模型运维/模型参数同步.py`）+ service.sh 启动收敛的离线测试。
+"""模型参数收敛（`model_ops/模型参数同步.py`）+ service.sh 启动收敛的离线测试。
 
 为什么必须有它：那份配置是 QwenPaw 的**运行时状态**，丢了的症状是"对话满屏感叹号、
 报告卡 20 分钟"—— 看到这些症状没人会想到"某个字段被重置了"。而收敛脚本自己再错一次
@@ -388,7 +388,7 @@ def test_apply(c: Checker, ms, fake: FakePaw) -> None:
 
     body = fake.puts[0] if fake.puts else {}
     c.ok(body.get("generate_kwargs") == ms.expected_generate_kwargs(),
-         "★ PUT body 的 generate_kwargs 是期望值（含 extra_body 关思考）",
+         "★ PUT body 的 generate_kwargs 是期望值（含 extra_body 思考参数）",
          str(body.get("generate_kwargs")))
     c.ok(body.get("config_overrides") == ["generate_kwargs"],
          "★ PUT body 的 config_overrides = ['generate_kwargs']",
@@ -629,7 +629,7 @@ def test_service_sh(c: Checker) -> None:
         print("  SKIP  bash 不在，语法检查跳过（盒子上会真跑）")
 
     # 被测脚本本身
-    c.ok(SYNC_PY.exists(), "模型运维/模型参数同步.py 存在")
+    c.ok(SYNC_PY.exists(), "model_ops/模型参数同步.py 存在")
     try:
         compile(SYNC_PY.read_text(encoding="utf-8"), str(SYNC_PY), "exec")
         c.ok(True, "同步脚本能编译（语法）")

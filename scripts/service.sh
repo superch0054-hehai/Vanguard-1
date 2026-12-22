@@ -53,11 +53,8 @@ INTERVAL="${POLL_INTERVAL:-30}"
 PY="${PY:-python3}"
 
 # ---- 启动收敛（后台，best-effort）----
-# ★ 为什么要有：QwenPaw 的「工具注册/策略」与「模型级 generate_kwargs（关思考 +
-#   max_tokens 熔断）」都是**运行时配置**，容器重建/盒子重启后可能丢。一丢的表现是
-#   "对话满屏感叹号 / 报告卡 20 分钟"，从采集日志上完全看不出来（见 AGENTS 五之三）。
-# ★ 三条硬约束：① 后台跑，**绝不阻塞 start**；② 失败只写日志，不影响采集/控制台；
-#   ③ pidfile 防重 —— restart 时上一个收敛还没跑完就跳过。
+# 三条硬约束：① 后台跑，不阻塞 start；② 失败只写日志，不影响采集/控制台；
+# ③ pidfile 防重，restart 时上一个收敛没跑完就跳过。
 STARTUP_SYNC_PIDFILE="$RUNTIME/run/startup_sync.pid"
 STARTUP_SYNC_LOG="$RUNTIME/logs/startup_sync.log"
 STARTUP_SYNC_WAIT="${STARTUP_SYNC_WAIT:-60}"      # 等待/重试窗口（秒）
@@ -137,11 +134,9 @@ start_console() {
     #   旧目录写、生成报告也找不到入口脚本（当天实测抓到）。
     CERT="${CONSOLE_TLS_CERT:-$CONFIG/console.crt}"
     KEY="${CONSOLE_TLS_KEY:-$CONFIG/console.key}"
-    # 语音排查用：默认开着（只留最近 5 段、只在盒子本地）；排查完把这行删掉即可。
     export ASR_DEBUG_DIR="${ASR_DEBUG_DIR:-$RUNTIME/logs/asr_debug}"
-    # ★ 8091 明文口**始终开**：它是 QwenPaw / MCP 的固定注册地址。
-    #   有证书时 8090=HTTPS（语音要安全上下文）、8091=HTTP；没证书时两个都是 HTTP。
-    #   （2026-10-22 实测：证书上了以后 mcp_sync --check 报 502 —— 它连的是 8090 明文。）
+    # 8091 明文口始终开：它是 QwenPaw / MCP 的固定注册地址。
+    # 有证书时 8090=HTTPS（语音需要安全上下文）、8091=HTTP；无证书时两个都是 HTTP。
     TLS_ARGS=(--http-port "${CONSOLE_HTTP_PORT:-8091}")
     if [ -s "$CERT" ] && [ -s "$KEY" ]; then
         TLS_ARGS=(--tls-cert "$CERT" --tls-key "$KEY" --http-port "${CONSOLE_HTTP_PORT:-8091}")
@@ -199,13 +194,13 @@ startup_sync_body() {
         waited=$((waited + 2))
     done
 
-    # ② 模型级 generate_kwargs（关思考 + max_tokens 熔断）—— 丢掉时对话会退化/占槽
+    # ② 模型级 generate_kwargs（思考参数 + max_tokens 熔断）
     if [ -f "$MODEL_OPS/模型参数同步.py" ]; then
         local rc=0
         "$PY" "$MODEL_OPS/模型参数同步.py" --apply \
             --wait-seconds "$STARTUP_SYNC_WAIT" || rc=$?
         if [ "$rc" = "0" ]; then
-            echo "[$(date '+%F %T')] ✅ 模型参数同步：回读一致（关思考 + max_tokens 熔断在位）"
+            echo "[$(date '+%F %T')] ✅ 模型参数同步：回读一致（思考参数 + max_tokens 熔断在位）"
         else
             echo "[$(date '+%F %T')] ⚠️ 模型参数同步 rc=$rc（上面有逐项漂移/错误）"
             echo "        影响：对话可能退化或占满模型执行槽、报告 AI 段可能变慢；不影响采集。"

@@ -1,51 +1,31 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""把 QwenPaw 的模型级配置收敛到期望值：**关思考 + max_tokens 熔断 + 显式上下文窗口**。
+"""把 QwenPaw 的模型级配置收敛到期望值：**思考参数 + max_tokens 熔断 + 显式上下文窗口**。
 
-为什么要有它（两条都是 2026-10-26 的真事故，而且都属于"从结果上看不出来"的那类）：
+`max_input_length` 必须显式写 131072 并让服务端标成 configured=True：QwenPaw 的
+`resolve_context_window` 优先级是 显式值 > 自动探测 > provider 值 > 静态目录 > 128k；
+否则会被静态目录覆盖成 1M，与 vLLM 实际窗口 131072 不一致。
 
-  · `enable_thinking` 没关 ⇒ 推理预算全烧在思考上，正文 `content` 为空
-    （实测同一道题：开思考 2 分 58 秒 / 0 字符，关思考 4865 字符）。
-  · `max_tokens` 没压 ⇒ 模型退化（重复同一个 token）时会一路跑到 65k 上下文；
-    vLLM 是 `--max-num-seqs 1`（只有一条执行槽），一条退化请求就把整个系统占死
-    约 20 分钟（19:27 起的报告一直停在"撰写 21 段正文"，页面全是感叹号）。
+这些是 QwenPaw 的运行时配置，`service.sh start` 后后台收敛一次。
+本脚本只做：读 → 比 →（--apply 时）写 → 再读校验；不碰容器、不碰采集，只调配置 HTTP 接口。
 
-`max_input_length` 必须**显式**写 131072 且让服务端标成 configured=True：QwenPaw 的
-`resolve_context_window` 优先级是 显式值 > 自动探测 > provider 值 > 静态目录 > 128k，
-静态目录里有 `("qwen3.8", 1_000_000)`；值等于默认 131072 但 configured=False 时，
-会被目录覆盖成 1M（vLLM 实际只开 131072，超长上下文直接撞 400）。
-
-这两项都是 **QwenPaw 的运行时配置**，不在我们仓库里：容器重建、盒子重启、有人手工点过，
-都可能回到默认值。所以 `service.sh start` 之后会在**后台**收敛一次（见 service.sh 的
-startup_sync）；本脚本只做四件事：读 → 比 →（--apply 时）写 → 再读校验。
-它不认识报告、不碰容器、不碰采集，只调 QwenPaw 的配置 HTTP 接口。
-
-读法（AGENTS 记的口径，2026-10-26 回读验证过）：
-    GET /api/agents → id == "default" 的助手的 active_model（形如 provider_id/model_id）
-    GET /api/models → provider（openai-custom）的 extra_models[] 里 id == model_id 的那一项
-                      → 它的 generate_kwargs / config_overrides
-写法：
+接口：
+    GET /api/agents → id == "default" 的 active_model（provider_id/model_id）
+    GET /api/models → provider 的 extra_models[] 中 id == model_id 的 generate_kwargs/config_overrides
     PUT /api/models/<provider>/models/<model_id>/config
     body = {"generate_kwargs": {…}, "config_overrides": ["generate_kwargs"],
             "max_input_length": 131072}
-    ★ `max_input_length` 放在**顶层**（不是 generate_kwargs 里）；回读要看
-      `max_input_length_configured` 是否为 true，只看数值会被默认值骗过去。
-
-⚠ 两个读法上的坑（都踩过，别改回去）：
-  ① provider 顶层也有一个 `generate_kwargs` 槽位（一直是 `{}`）——**别盯错层**，
-     要看 `extra_models[]` 里那一项的；
-  ② catalog 里那种字段叫 `effective_value`，读 `value` 会误报成"没设置"。
+    max_input_length 在顶层；回读需检查 `max_input_length_configured`。
 
 用法::
 
-    python3 模型运维/模型参数同步.py --check                   # 只核对（默认行为）
-    python3 模型运维/模型参数同步.py --apply                   # 下发期望值并回读校验
-    python3 模型运维/模型参数同步.py --apply --wait-seconds 60  # 启动收敛：等它就绪
-    python3 模型运维/模型参数同步.py --json                    # 结构化结果（给程序读）
+    python3 model_ops/模型参数同步.py --check                   # 只核对（默认行为）
+    python3 model_ops/模型参数同步.py --apply                   # 下发期望值并回读校验
+    python3 model_ops/模型参数同步.py --apply --wait-seconds 60  # 启动收敛：等它就绪
+    python3 model_ops/模型参数同步.py --json                    # 结构化结果（给程序读）
 
 退出码：0 = 一致 / 已生效；1 = 有漂移，或下发后回读仍不一致；
-        2 = 读不到 / 连不上 / 下发被拒（HTTP 4xx-5xx 会把响应体原文打出来）。
-        错误一律说人话，不抛 traceback。
+        2 = 读不到 / 连不上 / 下发被拒。
 """
 from __future__ import annotations
 
@@ -202,7 +182,7 @@ def _as_list(raw, keys: tuple[str, ...]) -> list:
 
 
 def split_active(active: str) -> tuple[str, str]:
-    """`openai-custom/Qwen3.8-27B-AWQ-INT4` → ('openai-custom', 'Qwen3.8-27B-AWQ-INT4')。
+    """`openai-custom/Qwen3.6-35B-A3B-W4A8` → ('openai-custom', 'Qwen3.6-35B-A3B-W4A8')。
 
     为什么按**第一个**斜杠切：model_id 自己可能带斜杠（如 `Qwen/Qwen2.5-7B`），
     而 provider_id 是我们认识的短名。没有斜杠就按默认 provider 认。

@@ -2,23 +2,15 @@
 # -*- coding: utf-8 -*-
 """模型服务自检 —— 换完模型 / 切完容器，跑这一条就知道它**能不能给报告链路用**。
 
-    python3 模型自检.py                  # 全项：在服务什么 + 旧名别名 + 关思考 + 速度
+    python3 模型自检.py                  # 全项：在服务什么 + 模型名 + 思考参数 + 速度
     python3 模型自检.py status           # 只看 /v1/models 与端口
     python3 模型自检.py alias            # 只用模型名 Qwen3.6-35B-A3B-W4A8 发一次请求
-    python3 模型自检.py thinking         # 关思考是否生效（**最容易翻车的一项**）
+    python3 模型自检.py thinking         # 思考参数是否生效
     python3 模型自检.py bench            # 固定短提示的生成速度（tok/s）
     python3 模型自检.py prefill          # ≈2.5 万字长提示的首字延迟（报告链路那个量级）
     python3 模型自检.py --url http://10.201.9.180:12345/v1 --model Qwen3.6-35B-A3B-W4A8
 
-为什么要有它（都是踩过的）：
-  · **别名**：启动参数里挂了模型名 Qwen3.6-35B-A3B-W4A8，报告链路（write_ai_sections.py）
-    请求的就是旧名。哪天别名被去掉而代码没改，报告会在调模型那一步 404 —— 这里先探出来。
-  · **关思考**：开启思考时若 reasoning-parser 未配置，思考内容可能混进正文；服务端已加 reasoning-parser。
-    `finish_reason=length`（同样 2 分 58 秒，开思考回答 0 字符、关思考 4865 字符）。
-    这一项**必须**在服务端关（见 启动_qwen36.sh 的 --default-chat-template-kwargs）。
-  · **prefill**：报告链路每次要送 ~2.5 万字提示，预填充快慢直接决定那一步的体感。
-
-退出码：0 = 全项通过；1 = 有项没过（照上面提示改）。
+退出码：0 = 全项通过；1 = 有项没过。
 """
 from __future__ import annotations
 

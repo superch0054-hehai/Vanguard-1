@@ -341,8 +341,8 @@ def check_deep(c: Checker, base: str) -> None:
     c.ok(res.get("deep") is True, "返回里 deep=true（调用方能分清查了什么）")
     c.ok(st["chat_calls"] == 1, "模型服务真的收到 1 次请求", str(st["chat_calls"]))
     body = st["last_body"] or {}
-    c.ok(body.get("tool_choice") == "auto" and body.get("max_tokens") == 64,
-         "探针请求体照契约（tool_choice=auto / max_tokens=64）", str(body)[:200])
+    c.ok(body.get("tool_choice") == "auto" and body.get("max_tokens") == 1024,
+         "探针请求体照契约（tool_choice=auto / max_tokens=1024）", str(body)[:200])
     c.ok(agent_health.HTTP_TIMEOUT == _ORIG_HTTP_TIMEOUT
          and agent_health.PROBE_TIMEOUT == _ORIG_PROBE_TIMEOUT,
          "deep 结束后模块超时也还原", f"PROBE={agent_health.PROBE_TIMEOUT}")

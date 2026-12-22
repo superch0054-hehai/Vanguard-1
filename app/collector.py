@@ -108,9 +108,8 @@ CONN_STATES = (CONN_CONNECTING, CONN_READY, CONN_DEGRADED,
 ANOMALY_LIMIT = 2
 
 # ★ 桶不一致时的统一处置提示。**不要指向会删掉的临时脚本** ——
-#   长期有效的指引写在 AGENTS.md §五之三（故障速查），一次性的处理记录在桶内 `_repair/`。
-BUCKET_REPAIR_HINT = ("先按 AGENTS.md §五之三 故障速查核对"
-                      "（桶内 _repair/ 有 10-2/264 那次的处理记录）")
+# 长期有效的指引走故障速查，一次性处理记录在桶内 `_repair/`。
+BUCKET_REPAIR_HINT = ("先按故障速查核对（桶内 _repair/ 有历史处理记录）")
 
 
 class BucketBusy(Exception):

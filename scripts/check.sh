@@ -95,6 +95,8 @@ map_changed() {
       echo "selftest_runtime.py selftest_console.py selftest_ui_models.py" ;;
     scripts/check.sh|部署.sh)
       echo "selftest_check_sh.py selftest_deploy.py selftest_delivery.py selftest_repo_rules.py" ;;
+    README.md|docs/*|config/README.md|model_ops/README.md|.gitignore)
+      echo "selftest_repo_rules.py" ;;
     scripts/*.sh|scripts/check_delivery.py)
       echo "selftest_service.py selftest_runtime.py selftest_deploy.py selftest_delivery.py selftest_repo_rules.py" ;;
     config/mappings/*)
