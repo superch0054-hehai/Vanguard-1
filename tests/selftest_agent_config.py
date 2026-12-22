@@ -613,11 +613,11 @@ def test_service_sh(c: Checker) -> None:
     c.ok("_startup_sync) startup_sync_body ;;" in text,
          "内部命令 _startup_sync 有分支（后台进程就是这么进来的）")
 
-    # 现有命令没被动过
-    for cmd in ("start)", "stop)", "restart)", "status)", "log)", "tail)", "web)"):
+    # [6/9] 现有命令没被动过
+    for cmd in ("start)", "stop)", "restart)", "restart-console)", "status)", "log)", "tail)", "web)"):
         c.ok(cmd in text, "case 分支 %s 还在（没动现有行为）" % cmd)
-    c.ok('echo "用法：$0 {start|stop|restart|status|log|tail|web}"' in text,
-         "用法行没变（不新增对外命令）")
+    c.ok('echo "用法：$0 {start|stop|restart|restart-console|status|log|tail|web}"' in text,
+         "用法行包含 restart-console（只重载控制台）")
 
     # 语法（只解析、不执行）
     bash = shutil.which("bash")

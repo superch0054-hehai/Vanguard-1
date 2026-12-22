@@ -271,6 +271,25 @@ stop_console() {
     rm -f "$CONSOLE_PIDFILE"
 }
 
+restart_console() {
+    # 只重载网页控制台进程（页面样式/模板改动用），绝不碰采集服务
+    if ! ensure_mcp_token; then
+        echo "❌ MCP token 未就绪，不重启控制台（fail-closed）" >&2
+        return 1
+    fi
+    if ! ensure_write_token; then
+        echo "❌ 写操作 token 未就绪，不重启控制台（fail-closed）" >&2
+        return 1
+    fi
+    stop_console
+    start_console
+    if console_running; then
+        return 0
+    fi
+    echo "❌ 控制台重启失败，看日志：$CONSOLE_LOG" >&2
+    return 1
+}
+
 start() {
     mkdir -p "$RUNTIME/logs" "$DATADIR"
 
@@ -419,6 +438,7 @@ case "${1:-}" in
     start)  start ;;
     stop)   stop ;;
     restart) stop; sleep 2; start ;;
+    restart-console) restart_console ;;
     status) status ;;
     log)    tail -f "$LOGFILE" ;;
     tail)   tail -n 40 "$LOGFILE" ;;
@@ -427,7 +447,7 @@ case "${1:-}" in
     #   这样循环逻辑留在本文件里，pidfile 记的就是这个进程自己的 pid。
     _startup_sync) startup_sync_body ;;
     *)
-        echo "用法：$0 {start|stop|restart|status|log|tail|web}"
+        echo "用法：$0 {start|stop|restart|restart-console|status|log|tail|web}"
         echo
         echo "只动本目录（$ROOT），不用 sudo、不碰系统"
         exit 2

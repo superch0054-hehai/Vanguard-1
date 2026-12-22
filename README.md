@@ -64,6 +64,7 @@ ssh ty1200 'cd ~/batterylab && bash scripts/dh_service.sh restart'
 | 命令 | 作用 |
 |---|---|
 | `bash scripts/service.sh start\|stop\|restart\|status` | 采集器 + 控制台（8090/8091） |
+| `bash scripts/service.sh restart-console` | 仅重载网页控制台（不改动采集器） |
 | `bash scripts/dh_service.sh start\|stop\|status` | 东华工作台（8095） |
 | `bash scripts/td_start.sh` / `td_stop.sh` | TDengine（6030/6041） |
 | `bash scripts/td_backup.sh` | TDengine 备份（每周日 04:00 cron） |

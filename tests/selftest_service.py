@@ -187,6 +187,21 @@ def main() -> int:
 
         print()
         print(BAR)
+        print("④b ★ restart-console：只重载控制台，采集器 PID 不变")
+        print(BAR)
+        collector_pid_before = cpid.read_text().strip()
+        console_pid_before = xpid.read_text().strip()
+        rc, out = run(d, "restart-console")
+        c.ok(rc == 0, "restart-console 返回 0", out[-300:])
+        c.ok(cpid.read_text().strip() == collector_pid_before and alive(cpid),
+             "★ 采集器 PID 没变（没有被重启）")
+        c.ok(alive(xpid) and xpid.read_text().strip() != console_pid_before,
+             "★ 控制台已重启（新 PID）")
+        c.ok("启动网页控制台" in out and "启动采集服务" not in out,
+             "只启动控制台，不启动采集器", out[-300:])
+
+        print()
+        print(BAR)
         print("⑤ stop 之后必须干净（不留 pidfile、不留进程）")
         print(BAR)
         run(d, "stop")
