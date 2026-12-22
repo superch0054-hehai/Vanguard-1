@@ -74,15 +74,13 @@ TOKENS_CSS = r"""
     inset 0 1px 0 rgba(255,255,255,.95);
   --glow-brand:0 8px 20px -10px rgba(11,111,216,.65);
   --glow-lake:0 8px 20px -12px rgba(217,169,59,.55);
-  --glass:linear-gradient(180deg,rgba(255,255,255,.9),rgba(238,246,253,.82));
+  --glass:#f4f9fe;
   --glass-line:rgba(193,215,232,.85);
 
   /* ================= 动效 ================= */
   --dur-1:120ms; --dur-2:180ms; --dur-3:260ms;
   --ease:cubic-bezier(.2,.8,.2,1);
 
-  /* 极低透明度噪点：给大色块一点“纸面/雾面”的颗粒，不抢内容 */
-  --grain:url("data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.8' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3C/filter%3E%3Crect width='160' height='160' filter='url(%23n)' opacity='0.045'/%3E%3C/svg%3E");
 
   /* 旧令牌名兼容 */
   --shadow:var(--shadow-2); --shadow-sm:var(--shadow-1); --shadow-lg:var(--shadow-3);
@@ -115,7 +113,7 @@ TOKENS_CSS = r"""
       inset 0 1px 0 rgba(255,255,255,.06);
     --glow-brand:0 8px 22px -10px rgba(90,169,255,.45);
     --glow-lake:0 8px 20px -12px rgba(232,193,90,.35);
-    --glass:linear-gradient(180deg,rgba(20,35,52,.92),rgba(13,26,39,.86));
+    --glass:#142334;
     --glass-line:rgba(43,66,92,.9);
     --shadow:var(--shadow-2); --shadow-sm:var(--shadow-1); --shadow-lg:var(--shadow-3);
     --panel:var(--surface); --accent:var(--brand); --accent2:var(--brand-soft);
@@ -124,25 +122,10 @@ TOKENS_CSS = r"""
 }
 *{box-sizing:border-box}
 html{-webkit-text-size-adjust:100%}
-/* 分层雾蓝底：左上高光 → 右上淡蓝 → 底部回光；最上面铺一层 4.5% 噪点。 */
-body{margin:0;background-color:var(--bg);color:var(--fg);
-  background-image:
-    var(--grain),
-    radial-gradient(1100px 620px at 12% -8%,rgba(255,255,255,.86),rgba(255,255,255,0) 62%),
-    radial-gradient(900px 540px at 88% 2%,rgba(164,204,240,.62),rgba(164,204,240,0) 60%),
-    radial-gradient(1200px 820px at 50% 110%,rgba(255,255,255,.58),rgba(255,255,255,0) 64%),
-    linear-gradient(180deg,#eef7fd 0%,#e2eef9 46%,#d9e9f5 100%);
-  background-repeat:repeat,no-repeat,no-repeat,no-repeat,no-repeat;
-  background-size:160px 160px,auto,auto,auto,auto;
+body{margin:0;background:var(--bg);color:var(--fg);
   font:var(--fs-body)/var(--lh-body) var(--sans);
   font-variant-numeric:tabular-nums;-webkit-font-smoothing:antialiased;
   -webkit-tap-highlight-color:transparent}
-@media (prefers-color-scheme:dark){
-  body{background-image:
-    var(--grain),
-    radial-gradient(1000px 600px at 12% -10%,rgba(38,70,108,.55),rgba(38,70,108,0) 62%),
-    radial-gradient(900px 520px at 88% 0%,rgba(22,48,78,.5),rgba(22,48,78,0) 60%),
-    linear-gradient(180deg,#0b1725 0%,#0a1420 55%,#091320 100%)}
 }
 ::selection{background:color-mix(in srgb,var(--brand) 20%,transparent);color:var(--ink)}
 *{scrollbar-width:thin;scrollbar-color:var(--line-2) transparent}

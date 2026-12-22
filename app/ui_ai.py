@@ -46,11 +46,11 @@ CHAT_P2_CSS = """
   width:100%;white-space:nowrap;color:var(--ink);font-weight:600;font-size:var(--fs-sm);
   padding:var(--sp-2) var(--sp-3);cursor:pointer;
   border:1px solid color-mix(in srgb,var(--lake-2) 45%,var(--line));border-radius:var(--r-sm);
-  background:linear-gradient(180deg,#fffdf6 0%,#fbf0d6 100%);
+  background:#fffdf6;
   box-shadow:0 1px 2px rgba(169,121,28,.10),inset 3px 0 0 var(--lake),
     inset 0 1px 0 rgba(255,255,255,.95);
   transition:background var(--dur-1),border-color var(--dur-1),box-shadow var(--dur-1)}
-.rail-new:hover{background:linear-gradient(180deg,#fffef9 0%,#f9e9c4 100%);
+.rail-new:hover{background:#fffef9;
   border-color:var(--lake-2);
   box-shadow:0 4px 12px -8px rgba(217,169,59,.65),inset 3px 0 0 var(--lake-2),
     inset 0 1px 0 rgba(255,255,255,.9)}
@@ -60,7 +60,7 @@ CHAT_P2_CSS = """
   border-radius:var(--r-xs);padding:0 4px;background:rgba(255,255,255,.55)}
 #rail-search{width:100%;box-sizing:border-box;height:32px;border:1px solid var(--line-2);
   border-radius:var(--r-sm);padding:0 var(--sp-2);margin:var(--sp-1) 0 var(--sp-2);
-  background:linear-gradient(180deg,#fff,#f7fbff);color:var(--fg);
+  background:#ffffff;color:var(--fg);
   font-size:var(--fs-sm);box-shadow:inset 0 1px 2px rgba(11,58,105,.07)}
 #rail-search:focus{outline:none;border-color:var(--brand);
   box-shadow:0 0 0 3px color-mix(in srgb,var(--brand) 14%,transparent),
@@ -92,12 +92,12 @@ CHAT_P2_CSS = """
 /* 首页那句“想查什么？”下面一小段钴蓝→湖泊黄的短线：整页唯一的装饰性黄 */
 .qa-hello::after{content:"";display:block;width:48px;height:3px;
   margin:var(--sp-3) auto 0;border-radius:2px;
-  background:linear-gradient(90deg,var(--brand),var(--lake))}
+  background:var(--brand)}
 .qa-msgs{flex:1 1 auto;min-height:0;overflow:auto;text-align:left;padding:var(--sp-2) 0}
 .qa-head{font-size:var(--fs-sm);color:var(--mut);margin:var(--sp-1) 0 var(--sp-2)}
 .qa-composer{display:flex;align-items:center;gap:var(--sp-2);
   border:1px solid var(--glass-line);border-radius:22px;padding:6px 8px 6px 10px;
-  background:linear-gradient(180deg,rgba(255,255,255,.95),rgba(242,249,255,.9));
+  background:#fdfeff;
   backdrop-filter:blur(10px);margin-top:var(--sp-3);
   box-shadow:0 12px 32px -22px rgba(11,58,105,.45),inset 0 1px 0 #fff;
   transition:border-color var(--dur-1),box-shadow var(--dur-1)}
@@ -115,7 +115,7 @@ CHAT_P2_CSS = """
 #aisend{border:1px solid #0a62c7;border-radius:50%;color:#fff;
   width:36px;height:36px;min-width:36px;padding:0;display:grid;place-items:center;
   cursor:pointer;font-size:14px;line-height:1;
-  background:linear-gradient(180deg,#2f8bef 0%,#0b6fd8 52%,#0a60c2 100%);
+  background:#0b6fd8;
   box-shadow:0 6px 14px -8px rgba(11,111,216,.65),inset 0 1px 0 rgba(255,255,255,.35);
   transition:filter var(--dur-1),box-shadow var(--dur-1),transform 80ms}
 #aisend:not(:disabled):hover{filter:brightness(1.06);
@@ -135,7 +135,7 @@ CHAT_P2_CSS = """
 .qa-msgs .aians.aiuser{width:fit-content;max-width:52%;margin-left:auto;
   padding:var(--sp-2) var(--sp-3);border-radius:var(--r-lg) var(--r-lg) 4px var(--r-lg);
   color:#fff;
-  background:linear-gradient(160deg,#2f8bef 0%,#0b6fd8 62%,#0a60c2 100%);
+  background:#0b6fd8;
   box-shadow:0 8px 18px -12px rgba(11,111,216,.7),inset 0 1px 0 rgba(255,255,255,.28)}
 .qa-msgs .aians.aiassistant,.qa-msgs .aiturn .aians:not(.aiuser){margin-right:auto}
 @media (max-width:900px){.qa-msgs .aians.aiuser{max-width:85%}}
@@ -150,20 +150,20 @@ CHAT_P2_CSS = """
 /* 深色：奶油黄换成深琥珀，钴蓝按钮换成浅钴蓝（深色下才压得住） */
 @media (prefers-color-scheme:dark){
   .rail-new{color:var(--fg);border-color:rgba(232,193,90,.35);
-    background:linear-gradient(180deg,#2a2415 0%,#221d11 100%);
+    background:#2a2415;
     box-shadow:0 1px 2px rgba(0,0,0,.35),inset 3px 0 0 var(--lake),
       inset 0 1px 0 rgba(255,255,255,.05)}
-  .rail-new:hover{background:linear-gradient(180deg,#332c1a 0%,#2a2415 100%);
+  .rail-new:hover{background:#332c1a;
     border-color:var(--lake-2)}
   .rail-new kbd{background:rgba(255,255,255,.06)}
-  #rail-search{background:linear-gradient(180deg,#14263a,#0f1c2b);border-color:var(--line-2)}
+  #rail-search{background:#14263a;border-color:var(--line-2)}
   .rail-task:hover{background:rgba(255,255,255,.06)}
-  .qa-composer{background:linear-gradient(180deg,rgba(21,37,53,.96),rgba(15,28,43,.93));
+  .qa-composer{background:#152434;
     border-color:var(--line-2);box-shadow:var(--shadow-2)}
-  #aisend{background:linear-gradient(180deg,#8cc8ff 0%,#5aa9ff 52%,#4a97ea 100%);
+  #aisend{background:#5aa9ff;
     border-color:#5aa9ff;color:var(--on-brand);
     box-shadow:0 6px 14px -8px rgba(90,169,255,.5),inset 0 1px 0 rgba(255,255,255,.45)}
-  .qa-msgs .aians.aiuser{background:linear-gradient(160deg,#8cc8ff 0%,#5aa9ff 62%,#4a97ea 100%);
+  .qa-msgs .aians.aiuser{background:#5aa9ff;
     color:var(--on-brand);
     box-shadow:0 8px 18px -12px rgba(90,169,255,.55),inset 0 1px 0 rgba(255,255,255,.4)}
   .aiguard{color:var(--lake-2)}

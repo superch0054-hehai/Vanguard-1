@@ -10,7 +10,7 @@
 # ============================================================================
 SHELL_CSS = """
 /* 2026-12-11 主题：晨雾蓝 60% / 亮钴蓝 30% / 湖泊黄 10%。
-   旧页面不加载 assets/ui/app.css，所以外壳自己带一份完整变量与雾蓝底。
+   旧页面不加载 assets/ui/app.css，所以外壳自己带一份完整变量与纯色底。
    --fg = 正文色；--ink = 标题墨色。★ 不要改名：测试与设计文档都引用 --ink。 */
 :root{color-scheme:light;
       --bg:#e0ecf7;--panel:#fff;--panel-2:#f0f6fc;--fg:#17324c;--mut:#52697c;
@@ -38,18 +38,9 @@ SHELL_CSS = """
         inset 0 1px 0 rgba(255,255,255,.95);
       --shadow:var(--shadow-2);--shadow-sm:var(--shadow-1);--shadow-lg:var(--shadow-3);
       --glow-brand:0 8px 20px -10px rgba(11,111,216,.65);
-      --grain:url("data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.8' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3C/filter%3E%3Crect width='160' height='160' filter='url(%23n)' opacity='0.045'/%3E%3C/svg%3E");
       --seal:url("__SEAL__");}
 *{box-sizing:border-box}
-body{margin:0;background-color:var(--bg);color:var(--fg);
-     background-image:
-       var(--grain),
-       radial-gradient(1100px 620px at 12% -8%,rgba(255,255,255,.86),rgba(255,255,255,0) 62%),
-       radial-gradient(900px 540px at 88% 2%,rgba(164,204,240,.62),rgba(164,204,240,0) 60%),
-       radial-gradient(1200px 820px at 50% 110%,rgba(255,255,255,.58),rgba(255,255,255,0) 64%),
-       linear-gradient(180deg,#eef7fd 0%,#e2eef9 46%,#d9e9f5 100%);
-     background-repeat:repeat,no-repeat,no-repeat,no-repeat,no-repeat;
-     background-size:160px 160px,auto,auto,auto,auto;
+body{margin:0;background:var(--bg);color:var(--fg);
      font:var(--fs-body)/var(--lh-body) ui-sans-serif,-apple-system,"Segoe UI","Microsoft YaHei",sans-serif;
      font-variant-numeric:tabular-nums;-webkit-font-smoothing:antialiased;
      -webkit-tap-highlight-color:transparent}
@@ -103,11 +94,6 @@ a{color:var(--brand-2,var(--accent))}
           inset 0 1px 0 rgba(255,255,255,.06);
         --shadow:var(--shadow-2);--shadow-sm:var(--shadow-1);--shadow-lg:var(--shadow-3);
         --glow-brand:0 8px 22px -10px rgba(90,169,255,.45)}
-  body{background-image:
-          var(--grain),
-          radial-gradient(1000px 600px at 12% -10%,rgba(38,70,108,.55),rgba(38,70,108,0) 62%),
-          radial-gradient(900px 520px at 88% 0%,rgba(22,48,78,.5),rgba(22,48,78,0) 60%),
-          linear-gradient(180deg,#0b1725 0%,#0a1420 55%,#091320 100%)}
   .wm{opacity:.10}
   .aitop{box-shadow:0 1px 0 rgba(255,255,255,.04)}
   .aibrand:hover{background:rgba(255,255,255,.06)}
@@ -134,13 +120,13 @@ HOME_CSS = """
 .aihealth.bad{color:var(--bad)}
 .aigq{display:flex;gap:8px;max-width:760px;margin:18px auto 0}
 .aigq input{flex:1;border:1px solid var(--line-2);border-radius:999px;
-            background:linear-gradient(180deg,#fff,#f7fbff);padding:11px 18px;
+            background:#ffffff;padding:11px 18px;
             font:inherit;font-size:14px;color:var(--fg);
             box-shadow:0 1px 2px rgba(11,58,105,.05),inset 0 1px 0 #fff}
 .aigq input:focus{outline:none;border-color:color-mix(in srgb,var(--accent) 60%,var(--line));
             box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 16%,transparent),inset 0 1px 0 #fff}
 .aigq button{width:42px;height:42px;border-radius:50%;border:1px solid #0a62c7;color:#fff;
-             background:linear-gradient(180deg,#2f8bef 0%,#0b6fd8 52%,#0a60c2 100%);
+             background:#0b6fd8;
              font-size:16px;cursor:pointer;flex:0 0 auto;
              box-shadow:0 8px 18px -8px rgba(11,111,216,.65),inset 0 1px 0 rgba(255,255,255,.35)}
 .aigq button:hover{filter:brightness(1.06);
@@ -153,9 +139,7 @@ HOME_CSS = """
      → 大卡下方空着一块、左右不齐。这条只能靠肉眼看，静态断言看不出来。 */
 .aicards{display:grid;grid-template-columns:1.15fr 1fr;gap:var(--sp-3)}
 .aiside3{display:grid;gap:var(--sp-3);align-content:start}
-.aicardmain{background:
-              radial-gradient(420px 200px at 0% 0%,rgba(255,255,255,.9),rgba(255,255,255,0) 70%),
-              linear-gradient(150deg,#e7f2fe 0%,#f7fbff 72%);
+.aicardmain{background:#eaf3fc;
             border:1px solid color-mix(in srgb,var(--accent) 18%,var(--line));
             border-radius:var(--r-lg);padding:var(--sp-5);
             display:flex;flex-direction:column;
@@ -165,18 +149,18 @@ HOME_CSS = """
 /* 三张小卡是 <a>（真入口）：去掉下划线、继承文字色，悬停给一点反馈 */
 .aicard{display:block;padding:var(--sp-3);border-radius:var(--r);
         text-decoration:none;color:inherit;
-        background:linear-gradient(180deg,rgba(255,255,255,.92),rgba(238,246,253,.88));
+        background:#fdfdfe;
         border:1px solid color-mix(in srgb,var(--line) 75%,transparent);
         box-shadow:0 1px 2px rgba(11,58,105,.05),inset 0 1px 0 #fff;
         transition:background .15s ease,border-color .15s,box-shadow .15s,transform .15s}
-a.aicard:hover{background:linear-gradient(180deg,#fff,#eaf5ff);
+a.aicard:hover{background:#ffffff;
         border-color:color-mix(in srgb,var(--accent) 35%,var(--line));
         transform:translateY(-1px);
         box-shadow:0 10px 24px -18px rgba(11,111,216,.5),inset 0 1px 0 #fff}
 @media (prefers-color-scheme:dark){
-  .aicard{background:linear-gradient(180deg,#14263a,#101f2f);
+  .aicard{background:#14263a;
           border-color:var(--line);box-shadow:inset 0 1px 0 rgba(255,255,255,.05)}
-  a.aicard:hover{background:linear-gradient(180deg,#172c42,#122334);
+  a.aicard:hover{background:#172c42;
           box-shadow:inset 0 1px 0 rgba(255,255,255,.06)}
 }
 .aicardh{display:flex;align-items:center;gap:var(--sp-2)}
@@ -184,13 +168,13 @@ a.aicard:hover{background:linear-gradient(180deg,#fff,#eaf5ff);
 .aicardmain .aicardh b{font-size:var(--fs-title)}
 .aiico{width:26px;height:26px;border-radius:8px;display:inline-flex;align-items:center;
        justify-content:center;flex:0 0 auto;color:var(--accent);
-       background:linear-gradient(180deg,#eef7ff,#dcecfd);
+       background:#eef7ff;
        box-shadow:0 3px 8px -6px rgba(11,111,216,.55),inset 0 1px 0 #fff}
 .aicardd{font-size:var(--fs-sm);color:var(--mut);margin-top:var(--sp-2);
          line-height:1.6}
 .aicardmain .aicardd{font-size:12px;color:var(--mut)}
 .aibtn{margin-top:12px;border:1px solid #0a62c7;border-radius:10px;padding:8px;
-       background:linear-gradient(180deg,#2f8bef 0%,#0b6fd8 52%,#0a60c2 100%);
+       background:#0b6fd8;
        color:#fff;font:inherit;font-size:13px;font-weight:600;cursor:pointer;
        text-shadow:0 1px 1px rgba(3,44,88,.28);
        box-shadow:0 8px 18px -8px rgba(11,111,216,.6),inset 0 1px 0 rgba(255,255,255,.35)}
@@ -214,7 +198,7 @@ a.aicard:hover{background:linear-gradient(180deg,#fff,#eaf5ff);
 .aimask{position:fixed;inset:0;z-index:40;background:rgba(8,32,58,.42);
         backdrop-filter:blur(3px);
         display:none;align-items:center;justify-content:center;padding:20px}
-.aidlg{background:linear-gradient(180deg,#fff,#f8fcff);border:1px solid var(--line);
+.aidlg{background:#ffffff;border:1px solid var(--line);
        border-radius:16px;padding:18px 20px;width:min(440px,100%);
        box-shadow:0 34px 80px -38px rgba(8,45,86,.65),0 2px 10px rgba(8,45,86,.1),
          inset 0 1px 0 #fff}
@@ -231,7 +215,7 @@ a.aicard:hover{background:linear-gradient(180deg,#fff,#eaf5ff);
                font-size:13px;font-weight:600;cursor:pointer}
 .aifoot .ghost{background:transparent;color:var(--mut);border:1px solid var(--line)}
 .aifoot button:not(.ghost){border:1px solid #0a62c7;color:#fff;
-               background:linear-gradient(180deg,#2f8bef 0%,#0b6fd8 52%,#0a60c2 100%);
+               background:#0b6fd8;
                box-shadow:0 8px 18px -8px rgba(11,111,216,.6),inset 0 1px 0 rgba(255,255,255,.35)}
 .aifoot button:disabled{opacity:.45;cursor:not-allowed;filter:saturate(.35);
                box-shadow:none;text-shadow:none}
@@ -242,7 +226,7 @@ a.aicard:hover{background:linear-gradient(180deg,#fff,#eaf5ff);
            border:1px solid color-mix(in srgb,var(--lake-2) 50%,var(--line));
            border-left:4px solid var(--lake-2);
            border-radius:12px;
-           background:linear-gradient(180deg,#fffdf7 0%,#fbf2da 100%);
+           background:#fffdf7;
            color:var(--fg);font-size:14px;
            box-shadow:0 10px 24px -18px rgba(217,169,59,.6),inset 0 1px 0 #fff;
            display:flex;gap:12px;align-items:center;flex-wrap:wrap;justify-content:space-between}
@@ -250,7 +234,7 @@ a.aicard:hover{background:linear-gradient(180deg,#fff,#eaf5ff);
 .aiconfirm .btns{display:flex;gap:8px}
 .aiconfirm button{font:inherit;padding:7px 16px;border-radius:8px;cursor:pointer;
                   border:1px solid #0a62c7;color:#fff;
-                  background:linear-gradient(180deg,#2f8bef 0%,#0b6fd8 52%,#0a60c2 100%);
+                  background:#0b6fd8;
                   box-shadow:0 6px 14px -8px rgba(11,111,216,.55),inset 0 1px 0 rgba(255,255,255,.3)}
 .aiconfirm button.ghost{background:transparent;border-color:transparent;color:var(--lake-deep);
                   box-shadow:none}
@@ -264,26 +248,24 @@ a.aicard:hover{background:linear-gradient(180deg,#fff,#eaf5ff);
 @media (max-width:640px){.aicards{grid-template-columns:1fr}}
 /* 深色下首页专属覆盖（整页底色在外壳 ④，这里只改卡片/输入框/按钮/浮层） */
 @media (prefers-color-scheme:dark){
-  .aicardmain{background:
-      radial-gradient(420px 200px at 0% 0%,rgba(90,169,255,.08),rgba(90,169,255,0) 70%),
-      linear-gradient(150deg,#12253a,#0f1d2c);
+  .aicardmain{background:#12253a;
     border-color:#24405c}
   .aicardmain .aicardd{color:var(--mut)}
-  .aiico{background:linear-gradient(180deg,#18314b,#12263a);
+  .aiico{background:#18314b;
          box-shadow:inset 0 1px 0 rgba(255,255,255,.06)}
-  .aigq input{background:linear-gradient(180deg,#132235,#0f1c2b);
+  .aigq input{background:#132235;
          border-color:var(--line-2);color:var(--fg)}
-  .aigq button,.aibtn{background:linear-gradient(180deg,#8cc8ff 0%,#5aa9ff 52%,#4a97ea 100%);
+  .aigq button,.aibtn{background:#5aa9ff;
          border-color:#5aa9ff;color:var(--on-brand);text-shadow:none;
          box-shadow:0 8px 18px -8px rgba(90,169,255,.5),inset 0 1px 0 rgba(255,255,255,.45)}
-  .aidlg{background:linear-gradient(180deg,#122235,#0f1c2b);border-color:var(--line);
+  .aidlg{background:#122235;border-color:var(--line);
          box-shadow:0 34px 80px -38px rgba(0,0,0,.85),inset 0 1px 0 rgba(255,255,255,.05)}
-  .aifoot button:not(.ghost){background:linear-gradient(180deg,#8cc8ff 0%,#5aa9ff 52%,#4a97ea 100%);
+  .aifoot button:not(.ghost){background:#5aa9ff;
          border-color:#5aa9ff;color:var(--on-brand);text-shadow:none}
-  .aiconfirm{background:linear-gradient(180deg,#2a2415,#221d11);
+  .aiconfirm{background:#2a2415;
          border-color:rgba(232,193,90,.4);border-left-color:var(--lake);
          box-shadow:0 10px 24px -18px rgba(0,0,0,.8),inset 0 1px 0 rgba(255,255,255,.05)}
-  .aiconfirm button{background:linear-gradient(180deg,#8cc8ff 0%,#5aa9ff 52%,#4a97ea 100%);
+  .aiconfirm button{background:#5aa9ff;
          border-color:#5aa9ff;color:var(--on-brand)}
   .aiconfirm button.ghost{color:var(--lake-2);background:transparent;border-color:transparent}
   .aipk select{background:#14263a;border-color:var(--line-2)}
@@ -355,7 +337,7 @@ RUN_CSS = """
 .aimod span{font-size:10px;line-height:1.35;color:var(--mut);max-width:6.8em}
 .aimod.done i{background:var(--ok)}
 .aimod.done span{color:var(--fg)}
-.aimod.on i{background:linear-gradient(180deg,#2f8bef,#0b6fd8);
+.aimod.on i{background:#2f8bef;
          box-shadow:0 0 0 5px color-mix(in srgb,var(--accent) 18%,transparent),
                    0 4px 10px -4px rgba(11,111,216,.6)}
 .aimod.on span{color:var(--accent);font-weight:600}
@@ -440,7 +422,7 @@ RUN_CSS = """
 .ailink:empty{display:none}
 .ailink .btn{border:1px solid #0a62c7;border-radius:9px;padding:8px 15px;font-size:13px;
              font-weight:600;text-decoration:none;color:#fff;
-             background:linear-gradient(180deg,#2f8bef 0%,#0b6fd8 52%,#0a60c2 100%);
+             background:#0b6fd8;
              box-shadow:var(--glow-brand),inset 0 1px 0 rgba(255,255,255,.35)}
 .ailink .btn.ghost{background:transparent;color:var(--accent);border:1px solid var(--accent)}
 /* ★ 失败/取消要"大声"：一条红边横幅，不静默当成功 */
@@ -465,7 +447,7 @@ RUN_CSS = """
   .aimod.on i{box-shadow:0 0 0 5px color-mix(in srgb,var(--accent) 16%,transparent),0 4px 10px -4px rgba(0,0,0,.6)}
   .ailn + .ailn{border-top-color:var(--line)}
   .ailink .btn{color:var(--on-brand);border-color:#5aa9ff;
-    background:linear-gradient(180deg,#8cc8ff 0%,#5aa9ff 52%,#4a97ea 100%);
+    background:#5aa9ff;
     box-shadow:0 8px 18px -10px rgba(90,169,255,.5),inset 0 1px 0 rgba(255,255,255,.45)}
   .ailink .btn.ghost{color:var(--accent);background:transparent;border-color:var(--accent)}
   .aijump{box-shadow:0 6px 18px rgba(0,0,0,.55)}
@@ -488,12 +470,12 @@ DATA_CSS = """
 .sub{color:var(--mut);font-size:13px;margin:0 0 4px}
 h2{font-size:16px;margin:34px 0 12px;padding-left:11px;color:var(--ink);
    border-left:4px solid var(--accent);line-height:1.3}
-.banner{background:linear-gradient(180deg,rgba(255,255,255,.8),rgba(238,246,253,.85));
+.banner{background:#f9fbfd;
         border:1px solid color-mix(in srgb,var(--line) 75%,transparent);
         border-radius:10px;padding:10px 14px;font-size:13px;color:var(--mut);
         margin-bottom:18px;box-shadow:inset 0 1px 0 #fff}
 .cards{display:flex;flex-wrap:wrap;gap:12px}
-.card{flex:1 1 150px;background:linear-gradient(180deg,#fff,#fbfdff);border:1px solid var(--line);
+.card{flex:1 1 150px;background:#ffffff;border:1px solid var(--line);
       border-radius:12px;padding:14px 16px;
       box-shadow:0 1px 2px rgba(11,58,105,.05),0 18px 40px -34px rgba(11,58,105,.5),
         inset 0 1px 0 #fff}
@@ -505,12 +487,12 @@ h2{font-size:16px;margin:34px 0 12px;padding-left:11px;color:var(--ink);
 table{width:100%;border-collapse:collapse;font-size:14px}
 th,td{text-align:left;padding:9px 10px;border-bottom:1px solid var(--line)}
 th{font-size:12px;color:var(--mut);font-weight:600;letter-spacing:.04em;
-   background:linear-gradient(180deg,#f4f9fe,#eaf3fb)}
+   background:#f4f9fe}
 tbody tr:hover td{background:var(--tint)}
 code{background:var(--surface-3);padding:2px 6px;border-radius:5px;font-size:13px}
 button{font:inherit;padding:9px 16px;border-radius:8px;cursor:pointer;
        border:1px solid #0a62c7;color:#fff;
-       background:linear-gradient(180deg,#2f8bef 0%,#0b6fd8 52%,#0a60c2 100%);
+       background:#0b6fd8;
        box-shadow:var(--glow-brand),inset 0 1px 0 rgba(255,255,255,.35)}
 button:hover:not(:disabled){filter:brightness(1.08)}
 button:disabled{opacity:.45;cursor:default}
@@ -518,7 +500,7 @@ button:disabled{opacity:.45;cursor:default}
 /* 深色下 --accent 是**浅**蓝，白字压上去看不清 —— 换成深色字 */
 @media (prefers-color-scheme:dark){
   button{color:var(--on-brand);border-color:#5aa9ff;
-    background:linear-gradient(180deg,#8cc8ff 0%,#5aa9ff 52%,#4a97ea 100%);
+    background:#5aa9ff;
     box-shadow:0 8px 18px -10px rgba(90,169,255,.5),inset 0 1px 0 rgba(255,255,255,.45)}
 }
 """
@@ -538,7 +520,7 @@ h2{font-size:16px;margin:34px 0 12px;padding-left:11px;color:var(--ink);
    border-left:4px solid var(--accent);line-height:1.3}
 .sub{color:var(--mut);font-size:13px;margin:0 0 4px}
 .muted{color:var(--mut);font-size:13px}
-.banner{background:linear-gradient(180deg,rgba(255,255,255,.8),rgba(238,246,253,.85));
+.banner{background:#f9fbfd;
         border:1px solid color-mix(in srgb,var(--line) 75%,transparent);
         border-radius:10px;padding:10px 14px;font-size:13px;color:var(--mut);
         margin-bottom:18px;box-shadow:inset 0 1px 0 #fff}
@@ -552,25 +534,25 @@ h2{font-size:16px;margin:34px 0 12px;padding-left:11px;color:var(--ink);
 table{width:100%;border-collapse:collapse;font-size:14px}
 th,td{text-align:left;padding:9px 10px;border-bottom:1px solid var(--line)}
 th{font-size:12px;color:var(--mut);font-weight:600;letter-spacing:.04em;
-   background:linear-gradient(180deg,#f4f9fe,#eaf3fb)}
+   background:#f4f9fe}
 tbody tr:hover td{background:var(--tint)}
 code{background:var(--surface-3);padding:2px 6px;border-radius:5px;font-size:13px}
 a.btn{display:inline-block;padding:9px 16px;margin:0 10px 8px 0;border-radius:8px;
       border:1px solid #0a62c7;color:#fff;text-decoration:none;font-size:14px;
-      background:linear-gradient(180deg,#2f8bef 0%,#0b6fd8 52%,#0a60c2 100%);
+      background:#0b6fd8;
       box-shadow:var(--glow-brand),inset 0 1px 0 rgba(255,255,255,.35)}
 a.btn:hover{text-decoration:none;filter:brightness(1.08)}
 a.btn.ghost{background:transparent;color:var(--accent)}
 /* 深色下 --accent 是**浅**蓝，白字压上去看不清 —— 换成深色字 */
 @media (prefers-color-scheme:dark){
   a.btn{color:var(--on-brand);border-color:#5aa9ff;
-    background:linear-gradient(180deg,#8cc8ff 0%,#5aa9ff 52%,#4a97ea 100%);
+    background:#5aa9ff;
     box-shadow:0 8px 18px -10px rgba(90,169,255,.5),inset 0 1px 0 rgba(255,255,255,.45)}
   a.btn.ghost{color:var(--accent);background:transparent;border-color:var(--accent)}
 }
 
 /* ---- 数据集详情页 · 图表交互（2026-10-20 从 console 内联搬入） ---- */
-.chart-panel {background:linear-gradient(180deg,#fff,#fbfdff);border:1px solid var(--line);
+.chart-panel {background:#ffffff;border:1px solid var(--line);
   border-radius:12px;padding:18px;margin-top:12px;min-width:0;
   box-shadow:0 1px 2px rgba(11,58,105,.05),0 18px 40px -34px rgba(11,58,105,.45),
     inset 0 1px 0 #fff}
@@ -604,7 +586,7 @@ ANALYSIS_CSS = """
 .analysis-page{display:block}
 /* 控制条用两列网格：左边「数据集」在上、「曲线」在下；右边「显示范围」跨两行。
    这样不会在选择框下方留一大块空白（2026-12-11 截图发现）。 */
-.analysis-page .an-toolbar{background:linear-gradient(180deg,#fff,#fafdff);
+.analysis-page .an-toolbar{background:#ffffff;
   border:1px solid var(--line);border-radius:var(--r);padding:var(--sp-4);
   margin:0 0 var(--sp-4);display:grid;
   grid-template-columns:minmax(0,1.6fr) minmax(0,1fr);
@@ -704,7 +686,7 @@ ANALYSIS_CSS = """
   color:var(--accent)}
 .analysis-page .an-kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));
   gap:var(--sp-3);margin-bottom:var(--sp-5)}
-.analysis-page .an-kpi{background:linear-gradient(180deg,#fff,#fbfdff);
+.analysis-page .an-kpi{background:#ffffff;
   border:1px solid var(--line);border-radius:var(--r);padding:var(--sp-3) var(--sp-4);
   min-width:0;box-shadow:var(--shadow-1)}
 .analysis-page .an-kpi-k{font-size:var(--fs-label);color:var(--mut)}
@@ -718,7 +700,7 @@ ANALYSIS_CSS = """
 .analysis-page .an-kpi-ret .an-kpi-v{color:var(--accent)}
 .analysis-page .an-kpi-ce .an-kpi-v{color:var(--ok)}
 .analysis-page .an-kpi-dcir .an-kpi-v{color:var(--warn)}
-.analysis-page .an-card{background:linear-gradient(180deg,#fff,#fbfdff);
+.analysis-page .an-card{background:#ffffff;
   border:1px solid var(--line);border-radius:var(--r);
   padding:var(--sp-4) var(--sp-5) var(--sp-4);margin-bottom:var(--sp-4);
   box-shadow:var(--shadow-1)}
@@ -748,7 +730,7 @@ ANALYSIS_CSS = """
 .analysis-page .an-empty[hidden]{display:none}
 .analysis-page .an-foot{color:var(--mut);font-size:var(--fs-label);
   padding:var(--sp-2) 2px 0}
-.analysis-page .an-empty-box{grid-column:1 / -1;background:linear-gradient(180deg,#fff,#fbfdff);
+.analysis-page .an-empty-box{grid-column:1 / -1;background:#ffffff;
   border:1px solid var(--line);border-radius:var(--r-lg);padding:var(--sp-7) var(--sp-7);
   max-width:520px;margin:var(--sp-6) auto;text-align:center;box-shadow:var(--shadow-2)}
 .analysis-page .an-empty-box h1{font-size:var(--fs-display);margin:0 0 var(--sp-2);
@@ -758,12 +740,12 @@ ANALYSIS_CSS = """
 .analysis-page .an-btn{display:inline-block;padding:10px var(--sp-4);
   border-radius:var(--r-sm);border:1px solid #0a62c7;color:#fff;text-decoration:none;
   font-size:var(--fs-ui);font-weight:600;
-  background:linear-gradient(180deg,#2f8bef 0%,#0b6fd8 52%,#0a60c2 100%);
+  background:#0b6fd8;
   box-shadow:var(--glow-brand),inset 0 1px 0 rgba(255,255,255,.35)}
 .analysis-page .an-btn:hover{text-decoration:none;filter:brightness(1.06)}
 @media (prefers-color-scheme:dark){
   .analysis-page .an-btn{color:var(--on-brand);border-color:#5aa9ff;
-    background:linear-gradient(180deg,#8cc8ff 0%,#5aa9ff 52%,#4a97ea 100%);
+    background:#5aa9ff;
     box-shadow:0 8px 18px -10px rgba(90,169,255,.5),inset 0 1px 0 rgba(255,255,255,.45)}
 }
 @media(max-width:1000px){
@@ -790,7 +772,7 @@ REPORTS_CSS = """
 table{width:100%;border-collapse:collapse;font-size:14px;margin-top:12px}
 th,td{text-align:left;padding:9px 10px;border-bottom:1px solid var(--line)}
 th{font-size:12px;color:var(--mut);font-weight:600;letter-spacing:.04em;
-   background:linear-gradient(180deg,#f4f9fe,#eaf3fb)}
+   background:#f4f9fe}
 tbody tr:hover td{background:var(--tint)}
 td:last-child{white-space:nowrap}
 .muted{color:var(--mut);font-size:13px}
@@ -819,9 +801,9 @@ GRID_EMBED_CSS = """
 .gridpage .metric > span,.gridpage .foot,.gridpage .ch-foot .muted,
 .gridpage .group-sum,.gridpage .grid-mobile-note{color:var(--mut)}
 .gridpage .refresh{border:1px solid #0a62c7;color:#fff;
-  background:linear-gradient(180deg,#2f8bef 0%,#0b6fd8 52%,#0a60c2 100%);
+  background:#0b6fd8;
   box-shadow:var(--glow-brand),inset 0 1px 0 rgba(255,255,255,.35)}
-.gridpage .stat,.gridpage .channel{background:linear-gradient(180deg,#fff,#fbfdff);
+.gridpage .stat,.gridpage .channel{background:#ffffff;
   border-color:var(--line);
   box-shadow:0 1px 2px rgba(11,58,105,.05),0 18px 40px -34px rgba(11,58,105,.5),
     inset 0 1px 0 #fff}
@@ -838,7 +820,7 @@ GRID_EMBED_CSS = """
 .gridpage .channel.off{background:var(--surface-2)}
 .gridpage .ch-more{border-color:var(--line-2);background:var(--surface);color:var(--mut)}
 .gridpage .ch-more:hover{border-color:var(--brand);color:var(--brand)}
-.gridpage .metric{background:linear-gradient(180deg,var(--surface-2),var(--mist-100));
+.gridpage .metric{background:var(--surface-2);
   border:1px solid color-mix(in srgb,var(--line) 60%,transparent)}
 .gridpage .ch-ctl{color:var(--warn)}
 .gridpage .ch-note{color:var(--bad)}
@@ -882,18 +864,18 @@ GRID_EMBED_CSS = """
 .gridmodal-note{border-color:var(--line)}
 .gridmodal-actions .btn-secondary{border-color:var(--line-2);background:var(--surface);color:var(--fg)}
 .gridmodal-actions .btn-primary{border:1px solid #0a62c7;color:#fff;
-  background:linear-gradient(180deg,#2f8bef 0%,#0b6fd8 52%,#0a60c2 100%);
+  background:#0b6fd8;
   box-shadow:var(--glow-brand),inset 0 1px 0 rgba(255,255,255,.35)}
 .gridmodal-actions button:focus-visible{outline:2px solid var(--brand);outline-offset:1px}
 /* 深色下少数白面换成深面（其余走变量自动跟随） */
 @media (prefers-color-scheme:dark){
-  .gridpage .stat,.gridpage .channel{background:linear-gradient(180deg,#132235,#0f1c2b);
+  .gridpage .stat,.gridpage .channel{background:#132235;
     box-shadow:0 1px 2px rgba(0,0,0,.35),0 18px 40px -34px rgba(0,0,0,.9),
       inset 0 1px 0 rgba(255,255,255,.05)}
   .gridpage .ch-more{background:#152538;border-color:var(--line-2)}
   .gridpage .group-toggle{background:#152538;border-color:var(--line-2)}
   .gridpage .refresh,.gridmodal-actions .btn-primary{color:var(--on-brand);border-color:#5aa9ff;
-    background:linear-gradient(180deg,#8cc8ff 0%,#5aa9ff 52%,#4a97ea 100%);
+    background:#5aa9ff;
     box-shadow:0 8px 18px -10px rgba(90,169,255,.5),inset 0 1px 0 rgba(255,255,255,.45)}
 }
 /* 舒适度：看板的卡片圆角/间距/字号对齐平台刻度（4pt、8 级字、5 档圆角） */
@@ -926,24 +908,24 @@ GRID_EMBED_CSS = """
 FAMILY_CSS = """
 /* ---- 家族外壳：顶部切换 + 左侧栏 ---- */
 .famtabs{display:inline-flex;gap:4px;
-         background:linear-gradient(180deg,rgba(255,255,255,.85),rgba(233,243,251,.85));
+         background:#fafcfe;
          border:1px solid var(--line);border-radius:999px;padding:3px;margin-left:8px;
          vertical-align:middle;box-shadow:inset 0 1px 0 #fff,0 1px 2px rgba(11,58,105,.05)}
 .famtab{display:inline-block;padding:5px 16px;border-radius:999px;font-size:12px;
         color:var(--mut);text-decoration:none;border:1px solid transparent;line-height:1.6}
 .famtab:hover{color:var(--accent);background:var(--tint)}
-.famtab.on{background:linear-gradient(180deg,#2f8bef,#0b6fd8);color:#fff;
+.famtab.on{background:#2f8bef;color:#fff;
         border-color:#0a62c7;font-weight:600;
         box-shadow:0 4px 10px -6px rgba(11,111,216,.55),inset 0 1px 0 rgba(255,255,255,.3)}
 @media (prefers-color-scheme:dark){
   .famtab.on{color:var(--on-brand);border-color:#5aa9ff;
-    background:linear-gradient(180deg,#8cc8ff 0%,#5aa9ff 52%,#4a97ea 100%);
+    background:#5aa9ff;
     box-shadow:0 4px 10px -6px rgba(90,169,255,.5),inset 0 1px 0 rgba(255,255,255,.4)}
 }
 .famwrap{display:grid;grid-template-columns:208px minmax(0,1fr);gap:20px;
          max-width:1100px;margin:10px auto 0;padding:0 24px 40px}
 .famside{position:sticky;top:78px;align-self:start;
-         background:linear-gradient(180deg,#fff,#fafdff);
+         background:#ffffff;
          border:1px solid var(--line);border-radius:14px;padding:14px;
          box-shadow:0 1px 2px rgba(11,58,105,.05),0 20px 44px -38px rgba(11,58,105,.5),
            inset 0 1px 0 #fff}
@@ -983,7 +965,7 @@ DH_RPT_CSS = """
 DH_WORK_CSS = """
 /* ---- 东华运行台：嵌在平台外壳里的工作台 ---- */
 .dhworkbar{display:flex;align-items:flex-end;gap:12px;flex-wrap:wrap;margin:6px 0 14px;
-           padding:14px 16px;background:linear-gradient(180deg,#fff,#fafdff);
+           padding:14px 16px;background:#ffffff;
            border:1px solid var(--line);border-radius:14px;
            box-shadow:0 1px 2px rgba(11,58,105,.05),0 20px 44px -38px rgba(11,58,105,.5),
              inset 0 1px 0 #fff}
@@ -996,13 +978,13 @@ DH_WORK_CSS = """
    得单独给一份，外观与页面上其他 a.btn 一致（2026-10-26 用户要求） */
 .dhworkbar .btn{margin:0;padding:9px 16px;border-radius:8px;border:1px solid #0a62c7;
                 background:var(--accent);
-                background-image:linear-gradient(180deg,#2f8bef 0%,#0b6fd8 52%,#0a60c2 100%);
+                background-image:#0b6fd8;
                 color:#fff;font:inherit;font-size:14px;font-weight:600;cursor:pointer;
                 box-shadow:var(--glow-brand),inset 0 1px 0 rgba(255,255,255,.35)}
 .dhworkbar .btn:hover{filter:brightness(1.08)}
 @media (prefers-color-scheme:dark){
   .dhworkbar .btn{color:var(--on-brand);border-color:#5aa9ff;
-    background-image:linear-gradient(180deg,#8cc8ff 0%,#5aa9ff 52%,#4a97ea 100%)}
+    background-image:#5aa9ff}
 }
 .dhframe{display:block;width:100%;height:calc(100vh - 285px);min-height:620px;
          border:1px solid var(--line);border-radius:14px;background:#fff;
@@ -1018,11 +1000,11 @@ DH_CHAT_CSS = """
 .dhmsg.bot{align-self:flex-start;background:var(--tint);color:var(--fg);
            border:1px solid var(--line);border-bottom-left-radius:4px}
 .dhmsg.user{align-self:flex-end;color:#fff;border-bottom-right-radius:4px;
-           background:linear-gradient(160deg,#2f8bef 0%,#0b6fd8 62%,#0a60c2 100%);
+           background:#0b6fd8;
            box-shadow:0 8px 18px -12px rgba(11,111,216,.7),inset 0 1px 0 rgba(255,255,255,.28)}
 @media (prefers-color-scheme:dark){
   .dhmsg.user{color:var(--on-brand);
-    background:linear-gradient(160deg,#8cc8ff 0%,#5aa9ff 62%,#4a97ea 100%);
+    background:#5aa9ff;
     box-shadow:0 8px 18px -12px rgba(90,169,255,.55),inset 0 1px 0 rgba(255,255,255,.4)}
 }
 .dhchips{display:flex;flex-wrap:wrap;gap:7px;justify-content:center;margin-top:12px}

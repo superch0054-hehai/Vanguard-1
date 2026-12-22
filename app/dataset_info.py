@@ -513,8 +513,7 @@ def latest_status_age(status: dict) -> tuple[str, str]:
 
 CSS = """
 /* 配色取自河海大学校徽本身（#0D71AD，由 assets/生成校徽.py 取样得到）。
-   背景不做纯色：一层极淡的蓝→白渐变，加一枚固定的校徽水印。
-   水印只在留白处透出来 —— 卡片和表格都是实底，数字照旧好读。 */
+   纯色背景 + 固定校徽水印。 */
 :root { --bg:#f7f9fc; --panel:#ffffff; --fg:#1b2430; --mut:#6b7686; --line:#e3e9f0;
         --ok:#1a7f37; --warn:#9a6700; --bad:#b42318;
         --accent:#0d71ad; --tint:#eaf3fa;
@@ -525,8 +524,7 @@ CSS = """
           --accent:#6cb6e0; --tint:#16222e; } }
 * { box-sizing:border-box; }
 body { margin:0; padding:0 24px 40px; background:var(--bg); color:var(--fg);
-       font:15px/1.65 ui-sans-serif,-apple-system,"Segoe UI","Microsoft YaHei",sans-serif;
-       background-image:linear-gradient(180deg,var(--tint) 0,transparent 460px); }
+       font:15px/1.65 ui-sans-serif,-apple-system,"Segoe UI","Microsoft YaHei",sans-serif; }
 /* 校徽水印：固定居中、纯装饰、不挡交互（pointer-events:none） */
 .wm { position:fixed; inset:0; z-index:0; pointer-events:none; opacity:.055;
       background:var(--seal) center/620px no-repeat; }

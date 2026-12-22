@@ -5,18 +5,15 @@
 /* ---------- 顶栏 ---------- */
 .ui-topbar{position:sticky;top:0;z-index:40;min-height:56px;display:flex;align-items:center;
   gap:var(--sp-4);padding:var(--sp-2) var(--sp-6);
-  background:linear-gradient(180deg,rgba(248,252,255,.92),rgba(232,242,251,.86));
+  background:#f6fbfe;
   border-bottom:1px solid var(--glass-line);backdrop-filter:blur(14px) saturate(150%);
   box-shadow:inset 0 1px 0 rgba(255,255,255,.85),0 10px 30px -24px rgba(11,58,105,.45);
   flex-wrap:wrap}
-/* 一条会“断掉”的细光：钴蓝起、湖泊黄过一下、再消失，替代生硬的整条边框 */
 .ui-topbar::after{content:"";position:absolute;left:0;right:0;bottom:-1px;height:1px;
-  pointer-events:none;
-  background:linear-gradient(90deg,transparent 0%,rgba(11,111,216,.45) 26%,
-    rgba(237,194,90,.5) 52%,rgba(11,111,216,.28) 72%,transparent 100%)}
+  pointer-events:none;background:var(--line-2)}
 .ui-brand{display:inline-flex;align-items:center;gap:var(--sp-2);min-width:0;color:inherit}
 .ui-mark{width:28px;height:28px;border-radius:var(--r-sm);display:grid;place-items:center;
-  background:linear-gradient(145deg,#3d97f2 0%,#0b6fd8 58%,#0957b3 100%);
+  background:#0b6fd8;
   color:var(--on-brand);font-size:var(--fs-ui);font-weight:700;flex:0 0 auto;
   box-shadow:0 5px 12px -6px rgba(11,111,216,.75),inset 0 1px 0 rgba(255,255,255,.4)}
 .ui-brand b{font-size:var(--fs-body);font-weight:600;color:var(--ink);white-space:nowrap;
@@ -25,7 +22,7 @@
 .ui-search{display:inline-flex;align-items:center;gap:var(--sp-2);height:32px;
   padding:0 var(--sp-3);border:1px solid var(--glass-line);border-radius:var(--r-sm);
   color:var(--mut);font-size:var(--fs-sm);
-  background:linear-gradient(180deg,rgba(255,255,255,.82),rgba(244,249,254,.74));
+  background:#f9fcfe;
   box-shadow:var(--shadow-1);
   transition:border-color var(--dur-1),box-shadow var(--dur-1),color var(--dur-1)}
 .ui-search:hover{border-color:color-mix(in srgb,var(--brand) 45%,var(--line));color:var(--brand-2);
@@ -48,7 +45,7 @@
 .ui-rail{position:sticky;top:56px;align-self:start;height:calc(100vh - 56px);
   display:flex;flex-direction:column;gap:2px;padding:var(--sp-5) var(--sp-3);
   border-right:1px solid var(--glass-line);
-  background:linear-gradient(180deg,rgba(255,255,255,.58),rgba(227,239,249,.68));
+  background:#f2f7fc;
   backdrop-filter:blur(12px) saturate(130%);
   box-shadow:inset -1px 0 0 rgba(255,255,255,.55)}
 .ui-rail-title{font-size:var(--fs-micro);font-weight:600;color:var(--mut);
@@ -104,10 +101,8 @@
   gap:var(--sp-3);margin:0 0 var(--sp-3)}
 .section-head h2{position:relative;font-size:var(--fs-title);font-weight:600;color:var(--ink);
   margin:0;padding-left:var(--sp-3);line-height:var(--lh-title)}
-/* 两段色小竖条：上钴蓝、下湖泊黄 —— 每页区块标题都带一点 10% */
 .section-head h2::before{content:"";position:absolute;left:0;top:3px;bottom:3px;width:3px;
-  border-radius:2px;background:linear-gradient(180deg,var(--brand) 0%,var(--brand) 62%,
-    var(--lake) 62%,var(--lake) 100%)}
+  border-radius:2px;background:var(--brand)}
 .section-tail{display:flex;align-items:center;gap:var(--sp-3)}
 .section-actions{display:flex;align-items:center;gap:var(--sp-2)}
 .count{font-size:var(--fs-label);color:var(--mut)}
@@ -121,27 +116,27 @@
 /* ---------- 按钮/药丸/标签 ---------- */
 .btn{display:inline-flex;align-items:center;justify-content:center;gap:var(--sp-2);
   height:34px;padding:0 var(--sp-3);border:1px solid var(--line-2);border-radius:var(--r-sm);
-  background:linear-gradient(180deg,#ffffff 0%,#f5fafe 100%);
+  background:#ffffff;
   color:var(--fg);font-size:var(--fs-ui);white-space:nowrap;text-decoration:none;
   box-shadow:0 1px 2px rgba(11,58,105,.06),inset 0 1px 0 #fff;
   transition:border-color var(--dur-1),color var(--dur-1),box-shadow var(--dur-1),
     transform 80ms,background var(--dur-1)}
 .btn:hover{border-color:color-mix(in srgb,var(--brand) 48%,var(--line));color:var(--brand-2);
-  background:linear-gradient(180deg,#ffffff 0%,#edf6ff 100%);
+  background:#ffffff;
   box-shadow:0 4px 10px -7px rgba(11,111,216,.45),inset 0 1px 0 #fff}
 .btn:active{transform:translateY(1px)}
-.btn.primary{background:linear-gradient(180deg,#2f8bef 0%,#0b6fd8 52%,#0a60c2 100%);
+.btn.primary{background:#0b6fd8;
   border-color:#0a62c7;color:var(--on-brand);font-weight:600;
   text-shadow:0 1px 1px rgba(3,44,88,.28);
   box-shadow:var(--glow-brand),inset 0 1px 0 rgba(255,255,255,.36)}
-.btn.primary:hover{background:linear-gradient(180deg,#3e97f2 0%,#0c74df 52%,#0a66cc 100%);
+.btn.primary:hover{background:#0c74df;
   border-color:#0b68d2;color:var(--on-brand);
   box-shadow:0 10px 24px -10px rgba(11,111,216,.7),inset 0 1px 0 rgba(255,255,255,.4)}
 .btn.ghost{background:transparent;border-color:transparent;color:var(--brand-2);
   padding:0 var(--sp-2);box-shadow:none}
 .btn.ghost:hover{background:var(--surface-2);color:var(--brand-2);box-shadow:none}
 .btn.danger{color:var(--bad);border-color:color-mix(in srgb,var(--bad) 35%,var(--line));
-  background:linear-gradient(180deg,#fff,#fff7f6)}
+  background:#ffffff}
 .btn.danger:hover{background:var(--bad-tint);border-color:color-mix(in srgb,var(--bad) 45%,var(--line))}
 .btn[disabled],.btn.disabled{opacity:.45;cursor:not-allowed;pointer-events:none;
   filter:saturate(.5)}
@@ -169,7 +164,7 @@
 /* ---------- 指标/卡片/表格 ---------- */
 .metric-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));
   gap:var(--sp-3);margin:0 0 var(--sp-6)}
-.metric{background:linear-gradient(180deg,#ffffff 0%,#fbfdff 100%);
+.metric{background:#ffffff;
   border:1px solid var(--line);border-radius:var(--r);padding:var(--sp-3) var(--sp-4);
   min-width:0;box-shadow:var(--shadow-1)}
 .metric-k{display:block;font-size:var(--fs-label);color:var(--mut)}
@@ -177,11 +172,11 @@
   margin-top:2px}
 .metric-v .unit{font-size:var(--fs-label);font-weight:400;color:var(--mut);margin-left:2px}
 .metric.brand{border-color:color-mix(in srgb,var(--brand) 22%,var(--line));
-  background:linear-gradient(180deg,#ffffff 0%,#f1f8ff 100%)}
+  background:#ffffff}
 .metric.brand .metric-v{color:var(--brand)}
 .metric.warn .metric-v{color:var(--warn)}
 .metric.bad .metric-v{color:var(--bad)}
-.card{background:linear-gradient(180deg,#ffffff 0%,#fbfdff 100%);
+.card{background:#ffffff;
   border:1px solid var(--line);border-radius:var(--r);padding:var(--sp-4) var(--sp-5);
   min-width:0;box-shadow:var(--shadow-1)}
 .table-wrap{overflow:auto;border:1px solid var(--line);border-radius:var(--r);
@@ -189,20 +184,18 @@
 .data-table{width:100%;border-collapse:collapse}
 .data-table th{text-align:left;font-size:var(--fs-label);font-weight:600;color:var(--mut);
   padding:var(--sp-2) var(--sp-4) var(--sp-2);border-bottom:1px solid var(--line-2);
-  white-space:nowrap;background:linear-gradient(180deg,#eef6fd 0%,#e3eef8 100%)}
+  white-space:nowrap;background:#eef6fd}
 .data-table td{padding:11px var(--sp-4);border-top:1px solid var(--line);
   font-size:var(--fs-ui);color:var(--fg);vertical-align:middle}
 .data-table td.mono{white-space:nowrap}
 .data-table tbody tr:first-child td{border-top:0}
 .data-table tbody tr{transition:background var(--dur-1)}
 .data-table tbody tr:hover,.data-table tbody tr:focus-within{
-  background:linear-gradient(90deg,#f4faff,#eef7ff)}
+  background:#f4faff}
 .data-table .num{text-align:right;font-family:var(--mono)}
 .data-table a{font-weight:500}
 .empty{border:1px dashed var(--line-2);border-radius:var(--r);
-  background:
-    radial-gradient(420px 180px at 50% 0%,rgba(225,239,253,.7),rgba(225,239,253,0) 70%),
-    linear-gradient(180deg,#ffffff 0%,#fbfdff 100%);
+  background:#ffffff;
   padding:var(--sp-8) var(--sp-6);text-align:center;box-shadow:inset 0 1px 0 #fff}
 /* 定调：空态用一张线稿图领读（钴蓝线 + 湖泊黄一笔），不再只是一个小图标 */
 .empty-art{display:grid;place-items:center;margin:0 auto var(--sp-2);color:var(--brand)}
@@ -245,7 +238,7 @@
 .portal-lead{font-size:var(--fs-ui);color:var(--mut);margin:0}
 .portal-cards{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--sp-4)}
 .portal-card{display:flex;flex-direction:column;gap:6px;min-height:190px;
-  background:linear-gradient(180deg,#ffffff 0%,#fafdff 100%);
+  background:#ffffff;
   border:1px solid var(--line);border-radius:var(--r-lg);padding:var(--sp-6);
   color:inherit;box-shadow:var(--shadow-1);
   transition:border-color var(--dur-2),transform var(--dur-2),box-shadow var(--dur-2)}
@@ -274,7 +267,7 @@
 .q-act{margin-left:auto;font-size:var(--fs-sm);color:var(--brand-2);white-space:nowrap}
 .today-devices{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--sp-3)}
 .device-card{display:flex;align-items:center;gap:var(--sp-3);
-  background:linear-gradient(180deg,#ffffff 0%,#fbfdff 100%);
+  background:#ffffff;
   border:1px solid var(--line);border-radius:var(--r);padding:var(--sp-3) var(--sp-4);
   color:inherit;box-shadow:var(--shadow-1);
   transition:border-color var(--dur-1),box-shadow var(--dur-1),transform var(--dur-1)}
@@ -287,7 +280,7 @@
 .device-stat{margin-left:auto;font-size:var(--fs-label);color:var(--mut);white-space:nowrap}
 .device-card .arrow{color:var(--brand-2)}
 .device-ico{display:grid;place-items:center;width:32px;height:32px;border-radius:var(--r-sm);
-  color:var(--brand);flex:0 0 auto;background:linear-gradient(180deg,#eef7ff,#dcecfd);
+  color:var(--brand);flex:0 0 auto;background:#eef7ff;
   box-shadow:inset 0 1px 0 #fff,0 3px 8px -6px rgba(11,111,216,.5)}
 .report-name{max-width:560px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .report-ops{white-space:nowrap;text-align:right}
@@ -301,7 +294,7 @@
   border:1px solid var(--glass-line);border-radius:var(--r-lg);box-shadow:var(--shadow-3);
   overflow:hidden}
 .ui-search-head{display:flex;align-items:center;gap:var(--sp-2);padding:var(--sp-3) var(--sp-4);
-  border-bottom:1px solid var(--line);background:linear-gradient(180deg,#fff,#f5faff)}
+  border-bottom:1px solid var(--line);background:#ffffff}
 .ui-search-head input{flex:1 1 auto;border:0;outline:none;background:transparent;
   color:var(--fg);font:var(--fs-body)/var(--lh-ui) var(--sans);min-width:0}
 .ui-search-title{font-size:var(--fs-label);color:var(--mut);padding:var(--sp-3) var(--sp-4) var(--sp-1);
@@ -316,7 +309,7 @@
 
 /* ---------- Toast ---------- */
 .ui-toast{position:fixed;left:50%;bottom:var(--sp-6);transform:translateX(-50%);z-index:100;
-  max-width:min(520px,90vw);background:linear-gradient(180deg,#123f6a,#0c3054);
+  max-width:min(520px,90vw);background:#123f6a;
   color:#eef7ff;border:1px solid rgba(255,255,255,.14);border-radius:var(--r);
   padding:var(--sp-2) var(--sp-4);font-size:var(--fs-ui);
   box-shadow:0 20px 44px -22px rgba(4,26,50,.8),inset 0 1px 0 rgba(255,255,255,.16)}
@@ -342,48 +335,46 @@
   .ui-toast:not([hidden]){animation:uiToastIn var(--dur-2) var(--ease) both}
 }
 
-/* ---------- 深色：白玻璃换深玻璃，卡片靠亮度分层 ---------- */
+/* ---------- 深色：卡片靠亮度分层 ---------- */
 @media (prefers-color-scheme:dark){
-  .ui-topbar{background:linear-gradient(180deg,rgba(18,32,48,.94),rgba(11,23,36,.9));
+  .ui-topbar{background:#121f2f;
     box-shadow:inset 0 1px 0 rgba(255,255,255,.05),0 10px 30px -24px rgba(0,0,0,.8)}
-  .ui-mark{background:linear-gradient(145deg,#7cbcff 0%,#4a97ea 58%,#2f7fd0 100%);
+  .ui-mark{background:#4a97ea;
     box-shadow:0 5px 12px -6px rgba(90,169,255,.5),inset 0 1px 0 rgba(255,255,255,.3)}
-  .ui-search,.ui-search kbd{background:linear-gradient(180deg,rgba(24,40,58,.9),rgba(16,30,45,.8));
+  .ui-search,.ui-search kbd{background:#172637;
     box-shadow:var(--shadow-1)}
-  .ui-rail{background:linear-gradient(180deg,rgba(19,34,49,.72),rgba(10,21,33,.8));
+  .ui-rail{background:#101e2c;
     box-shadow:inset -1px 0 0 rgba(255,255,255,.04)}
   .ui-nav{background:transparent;box-shadow:none}
   .ui-nav:hover{background:rgba(255,255,255,.06)}
   .ui-nav.on{background:var(--brand-tint);box-shadow:inset 3px 0 0 var(--brand)}
   .ui-subitem:hover{background:rgba(255,255,255,.06);box-shadow:none}
   .ui-subitem.on{box-shadow:inset 2px 0 0 var(--lake)}
-  .btn{background:linear-gradient(180deg,#17293d 0%,#111f2f 100%);
+  .btn{background:#17293d;
     box-shadow:0 1px 2px rgba(0,0,0,.35),inset 0 1px 0 rgba(255,255,255,.05)}
-  .btn:hover{background:linear-gradient(180deg,#1c3249 0%,#142639 100%)}
-  .btn.primary{background:linear-gradient(180deg,#8cc8ff 0%,#5aa9ff 52%,#4a97ea 100%);
+  .btn:hover{background:#1c3249}
+  .btn.primary{background:#5aa9ff;
     border-color:#5aa9ff;color:var(--on-brand);text-shadow:none;
     box-shadow:0 8px 20px -10px rgba(90,169,255,.5),inset 0 1px 0 rgba(255,255,255,.45)}
-  .btn.primary:hover{background:linear-gradient(180deg,#9bd1ff 0%,#6cb3ff 52%,#57a1f2 100%)}
+  .btn.primary:hover{background:#6cb3ff}
   .btn.ghost:hover{background:rgba(255,255,255,.06)}
-  .btn.danger{background:linear-gradient(180deg,#221820,#1b1418)}
+  .btn.danger{background:#221820}
   .btn.danger:hover{background:#2a1819}
   .metric,.card,.table-wrap,.empty,.portal-card,.device-card{
-    background:linear-gradient(180deg,#152535 0%,#122131 100%);box-shadow:var(--shadow-1)}
-  .metric.brand{background:linear-gradient(180deg,#162b42 0%,#132335 100%)}
-  .data-table th{background:linear-gradient(180deg,#17283a 0%,#132231 100%)}
+    background:#152535;box-shadow:var(--shadow-1)}
+  .metric.brand{background:#162b42}
+  .data-table th{background:#17283a}
   .data-table tbody tr:hover,.data-table tbody tr:focus-within{
-    background:linear-gradient(90deg,#152a3f,#112235)}
-  .empty{background:
-    radial-gradient(420px 180px at 50% 0%,rgba(30,58,88,.55),rgba(30,58,88,0) 70%),
-    linear-gradient(180deg,#152535 0%,#122131 100%)}
-  .device-ico{background:linear-gradient(180deg,#1a3350,#142739);
+    background:#152a3f}
+  .empty{background:#122131}
+  .device-ico{background:#1a3350;
     box-shadow:inset 0 1px 0 rgba(255,255,255,.06)}
   .portal-card:hover{box-shadow:0 18px 40px -26px rgba(0,0,0,.85),inset 0 1px 0 rgba(255,255,255,.06)}
   .device-card:hover{box-shadow:0 12px 26px -20px rgba(0,0,0,.8),inset 0 1px 0 rgba(255,255,255,.05)}
   .ui-search-card{background:#0f1c2b}
-  .ui-search-head{background:linear-gradient(180deg,#132235,#0f1c2b)}
+  .ui-search-head{background:#132235}
   .ui-search-item:hover{box-shadow:inset 2px 0 0 var(--brand)}
-  .ui-toast{background:linear-gradient(180deg,#1b3854,#122a40);color:#eaf4ff;
+  .ui-toast{background:#1b3854;color:#eaf4ff;
     box-shadow:0 20px 44px -22px rgba(0,0,0,.9),inset 0 1px 0 rgba(255,255,255,.1)}
   .pill,.tag{filter:saturate(.78)}
   .tag{background:rgba(255,255,255,.06)}

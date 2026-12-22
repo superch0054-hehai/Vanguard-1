@@ -305,6 +305,23 @@ DOC_STALE = (
 )
 
 
+def gradient_errors() -> list[str]:
+    bad: list[str] = []
+    files = (
+        "app/ui/tokens.py", "app/ui/css.py", "app/ui_ai.py",
+        "app/dataset_info.py", "assets/ui/app.css", "donghua/app/static/app.css",
+    )
+    pat = re.compile(r"(?:linear|radial|conic)-gradient\(|repeating-(?:linear|radial)-gradient\(")
+    for rel in files:
+        p = ROOT / rel
+        if not p.exists():
+            continue
+        for n, line in enumerate(p.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+            if pat.search(line):
+                bad.append(f"{rel}:{n}: 平台 UI 使用渐变背景，应改为纯色")
+    return bad
+
+
 def docs_errors() -> list[str]:
     bad: list[str] = []
     if not (ROOT / "README.md").exists():
@@ -377,6 +394,7 @@ def main() -> int:
         ("Python 3.11 语法", py311_errors()),
         (".sh 行尾 LF", crlf_errors()),
         ("页面无内联 style=", inline_style_errors()),
+        ("平台 UI 无渐变背景", gradient_errors()),
         ("注释/文案无过时引用", comment_noise_errors()),
         ("设备连接入口红线", transport_errors()),
         ("共享目录不含设备控制代码", share_redline_errors()),
