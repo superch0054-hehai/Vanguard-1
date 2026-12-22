@@ -249,8 +249,10 @@ def secrets_errors() -> list[str]:
     if gi.exists():
         lines = {l.strip() for l in gi.read_text(encoding="utf-8", errors="replace").splitlines()
                  if l.strip() and not l.lstrip().startswith("#")}
+    else:
+        print("  SKIP  .gitignore 不在（盒子部署不包含仓库根文件）")
     for pat in sorted(REQUIRED_IGNORES):
-        if pat not in lines:
+        if gi.exists() and pat not in lines:
             bad.append(f".gitignore: 未忽略密钥文件 {pat}")
     if (ROOT / ".git").exists():
         import subprocess
@@ -305,6 +307,9 @@ DOC_STALE = (
 
 def docs_errors() -> list[str]:
     bad: list[str] = []
+    if not (ROOT / "README.md").exists():
+        print("  SKIP  当前文档不在（盒子部署不传 docs/ 与 README）")
+        return bad
     for rel in CURRENT_DOCS:
         p = ROOT / rel
         if not p.exists():
