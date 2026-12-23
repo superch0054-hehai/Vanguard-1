@@ -44,7 +44,14 @@ class Store:
         for ptr in sorted(cur.glob("*.json")):
             try:
                 p = _read_json(ptr)
-                e = _read_json(self.out / p["revision_dir"] / "experiment.json")
+                eid = core.validate_id("experiment", p.get("experiment_id"))
+                rid = core.validate_id("revision", p.get("revision_id"))
+                if p.get("revision_dir") != f"revisions/{eid}/{rid}/":
+                    continue
+                rev_dir = core._safe_child(self.out, "revisions", eid, rid)
+                e = _read_json(rev_dir / "experiment.json")
+                if e.get("experiment_id") != eid or e.get("revision_id") != rid:
+                    continue
                 rows.append((p, e))
             except Exception:
                 continue
@@ -80,9 +87,11 @@ class Store:
                 "limit": limit, "items": items[offset:offset + limit]}
 
     def get_experiment(self, eid):
+        eid = core.validate_id("experiment", eid)
         for p, e in self.current_experiments():
             if e["experiment_id"] == eid:
-                return self.out / p["revision_dir"], e
+                rev_dir = core._safe_child(self.out, "revisions", eid, e["revision_id"])
+                return rev_dir, e
         return None, None
 
     def get_points(self, eid, stream=0, offset=0, limit=100):
@@ -92,7 +101,8 @@ class Store:
         st = next((s for s in e["data_streams"] if s["index"] == stream), None)
         if st is None:
             raise KeyError("unknown_stream")
-        pts = _read_json(rev_dir / st["points_ref"])
+        pts_path = core._safe_child(rev_dir, st["points_ref"])
+        pts = _read_json(pts_path)
         rows = pts.get("rows", [])
         total = len(rows)
         if offset < 0 or offset > total:
@@ -144,25 +154,46 @@ class Handler(BaseHTTPRequestHandler):
                     "source": "outbox_fusion", "capabilities": ["experiments", "points", "datasets", "compare"]}]})
             if path == "/experiments":
                 status = q.get("status")
-                limit = int(q.get("limit", 50)); offset = int(q.get("offset", 0))
+                try:
+                    limit = int(q.get("limit", 50))
+                    offset = int(q.get("offset", 0))
+                except (TypeError, ValueError):
+                    return self._err(400, "invalid_query", "limit/offset must be integers")
+                if limit < 1 or limit > 500 or offset < 0:
+                    return self._err(400, "invalid_query", "limit must be 1..500 and offset >= 0")
                 return self._send(200, self.store.list_experiments(status, limit, offset))
             if path.startswith("/experiments/"):
                 rest = path[len("/experiments/"):].split("/")
                 eid = rest[0]
                 if len(rest) == 1:
-                    _, e = self.store.get_experiment(eid)
+                    try:
+                        _, e = self.store.get_experiment(eid)
+                    except ValueError:
+                        return self._err(400, "invalid_experiment_id", "")
                     if e is None:
                         return self._err(404, "unknown_experiment", eid)
                     return self._send(200, {"schema_version": SCHEMA_VERSION, "experiment": e})
                 if len(rest) == 2 and rest[1] == "points":
                     try:
-                        stream = int(q.get("stream", 0)); offset = int(q.get("offset", 0))
+                        stream = int(q.get("stream", 0))
+                        offset = int(q.get("offset", 0))
                         limit = int(q.get("limit", 100))
+                    except (TypeError, ValueError):
+                        return self._err(400, "invalid_query", "stream/offset/limit must be integers")
+                    try:
                         return self._send(200, self.store.get_points(eid, stream, offset, limit))
                     except KeyError as exc:
-                        return self._err(404, str(exc).strip("'"), eid)
+                        code = str(exc).strip("'")
+                        if code == "unknown_experiment":
+                            return self._err(404, "unknown_experiment", eid)
+                        return self._err(404, "unknown_stream", str(stream))
                     except ValueError as exc:
-                        return self._err(400, str(exc), "offset/limit")
+                        code = str(exc)
+                        if code == "page_out_of_range":
+                            return self._err(400, code, "offset/limit")
+                        if code.startswith("invalid_"):
+                            return self._err(400, "invalid_experiment_id", "")
+                        return self._err(400, "invalid_query", "offset/limit")
                 return self._err(404, "unknown_route", path)
             if path.startswith("/datasets/"):
                 ds_id = path[len("/datasets/"):]
@@ -172,6 +203,8 @@ class Handler(BaseHTTPRequestHandler):
                     return self._send(200, {"schema_version": SCHEMA_VERSION, "dataset": ds})
                 except FileNotFoundError:
                     return self._err(404, "unknown_dataset", ds_id)
+                except ValueError:
+                    return self._err(400, "invalid_dataset_id", "")
             if path == "/compare":
                 ds_id = q.get("dataset")
                 if not ds_id:
@@ -180,12 +213,14 @@ class Handler(BaseHTTPRequestHandler):
                     return self._send(200, self.store.compare(ds_id, q.get("revision")))
                 except FileNotFoundError:
                     return self._err(404, "unknown_dataset", ds_id)
+                except ValueError:
+                    return self._err(400, "invalid_dataset_id", "")
             if path == "/status":
                 return self._send(200, {"schema_version": SCHEMA_VERSION, "status": "unavailable",
                                         "reason": "no_status_source", "channels": []})
             return self._err(404, "unknown_route", path)
-        except Exception as exc:  # 不把内部栈返给调用方
-            return self._err(500, "internal_error", str(exc))
+        except Exception:  # 不把内部异常文本/栈返回调用方
+            return self._err(500, "internal_error", "internal server error")
 
     def log_message(self, fmt, *args):
         pass
@@ -198,6 +233,19 @@ def make_server(out: Path, host="127.0.0.1", port=0):
 
 
 def selftest(out: Path) -> dict:
+    store = Store(out)
+    rows = store.current_experiments()
+    ready_items = [e for _, e in rows if e.get("status") == "ready"]
+    sample = (ready_items or [e for _, e in rows])[0] if rows else None
+    ds_dir = out / "datasets" / "current"
+    ds_sample = None
+    if ds_dir.is_dir():
+        for p in sorted(ds_dir.glob("*.json")):
+            try:
+                ds_sample = core.validate_id("dataset", _read_json(p).get("dataset_id"))
+                break
+            except Exception:
+                continue
     srv = make_server(out, "127.0.0.1", 0)
     port = srv.server_address[1]
     th = threading.Thread(target=srv.serve_forever, daemon=True)
@@ -216,38 +264,58 @@ def selftest(out: Path) -> dict:
     try:
         st, h = get("/health")
         results["health"] = {"status": st, "experiments": h.get("experiments")}
-        if st != 200 or h.get("experiments") != 31:
+        if st != 200 or h.get("experiments") != len(rows):
             problems.append("health check failed")
         st, lst = get("/experiments?status=ready&limit=100")
         results["ready_list"] = {"status": st, "total": lst.get("total")}
-        if st != 200 or lst.get("total") != 30:
+        if st != 200 or lst.get("total") != len(ready_items):
             problems.append("ready list failed")
-        st, det = get("/experiments/DH-47a99787")
-        results["sample_A_detail"] = {"status": st, "status_field": det.get("experiment", {}).get("status"),
-                                      "points": sum(s["points"] for s in det.get("experiment", {}).get("data_streams", []))}
-        if st != 200 or det.get("experiment", {}).get("status") != "ready":
-            problems.append("sample A detail failed")
-        st, pts = get("/experiments/DH-47a99787/points?stream=0&offset=0&limit=5")
-        results["sample_A_points"] = {"status": st, "rows": len(pts.get("rows", [])), "total": pts.get("total")}
-        if st != 200 or len(pts.get("rows", [])) != 5 or pts.get("total") != 68:
-            problems.append("points pagination failed")
-        st, bad = get("/experiments/DH-47a99787/points?stream=0&offset=9999&limit=5")
-        results["page_out_of_range"] = {"status": st, "error": bad.get("error")}
-        if st != 400 or bad.get("error") != "page_out_of_range":
-            problems.append("page_out_of_range failed")
-        st, miss = get("/experiments/DH-notexist")
+        if sample is None:
+            results["sample_detail"] = {"skipped": True, "reason": "no_experiments"}
+        else:
+            eid = sample["experiment_id"]
+            st, det = get(f"/experiments/{eid}")
+            results["sample_detail"] = {"status": st, "experiment_id": eid,
+                                        "status_field": det.get("experiment", {}).get("status")}
+            if st != 200 or det.get("experiment", {}).get("status") != sample["status"]:
+                problems.append("experiment detail failed")
+            streams = sample.get("data_streams", [])
+            if streams:
+                total = int(streams[0]["points"])
+                st, pts = get(f"/experiments/{eid}/points?stream=0&offset=0&limit=5")
+                results["points_pagination"] = {"status": st, "rows": len(pts.get("rows", [])),
+                                                "total": pts.get("total")}
+                if st != 200 or len(pts.get("rows", [])) != min(5, total) or pts.get("total") != total:
+                    problems.append("points pagination failed")
+                st, bad = get(f"/experiments/{eid}/points?stream=0&offset={total + 9999}&limit=5")
+                results["page_out_of_range"] = {"status": st, "error": bad.get("error")}
+                if st != 400 or bad.get("error") != "page_out_of_range":
+                    problems.append("page_out_of_range failed")
+        st, miss = get("/experiments/DH-00000000")
         results["unknown_experiment"] = {"status": st, "error": miss.get("error")}
         if st != 404 or miss.get("error") != "unknown_experiment":
             problems.append("unknown_experiment failed")
-        st, ds = get("/datasets/DS-e6aa0cfe")
-        results["dataset"] = {"status": st, "dataset_id": ds.get("dataset", {}).get("dataset_id")}
-        if st != 200 or ds.get("dataset", {}).get("dataset_id") != "DS-e6aa0cfe":
-            problems.append("dataset endpoint failed")
-        st, cmp = get("/compare?dataset=DS-e6aa0cfe")
-        results["compare"] = {"status": st, "members": len(cmp.get("members", [])),
-                              "rule": cmp.get("comparison_rule_version")}
-        if st != 200 or len(cmp.get("members", [])) != 1:
-            problems.append("compare endpoint failed")
+        st, badid = get("/experiments/..%2F..%2Fetc")
+        results["invalid_experiment_id"] = {"status": st, "error": badid.get("error")}
+        if st != 400 or badid.get("error") != "invalid_experiment_id":
+            problems.append("invalid_experiment_id failed")
+        st, badq = get("/experiments?limit=abc")
+        results["invalid_query"] = {"status": st, "error": badq.get("error")}
+        if st != 400 or badq.get("error") != "invalid_query":
+            problems.append("invalid_query failed")
+        if ds_sample is None:
+            results["dataset"] = {"skipped": True, "reason": "no_datasets"}
+        else:
+            st, ds = get(f"/datasets/{ds_sample}")
+            results["dataset"] = {"status": st, "dataset_id": ds.get("dataset", {}).get("dataset_id")}
+            if st != 200 or ds.get("dataset", {}).get("dataset_id") != ds_sample:
+                problems.append("dataset endpoint failed")
+            st, cmp = get(f"/compare?dataset={ds_sample}")
+            members = ds.get("dataset", {}).get("members", [])
+            results["compare"] = {"status": st, "members": len(cmp.get("members", [])),
+                                  "rule": cmp.get("comparison_rule_version")}
+            if st != 200 or len(cmp.get("members", [])) != len(members):
+                problems.append("compare endpoint failed")
         st, stat = get("/status")
         results["status"] = {"status": st, "reason": stat.get("reason")}
         if st != 200 or stat.get("reason") != "no_status_source":

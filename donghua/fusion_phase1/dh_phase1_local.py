@@ -3,7 +3,8 @@
 """东华 DH7006B Phase 1 本地规范化原型（只读输入，只写 --out 输出目录）。
 
 边界：
-- 复用工作区现有 box/parse_dat.py 与 box/parse_dhsln.py（只读 import，不修改它们）；
+- 复用仓库现有 donghua/app/pipeline/parse_dat.py 与 parse_dh_txt.py（只读 import，不修改它们）；
+- .dhsln 解析由本模块 parse_dhsln.py 提供；
 - 只读 inbox 下原始 .dhsln/.dat/.txt 文件，绝不写 inbox；
 - 只写 --out 指定的 outbox/fusion 契约目录；
 - 不连接现场采集 PC、不操作盒子、不依赖厂商接口。
@@ -18,6 +19,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import copy
 import hashlib
 import json
@@ -36,37 +38,29 @@ DATE_RE = re.compile(r"^\d{4}[.\-/]\d{1,2}[.\-/]\d{1,2}")
 
 
 def _local_parsers():
-    """只读加载现有解析器：优先仓库 donghua/app/pipeline，其次本模块自带 parse_dhsln。"""
+    """只读加载仓库 donghua/app/pipeline 与模块自带 parse_dhsln。"""
     here = Path(__file__).resolve().parent
-    here_self = Path(__file__).resolve()
-    candidates = [
-        here.parent / "app" / "pipeline",
-        here_self.parents[2] / "box",
-        Path.cwd() / "box",
-    ]
+    pipeline = here.parent / "app" / "pipeline"
     if str(here) not in sys.path:
         sys.path.insert(0, str(here))
-    for cand in candidates:
-        if (cand / "parse_dat.py").is_file() and (cand / "parse_dh_txt.py").is_file():
-            if str(cand) not in sys.path:
-                sys.path.insert(0, str(cand))
-            import parse_dat  # type: ignore
-            import parse_dhsln  # type: ignore
-            return parse_dat, parse_dhsln
-    raise RuntimeError("未找到解析器（donghua/app/pipeline 或工作区 box/）")
+    if (pipeline / "parse_dat.py").is_file() and (pipeline / "parse_dh_txt.py").is_file():
+        if str(pipeline) not in sys.path:
+            sys.path.insert(0, str(pipeline))
+        import parse_dat  # type: ignore
+        import parse_dhsln  # type: ignore
+        return parse_dat, parse_dhsln
+    raise RuntimeError("未找到解析器（donghua/app/pipeline）")
 
 
 def _local_txt_parser():
     """只读加载现有 parse_dh_txt.py；找不到返回 None。"""
     here = Path(__file__).resolve().parent
-    here_self = Path(__file__).resolve()
-    for cand in [here.parent / "app" / "pipeline", here_self.parents[2] / "box",
-                 Path.cwd() / "box"]:
-        if (cand / "parse_dh_txt.py").is_file():
-            if str(cand) not in sys.path:
-                sys.path.insert(0, str(cand))
-            import parse_dh_txt  # type: ignore
-            return parse_dh_txt
+    pipeline = here.parent / "app" / "pipeline"
+    if (pipeline / "parse_dh_txt.py").is_file():
+        if str(pipeline) not in sys.path:
+            sys.path.insert(0, str(pipeline))
+        import parse_dh_txt  # type: ignore
+        return parse_dh_txt
     return None
 
 
@@ -92,6 +86,83 @@ def iso_mtime(ts: float) -> str:
 
 def now_iso() -> str:
     return datetime.now(TZ8).isoformat(timespec="seconds")
+
+
+@contextlib.contextmanager
+def _file_lock(out: Path, name: str, timeout_s: float = 30.0):
+    """跨进程粗粒度互斥锁（原型用；Windows 用 msvcrt，POSIX 用 fcntl）。"""
+    lock_dir = out / "state" / "locks"
+    lock_dir.mkdir(parents=True, exist_ok=True)
+    path = lock_dir / f"{name}.lock"
+    fh = path.open("a+b")
+    if fh.tell() == 0:
+        fh.write(b"\x00")
+        fh.flush()
+    fh.seek(0)
+    deadline = time.time() + timeout_s
+    try:
+        if os.name == "nt":
+            import msvcrt
+            while True:
+                try:
+                    msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+                    break
+                except OSError:
+                    if time.time() > deadline:
+                        raise TimeoutError(f"lock timeout: {name}")
+                    time.sleep(0.05)
+        else:
+            import fcntl
+            while True:
+                try:
+                    fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except OSError:
+                    if time.time() > deadline:
+                        raise TimeoutError(f"lock timeout: {name}")
+                    time.sleep(0.05)
+        yield
+    finally:
+        try:
+            fh.seek(0)
+            if os.name == "nt":
+                import msvcrt
+                msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+        finally:
+            fh.close()
+
+
+ID_RE = {
+    "experiment": re.compile(r"^DH-[0-9a-f]{8}$"),
+    "dataset": re.compile(r"^DS-[0-9a-f]{8}$"),
+    "dataset_revision": re.compile(r"^dr-[0-9a-f]{12}$"),
+    "revision": re.compile(r"^r-[0-9a-f]{12}$"),
+}
+
+
+def validate_id(kind: str, value: str) -> str:
+    rx = ID_RE[kind]
+    if not isinstance(value, str) or not rx.fullmatch(value):
+        raise ValueError(f"invalid_{kind}_id")
+    return value
+
+
+def _safe_child(root: Path, *parts: str) -> Path:
+    base = root.resolve()
+    p = base.joinpath(*parts).resolve()
+    try:
+        p.relative_to(base)
+    except ValueError:
+        raise ValueError("invalid_path")
+    return p
+
+
+def evidence_digest(ev: dict) -> str:
+    body = {k: v for k, v in ev.items() if k != "evidence_digest"}
+    return hashlib.sha256(canon_bytes(body)).hexdigest()
 
 
 def group_of(rel_parts: tuple[str, ...]) -> str | None:
@@ -265,6 +336,63 @@ def crosscheck_txt(folder: Path, files: list[dict], streams: list[dict], points_
     return conflicts
 
 
+def _ready_evidence(folder: Path, exp_id: str, core_sha1: str, conflicts: list):
+    """读取 *.ready JSON 标记，返回 dot_ready 证据列表；不匹配记 unbound 冲突。"""
+    out = []
+    for rp in sorted(folder.glob("*.ready")):
+        try:
+            raw = rp.read_bytes()
+            data = json.loads(raw.decode("utf-8"))
+            if not isinstance(data, dict):
+                raise ValueError("not object")
+        except Exception:
+            conflicts.append({
+                "type": "unbound_completion_evidence", "severity": "warning",
+                "field": "completion.evidence", "sources": [{"source": rp.name, "value": "invalid"}],
+                "authoritative_source": ".ready", "resolution": "flagged_only",
+                "evidence": f"{rp.name} 不是可解析的 JSON 对象",
+            })
+            continue
+        want_e = data.get("experiment_id")
+        want_c = data.get("core_sha1")
+        if want_e != exp_id or want_c != core_sha1:
+            conflicts.append({
+                "type": "unbound_completion_evidence", "severity": "warning",
+                "field": "completion.evidence", "sources": [{"source": rp.name, "value": str(data)[:120]}],
+                "authoritative_source": ".ready", "resolution": "flagged_only",
+                "evidence": f"{rp.name} 绑定信息与本实验不一致或缺失",
+            })
+            continue
+        try:
+            seq = int(data.get("seq", 1))
+        except (TypeError, ValueError):
+            seq = 0
+        if seq < 1:
+            conflicts.append({
+                "type": "unbound_completion_evidence", "severity": "warning",
+                "field": "completion.evidence", "sources": [{"source": rp.name, "value": str(data)[:120]}],
+                "authoritative_source": ".ready", "resolution": "flagged_only",
+                "evidence": f"{rp.name} seq 非正整数",
+            })
+            continue
+        ev = {
+            "type": "dot_ready",
+            "confirmation_id": data.get("confirmation_id") or ("C-READY-" + hashlib.sha1(raw).hexdigest()[:12]),
+            "seq": seq,
+            "claimed_status": "completed",
+            "corrects": data.get("corrects"),
+            "recorded_by": "system:dot_ready",
+            "ts": data.get("ts") or iso_mtime(rp.stat().st_mtime),
+            "source_ref": rp.name,
+            "bound_experiment_id": exp_id,
+            "bound_core_sha1": core_sha1,
+            "ready_sha1": hashlib.sha1(raw).hexdigest(),
+        }
+        ev["evidence_digest"] = evidence_digest(ev)
+        out.append(ev)
+    return out
+
+
 def build_one(inbox: Path, dhsln_path: Path, instrument_id: str, generation: int = 0,
               parse_dat=None, parse_dhsln=None):
     if parse_dat is None or parse_dhsln is None:
@@ -339,19 +467,33 @@ def build_one(inbox: Path, dhsln_path: Path, instrument_id: str, generation: int
 
     conflicts.extend(crosscheck_txt(folder, files, streams, points_rows))
 
-    # 通道映射：沿用现有约定 MachineId -> index0（示例 MachineId=5 -> index0=5 / 6通道）
+    # 通道映射校验：MachineId -> index0(0..7)，且 data_file 应等于 index0+1
     mid = (recipe.get("machine_id") or "").strip()
     try:
         index0 = int(mid)
     except Exception:
         index0 = None
+    if index0 is None or not (0 <= index0 <= 7):
+        conflicts.append({
+            "type": "channel_mapping_mismatch", "severity": "error", "field": "channel.index0",
+            "sources": [{"source": dhsln_path.name, "value": f"MachineId={mid!r}"}],
+            "authoritative_source": ".dhsln.MachineId", "resolution": "blocked",
+            "evidence": "MachineId 不在 0..7 或无法解析",
+        })
+    elif data_file.isdigit() and int(data_file) != index0 + 1:
+        conflicts.append({
+            "type": "channel_mapping_mismatch", "severity": "error", "field": "files",
+            "sources": [{"source": dhsln_path.name, "value": f"MachineId={index0},FileName={data_file}"}],
+            "authoritative_source": ".dhsln.MachineId", "resolution": "blocked",
+            "evidence": "FileName 与 MachineId+1 不一致",
+        })
     channel_text = None
     for f in files:
         m = re.search(r"_(\d+通道)\.txt$", f["name"])
         if m:
             channel_text = m.group(1)
             break
-    if index0 is None:
+    if index0 is None or not (0 <= index0 <= 7):
         channel = {"index0": None, "label": None, "source_channel_text": channel_text}
     else:
         channel = {"index0": index0, "label": f"{index0 + 1}通道",
@@ -374,7 +516,7 @@ def build_one(inbox: Path, dhsln_path: Path, instrument_id: str, generation: int
     points_total = len(points_rows)
     complete = all(s["coverage"]["complete"] for s in streams) if streams else (dat_path is not None)
     checks = {
-        "l1_stable_45s": True,
+        "l1_stable_45s": False,
         "no_tmp_files": not any(p.name.endswith((".tmp", ".part")) for p in folder.iterdir() if p.is_file()),
         "l2_pairing": dat_path is not None,
         "l3_decoded_points": points_total,
@@ -428,6 +570,23 @@ def build_one(inbox: Path, dhsln_path: Path, instrument_id: str, generation: int
             "confirmation": {"confirmed_by": None, "confirmed_at": None},
         },
     }
+    # 解析/配对级错误 → status=error，不产出有效 data_streams
+    has_error = any(c.get("severity") == "error" for c in conflicts)
+    if has_error:
+        experiment["status"] = "error"
+        experiment["quality"]["status"] = "error"
+        experiment["quality"]["reasons"] = [c.get("evidence", c.get("type")) for c in conflicts if c.get("severity") == "error"]
+        experiment["data_streams"] = []
+        experiment["types"] = []
+        streams = []
+        points_rows = []
+    # .ready 标记作为 dot_ready 证据（仅在无解析错误时尝试绑定）
+    if not has_error:
+        ready_ev = _ready_evidence(folder, exp_id, core_sha1, conflicts)
+        if ready_ev:
+            experiment["completion"]["evidence"] = ready_ev
+            _apply_completion_state(experiment)
+
     params_obj = {"schema_version": SCHEMA_VERSION, "experiment_id": exp_id,
                   "segments": params_segments}
     points_obj = None
@@ -566,6 +725,17 @@ def _update_paths(out: Path) -> None:
             "pending_generation": None,
             "pending_boundary_id": None,
         }
+        path_file = out / "state" / "paths" / f"{digest}.json"
+        if path_file.is_file():
+            try:
+                old_state = _read_json(path_file)
+                pend_gen = old_state.get("pending_generation")
+                if (isinstance(pend_gen, int) and pend_gen > per["generation"]
+                        and old_state.get("pending_boundary_id")):
+                    per["pending_generation"] = pend_gen
+                    per["pending_boundary_id"] = old_state["pending_boundary_id"]
+            except Exception:
+                pass
         prev = by_digest.get(digest)
         if prev is None or per["generation"] >= prev["generation"]:
             by_digest[digest] = per
@@ -603,8 +773,10 @@ def claim_identity(out: Path, id_type: str, short_id: str, identity_input: str) 
     return obj
 
 
-def scan_and_build(inbox: Path, out: Path, instrument_id: str,
-                   exclude_projects: bool = True) -> list[dict]:
+def _scan_and_build_unlocked(inbox: Path, out: Path, instrument_id: str,
+                             exclude_projects: bool = True,
+                             now_ts: float | None = None,
+                             stable_s: int = 45) -> list[dict]:
     if not inbox.is_dir():
         raise FileNotFoundError(f"inbox 不存在: {inbox}")
     parse_dat, parse_dhsln = _local_parsers()
@@ -625,23 +797,58 @@ def scan_and_build(inbox: Path, out: Path, instrument_id: str,
             t0 = time.time()
             experiment, params_obj, points_obj = build_one(
                 inbox, dhsln, instrument_id, 0, parse_dat, parse_dhsln)
+            # L1 静默门：持久化内容签名与首次观测时间，需 ≥stable_s 且签名一致
+            now_val = time.time() if now_ts is None else float(now_ts)
+            stab_path = out / "state" / "stability" / f"{experiment['experiment_id']}.json"
+            stab = _read_json(stab_path) if stab_path.is_file() else None
+            if stab and stab.get("content_sha1") == experiment["content_sha1"]:
+                elapsed = now_val - float(stab.get("first_seen_ts", now_val))
+                l1 = elapsed >= float(stable_s)
+            else:
+                stab = {"schema_version": SCHEMA_VERSION, "experiment_id": experiment["experiment_id"],
+                        "content_sha1": experiment["content_sha1"], "first_seen_ts": now_val,
+                        "stable_s": int(stable_s)}
+                _write_json(stab_path, stab)
+                l1 = False
+            experiment["quality"]["checks"]["l1_stable_45s"] = bool(l1)
             # 不覆盖已确认证据：若当前指针已有证据，则合并后重算状态（不回退 ready）
             cur_ptr = out / "current" / f"{experiment['experiment_id']}.json"
             if cur_ptr.is_file():
                 try:
                     old_p = _read_json(cur_ptr)
-                    old_e = _read_json(out / old_p["revision_dir"] / "experiment.json")
+                    old_rid = validate_id("revision", old_p.get("revision_id"))
+                    if old_p.get("revision_dir") != f"revisions/{experiment['experiment_id']}/{old_rid}/":
+                        raise ValueError("current_pointer_invalid")
+                    old_e = _read_json(_safe_child(out, "revisions", experiment["experiment_id"], old_rid) / "experiment.json")
                     old_ev = old_e.get("completion", {}).get("evidence", [])
+                    if old_e.get("status") in ("ready", "incomplete") and old_e.get("core_sha1") != experiment["core_sha1"]:
+                        experiment["status"] = "provisional"
+                        if not any(c.get("type") == "instance_change_unconfirmed" for c in experiment["quality"]["conflicts"]):
+                            experiment["quality"]["conflicts"].append({
+                                "type": "instance_change_unconfirmed", "severity": "warning",
+                                "field": "core_sha1",
+                                "sources": [{"source": old_e["revision_id"], "value": old_e["core_sha1"]},
+                                            {"source": "current", "value": experiment["core_sha1"]}],
+                                "authoritative_source": "current_revision", "resolution": "flagged_only",
+                                "evidence": "终态实例 core_sha1 变化但无 run_boundary 记录，旧完成证据失效",
+                            })
+                            experiment["quality"]["reasons"].append("终态实例 core_sha1 变化但未提交 run_boundary，等待新证据/显式重启确认")
                     if old_ev:
-                        experiment["completion"]["evidence"] = copy.deepcopy(old_ev)
+                        merged = copy.deepcopy(old_ev)
+                        seen_cids = {x.get("confirmation_id") for x in merged if isinstance(x, dict)}
+                        for x in experiment["completion"]["evidence"]:
+                            if x.get("confirmation_id") not in seen_cids:
+                                merged.append(x)
+                        experiment["completion"]["evidence"] = merged
                         experiment["provenance"]["confirmation"] = copy.deepcopy(
                             old_e.get("provenance", {}).get("confirmation",
                             {"confirmed_by": None, "confirmed_at": None}))
                         experiment["provenance"]["supersedes_revision"] = old_e.get(
                             "provenance", {}).get("supersedes_revision")
-                        _apply_completion_state(experiment)
                 except Exception:
                     pass
+            if experiment["completion"]["evidence"] and experiment["status"] != "error":
+                _apply_completion_state(experiment)
             rid, rev_dir = publish_revision(out, experiment, params_obj, points_obj)
             first_seen = now_iso()
             parsed_at = datetime.now(TZ8).isoformat(timespec="seconds")
@@ -652,7 +859,7 @@ def scan_and_build(inbox: Path, out: Path, instrument_id: str,
                 "revision_id": rid,
                 "first_seen_at": first_seen,
                 "parsed_at": parsed_at,
-                "stable_s": 45,
+                "stable_s": int(stable_s),
             }, ensure_ascii=False, separators=(",", ":")) + "\n")
             summaries.append({
                 "experiment_id": experiment["experiment_id"],
@@ -678,17 +885,57 @@ def scan_and_build(inbox: Path, out: Path, instrument_id: str,
     return summaries
 
 
+def scan_and_build(inbox: Path, out: Path, instrument_id: str,
+                   exclude_projects: bool = True,
+                   now_ts: float | None = None,
+                   stable_s: int = 45) -> list[dict]:
+    out.mkdir(parents=True, exist_ok=True)
+    with _file_lock(out, "fusion_write"):
+        return _scan_and_build_unlocked(inbox, out, instrument_id, exclude_projects, now_ts, stable_s)
+
+
 def _effective_evidence(e: dict) -> tuple[list[dict], bool]:
     ev = e["completion"].get("evidence", [])
     valid = []
+    seen = {}
+    conflict_flag = False
     for x in ev:
-        if (x.get("bound_experiment_id") == e["experiment_id"]
-                and x.get("bound_core_sha1") == e["core_sha1"]):
-            valid.append(x)
+        if not isinstance(x, dict):
+            continue
+        typ = x.get("type")
+        cid = x.get("confirmation_id")
+        claim = x.get("claimed_status")
+        if typ not in ("dot_ready", "manual_confirm"):
+            continue
+        if not cid or claim not in ("completed", "interrupted"):
+            continue
+        if not isinstance(x.get("seq"), int) or x.get("seq") < 1:
+            continue
+        if typ == "dot_ready" and (claim != "completed" or not x.get("ready_sha1")):
+            continue
+        if typ == "manual_confirm" and x.get("ready_sha1") is not None:
+            continue
+        if not x.get("recorded_by") or not x.get("ts") or not x.get("source_ref"):
+            continue
+        if x.get("bound_experiment_id") != e["experiment_id"] or x.get("bound_core_sha1") != e["core_sha1"]:
+            continue
+        dg = evidence_digest(x)
+        if x.get("evidence_digest") and x.get("evidence_digest") != dg:
+            conflict_flag = True
+            continue
+        if not x.get("evidence_digest"):
+            x["evidence_digest"] = dg
+        if cid in seen:
+            if seen[cid] != dg:
+                conflict_flag = True
+            continue
+        seen[cid] = dg
+        valid.append(x)
     corrected = {x.get("corrects") for x in valid if x.get("corrects")}
     eff = [x for x in valid if x.get("confirmation_id") not in corrected]
-    conflict = any(x.get("claimed_status") == "completed" for x in eff) and \
-               any(x.get("claimed_status") == "interrupted" for x in eff)
+    conflict = conflict_flag or (
+        any(x.get("claimed_status") == "completed" for x in eff)
+        and any(x.get("claimed_status") == "interrupted" for x in eff))
     return eff, conflict
 
 
@@ -696,8 +943,11 @@ def _apply_completion_state(e: dict) -> None:
     eff, conflict = _effective_evidence(e)
     points = sum(s["points"] for s in e["data_streams"])
     complete = all(s["coverage"]["complete"] for s in e["data_streams"]) if e["data_streams"] else True
-    error_conf = [c for c in e["quality"]["conflicts"] if c.get("severity") == "error"]
+    error_conf = [c for c in e["quality"]["conflicts"] if c.get("severity") == "error"
+                  and c.get("type") != "completion_evidence_conflict"]
     e["completion"]["evidence"] = e["completion"].get("evidence", [])
+    e["quality"]["conflicts"] = [c for c in e["quality"]["conflicts"]
+                                 if c.get("type") != "completion_evidence_conflict"]
     if conflict:
         e["completion"]["status"] = "conflict"
         e["completion"]["confirmed_by"] = None
@@ -706,13 +956,11 @@ def _apply_completion_state(e: dict) -> None:
         e["quality"]["status"] = "provisional"
         e["quality"]["checks"]["completion_evidence"] = False
         e["quality"]["reasons"] = ["完成证据主张冲突（completed 与 interrupted 并存）"]
-        e["quality"]["conflicts"] = [c for c in e["quality"]["conflicts"]
-                                     if c.get("type") != "completion_evidence_conflict"]
         e["quality"]["conflicts"].append({
             "type": "completion_evidence_conflict", "severity": "error",
             "field": "completion.evidence", "sources": [],
             "authoritative_source": "completion_arbitration", "resolution": "blocked",
-            "evidence": "有效证据同时包含 completed 与 interrupted",
+            "evidence": "有效证据同时包含 completed 与 interrupted，或同一 ID 内容不一致",
         })
         e["provenance"]["confirmation"] = {"confirmed_by": None, "confirmed_at": None}
         return
@@ -720,8 +968,9 @@ def _apply_completion_state(e: dict) -> None:
         e["completion"]["status"] = "not_confirmed"
         e["completion"]["confirmed_by"] = None
         e["completion"]["confirmed_at"] = None
-        e["status"] = "provisional"
-        e["quality"]["status"] = "provisional"
+        if e["status"] != "error":
+            e["status"] = "provisional"
+            e["quality"]["status"] = "provisional"
         e["quality"]["checks"]["completion_evidence"] = False
         e["provenance"]["confirmation"] = {"confirmed_by": None, "confirmed_at": None}
         return
@@ -732,35 +981,55 @@ def _apply_completion_state(e: dict) -> None:
     e["completion"]["confirmed_at"] = at
     e["provenance"]["confirmation"] = {"confirmed_by": by, "confirmed_at": at}
     e["quality"]["checks"]["completion_evidence"] = True
-    if claim == "completed" and points > 0 and complete and not error_conf:
+    l1_ok = bool(e["quality"]["checks"].get("l1_stable_45s"))
+    l2_ok = bool(e["quality"]["checks"].get("l2_pairing"))
+    if claim == "completed" and points == 0:
+        e["completion"]["status"] = "confirmed"
+        e["status"] = "incomplete"
+        e["quality"]["status"] = "incomplete"
+        e["quality"]["reasons"] = ["L3：.dat 仅含参数头，解码点数=0（空跑/中断）"]
+        if any(f["name"].lower().endswith(".txt") and f["size"] == 0 for f in e["files"]):
+            e["quality"]["reasons"].append("export txt 为 0 字节")
+    elif claim == "completed" and points > 0 and l1_ok and l2_ok and complete and not error_conf:
         e["completion"]["status"] = "confirmed"
         e["status"] = "ready"
         e["quality"]["status"] = "ok"
         e["quality"]["reasons"] = []
     elif claim == "completed":
-        # 已确认完成但 L3=0（空跑）或无点 -> incomplete
         e["completion"]["status"] = "confirmed"
-        e["status"] = "incomplete"
-        e["quality"]["status"] = "incomplete"
-        if points == 0:
-            e["quality"]["reasons"] = ["L3：.dat 仅含参数头，解码点数=0（空跑/中断）"]
-            if any(f["name"].lower().endswith(".txt") and f["size"] == 0 for f in e["files"]):
-                e["quality"]["reasons"].append("export txt 为 0 字节")
+        e["status"] = "provisional"
+        e["quality"]["status"] = "provisional"
+        reasons = []
+        if not l1_ok:
+            reasons.append("L1：未满足 45 秒静默门（两次快照稳定时长不足）")
+        if not l2_ok:
+            reasons.append("L2：文件配对检查未通过")
+        if not complete:
+            reasons.append("文件覆盖不完整")
+        if error_conf:
+            reasons.extend(c.get("evidence", c.get("type")) for c in error_conf)
+        e["quality"]["reasons"] = reasons or ["存在阻断项，暂不可用"]
     else:
         e["completion"]["status"] = "interrupted"
         e["status"] = "incomplete"
         e["quality"]["status"] = "incomplete"
-        e["quality"]["reasons"] = []
+        reasons = []
         if points == 0:
-            e["quality"]["reasons"] = ["L3：.dat 仅含参数头，解码点数=0（空跑/中断）"]
+            reasons.append("L3：.dat 仅含参数头，解码点数=0（空跑/中断）")
             if any(f["name"].lower().endswith(".txt") and f["size"] == 0 for f in e["files"]):
-                e["quality"]["reasons"].append("export txt 为 0 字节")
+                reasons.append("export txt 为 0 字节")
+        if error_conf:
+            reasons.extend(c.get("evidence", c.get("type")) for c in error_conf)
+        e["quality"]["reasons"] = reasons
 
 
 def export_confirmation_template(out: Path, file: Path) -> dict:
     current_dir = out / "current"
     items = []
     n = 0
+    now = datetime.now(TZ8)
+    date_part = now.strftime("%Y%m%d")
+    ts = now.isoformat(timespec="seconds")
     for ptr in sorted(current_dir.glob("*.json")):
         p = _read_json(ptr)
         e = _read_json(out / p["revision_dir"] / "experiment.json")
@@ -771,11 +1040,11 @@ def export_confirmation_template(out: Path, file: Path) -> dict:
             "experiment_id": e["experiment_id"],
             "core_sha1": e["core_sha1"],
             "claimed_status": claimed,
-            "confirmation_id": f"C-20261221-{n:04d}",
+            "confirmation_id": f"C-{date_part}-{n:04d}",
             "seq": 1,
             "corrects": None,
             "recorded_by": "experimenter-example",
-            "ts": "2026-12-21T16:40:00+08:00",
+            "ts": ts,
             "source_ref": "batch-import-confirmation",
         })
     batch = {"schema_version": SCHEMA_VERSION, "operator": "local-prototype",
@@ -784,56 +1053,115 @@ def export_confirmation_template(out: Path, file: Path) -> dict:
     return batch
 
 
+def _validate_confirmation_item(c: dict, e: dict) -> dict:
+    if not isinstance(c, dict):
+        raise ValueError("confirmation_not_object")
+    for key in ("experiment_id", "confirmation_id", "claimed_status",
+                "recorded_by", "ts", "source_ref"):
+        val = c.get(key)
+        if not isinstance(val, str) or not val.strip():
+            raise ValueError(f"confirmation_missing_or_invalid_{key}")
+    validate_id("experiment", c["experiment_id"])
+    if c["experiment_id"] != e["experiment_id"]:
+        raise ValueError("confirmation_experiment_mismatch")
+    if c["claimed_status"] not in ("completed", "interrupted"):
+        raise ValueError("confirmation_invalid_claimed_status")
+    core = c.get("core_sha1")
+    if core is None:
+        raise ValueError("confirmation_missing_core_sha1")
+    if core != e["core_sha1"]:
+        raise ValueError("confirmation_core_sha1_mismatch")
+    seq = c.get("seq", 1)
+    if not isinstance(seq, int) or isinstance(seq, bool) or seq < 1:
+        raise ValueError("confirmation_invalid_seq")
+    corr = c.get("corrects")
+    if corr is not None and (not isinstance(corr, str) or not corr.strip()):
+        raise ValueError("confirmation_invalid_corrects")
+    return c
+
+
 def apply_confirmations(out: Path, batch: dict) -> list[dict]:
-    results = []
-    by_id = {x["experiment_id"]: x for x in batch.get("confirmations", [])}
-    for ptr in sorted((out / "current").glob("*.json")):
-        p = _read_json(ptr)
-        eid = p["experiment_id"]
-        if eid not in by_id:
-            continue
-        c = by_id[eid]
-        old_dir = out / p["revision_dir"]
-        e = _read_json(old_dir / "experiment.json")
-        params_obj = _read_json(old_dir / "params.json")
-        points_path = old_dir / "points" / "0.json"
-        points_obj = _read_json(points_path) if points_path.is_file() else None
-        ev = e["completion"].get("evidence", [])
-        cid = c.get("confirmation_id")
-        existing = next((x for x in ev if x.get("confirmation_id") == cid), None)
-        added = False
-        if existing is None:
-            max_seq = max([int(x.get("seq", 0)) for x in ev], default=0)
-            new_ev = {
-                "type": "manual_confirm",
-                "confirmation_id": cid,
-                "seq": c.get("seq") if c.get("seq", 0) > max_seq else max_seq + 1,
-                "claimed_status": c["claimed_status"],
-                "corrects": c.get("corrects"),
-                "recorded_by": c["recorded_by"],
-                "ts": c["ts"],
-                "source_ref": c.get("source_ref", "manual-confirm"),
-                "bound_experiment_id": eid,
-                "bound_core_sha1": c.get("core_sha1", e["core_sha1"]),
-                "ready_sha1": None,
-            }
-            ev.append(new_ev)
-            e["completion"]["evidence"] = ev
-            added = True
-        want = {k: c.get(k) for k in ("claimed_status", "corrects", "recorded_by", "ts")}
-        if not added and existing is not None:
-            got = {k: existing.get(k) for k in ("claimed_status", "corrects", "recorded_by", "ts")}
-            if want != got:
-                raise ValueError(f"confirmation_id={cid} 重复但内容不同（实验 {eid}）")
-        _apply_completion_state(e)
-        if added:
-            e["provenance"]["supersedes_revision"] = p["revision_id"]
-        rid, rev_dir = publish_revision(out, e, params_obj, points_obj)
-        results.append({"experiment_id": eid, "revision_id": rid, "status": e["status"],
-                        "completion": e["completion"]["status"]})
-    _update_manifest(out)
-    _update_paths(out)
-    return results
+    if not isinstance(batch, dict) or not isinstance(batch.get("confirmations"), list):
+        raise ValueError("confirmation_batch_invalid")
+    with _file_lock(out, "fusion_write"):
+        results = []
+        by_id = {}
+        for item in batch["confirmations"]:
+            if not isinstance(item, dict) or not item.get("experiment_id"):
+                raise ValueError("confirmation_batch_invalid")
+            eid = item["experiment_id"]
+            if eid in by_id:
+                raise ValueError(f"confirmation_duplicate_experiment: {eid}")
+            by_id[eid] = item
+        # 先整体校验，避免半批写入
+        current_map = {}
+        for ptr in sorted((out / "current").glob("*.json")):
+            p = _read_json(ptr)
+            eid = p["experiment_id"]
+            if eid not in by_id:
+                continue
+            validate_id("experiment", eid)
+            rid = validate_id("revision", p.get("revision_id"))
+            if p.get("revision_dir") != f"revisions/{eid}/{rid}/":
+                raise ValueError("confirmation_current_pointer_invalid")
+            rev_dir = _safe_child(out, "revisions", eid, rid)
+            e = _read_json(rev_dir / "experiment.json")
+            if e.get("experiment_id") != eid or e.get("revision_id") != rid:
+                raise ValueError("confirmation_current_pointer_invalid")
+            _validate_confirmation_item(by_id[eid], e)
+            current_map[eid] = (p, e, rev_dir)
+        for eid in sorted(by_id):
+            if eid not in current_map:
+                raise FileNotFoundError(f"unknown_experiment: {eid}")
+            c = by_id[eid]
+            p, e, old_dir = current_map[eid]
+            params_obj = _read_json(old_dir / "params.json")
+            points_path = old_dir / "points" / "0.json"
+            points_obj = _read_json(points_path) if points_path.is_file() else None
+            ev = e["completion"].get("evidence", [])
+            cid = c["confirmation_id"]
+            existing = next((x for x in ev if x.get("confirmation_id") == cid), None)
+            added = False
+            if existing is None:
+                if any(x.get("type") == "dot_ready" and x.get("confirmation_id") == cid for x in ev):
+                    raise ValueError(f"confirmation_id_conflict: {cid}")
+                max_seq = max([int(x.get("seq", 0)) for x in ev], default=0)
+                new_seq = c.get("seq", 1)
+                if new_seq <= max_seq:
+                    new_seq = max_seq + 1
+                new_ev = {
+                    "type": "manual_confirm",
+                    "confirmation_id": cid,
+                    "seq": new_seq,
+                    "claimed_status": c["claimed_status"],
+                    "corrects": c.get("corrects"),
+                    "recorded_by": c["recorded_by"],
+                    "ts": c["ts"],
+                    "source_ref": c["source_ref"],
+                    "bound_experiment_id": eid,
+                    "bound_core_sha1": e["core_sha1"],
+                    "ready_sha1": None,
+                }
+                new_ev["evidence_digest"] = evidence_digest(new_ev)
+                ev.append(new_ev)
+                e["completion"]["evidence"] = ev
+                added = True
+            else:
+                want = {k: c.get(k) for k in ("claimed_status", "corrects", "recorded_by", "ts", "source_ref")}
+                got = {k: existing.get(k) for k in ("claimed_status", "corrects", "recorded_by", "ts", "source_ref")}
+                if want != got or existing.get("bound_core_sha1") != e["core_sha1"]:
+                    raise ValueError(f"confirmation_id={cid} 重复但内容不同（实验 {eid}）")
+                if existing.get("evidence_digest") != evidence_digest(existing):
+                    raise ValueError(f"confirmation_evidence_digest_conflict: {cid}")
+            _apply_completion_state(e)
+            if added:
+                e["provenance"]["supersedes_revision"] = p["revision_id"]
+            rid, rev_dir = publish_revision(out, e, params_obj, points_obj)
+            results.append({"experiment_id": eid, "revision_id": rid, "status": e["status"],
+                            "completion": e["completion"]["status"]})
+        _update_manifest(out)
+        _update_paths(out)
+        return results
 
 
 def verify_output(out: Path) -> dict:
@@ -841,27 +1169,73 @@ def verify_output(out: Path) -> dict:
     current_dir = out / "current"
     exps = {}
     for ptr in sorted(current_dir.glob("*.json")):
-        p = _read_json(ptr)
-        eid = p["experiment_id"]
-        rev_dir = out / p["revision_dir"]
-        ep = rev_dir / "experiment.json"
-        if not ep.is_file():
-            problems.append(f"current {eid} 指向不存在 revision")
+        try:
+            p = _read_json(ptr)
+            eid = validate_id("experiment", p.get("experiment_id"))
+            if eid != ptr.stem:
+                problems.append(f"current 文件名与 experiment_id 不一致: {ptr.name}")
+            rid = validate_id("revision", p.get("revision_id"))
+            if p.get("revision_dir") != f"revisions/{eid}/{rid}/":
+                problems.append(f"{eid} current revision_dir 非规范路径: {p.get('revision_dir')}")
+            rev_dir = _safe_child(out, "revisions", eid, rid)
+            ep = rev_dir / "experiment.json"
+            if not ep.is_file():
+                problems.append(f"current {eid} 指向不存在 revision")
+                continue
+            e = _read_json(ep)
+        except Exception as exc:
+            problems.append(f"current 指针非法: {ptr.name}: {type(exc).__name__}")
             continue
-        e = _read_json(ep)
+        if e.get("experiment_id") != eid or e.get("revision_id") != rid:
+            problems.append(f"{eid} revision 文件身份不一致")
+            continue
         rid_calc, full_calc = compute_revision_id(e)
         if rid_calc != p["revision_id"] or rid_calc != e.get("revision_id"):
             problems.append(f"{eid} revision_id mismatch: current={p['revision_id']} calc={rid_calc}")
-        # points count check
+        # points count / path safety
         for st in e["data_streams"]:
-            pp = rev_dir / st["points_ref"]
+            try:
+                pp = _safe_child(rev_dir, st["points_ref"])
+            except Exception:
+                problems.append(f"{eid} 非法 points_ref: {st.get('points_ref')}")
+                continue
             if not pp.is_file():
                 problems.append(f"{eid} 缺少 {st['points_ref']}")
                 continue
             pts = _read_json(pp)
             if len(pts.get("rows", [])) != st["points"]:
                 problems.append(f"{eid} points 数量不符 stream {st['index']}")
+        for ev in e.get("completion", {}).get("evidence", []):
+            dg = ev.get("evidence_digest") if isinstance(ev, dict) else None
+            if not isinstance(ev, dict) or not dg:
+                problems.append(f"{eid} 证据缺少 evidence_digest")
+            elif dg != evidence_digest(ev):
+                problems.append(f"{eid} 证据 evidence_digest 不一致: {ev.get('confirmation_id')}")
+        if e.get("status") == "ready" and any(
+                c.get("severity") == "error" for c in e.get("quality", {}).get("conflicts", [])):
+            problems.append(f"{eid} 状态 ready 但存在 error 冲突")
         exps[eid] = e
+    # dataset 指针与版本自洽
+    ds_cur_dir = out / "datasets" / "current"
+    for ptr in sorted(ds_cur_dir.glob("*.json")) if ds_cur_dir.is_dir() else []:
+        try:
+            p = _read_json(ptr)
+            ds_id = validate_id("dataset", p.get("dataset_id"))
+            if ds_id != ptr.stem:
+                problems.append(f"dataset current 文件名不一致: {ptr.name}")
+            rev = validate_id("dataset_revision", p.get("dataset_revision"))
+            fp = _safe_child(out, "datasets", ds_id, f"{rev}.json")
+            if not fp.is_file():
+                problems.append(f"dataset {ds_id} 指向不存在版本 {rev}")
+                continue
+            ds = _read_json(fp)
+            if ds.get("dataset_id") != ds_id or ds.get("dataset_revision") != rev:
+                problems.append(f"dataset {ds_id} 版本文件身份不一致")
+            for m in ds.get("members", []):
+                validate_id("experiment", m.get("experiment_id"))
+                validate_id("revision", m.get("revision_id"))
+        except Exception as exc:
+            problems.append(f"dataset 指针非法: {ptr.name}: {type(exc).__name__}")
     # manifest consistency
     manifest = []
     mf = out / "manifest.jsonl"
@@ -917,27 +1291,51 @@ def _dataset_id_and_rev(instrument_id, dataset_kind, rule_version, members, sour
 
 def build_dataset(out, dataset_kind, rule_version, members, source_dataset_id=None,
                   instrument_id="donghua_dh7006b"):
+    with _file_lock(out, "fusion_write"):
+        return _build_dataset_unlocked(out, dataset_kind, rule_version, members,
+                                       source_dataset_id, instrument_id)
+
+
+def _build_dataset_unlocked(out, dataset_kind, rule_version, members, source_dataset_id=None,
+                            instrument_id="donghua_dh7006b"):
+    if not isinstance(dataset_kind, str) or not dataset_kind.strip():
+        raise ValueError("dataset_invalid_kind")
+    if not isinstance(rule_version, str) or not rule_version.strip():
+        raise ValueError("dataset_invalid_rule_version")
+    if not isinstance(members, list):
+        raise ValueError("dataset_invalid_members")
     resolved = []
     for m in members:
-        eid = m["experiment_id"]
-        ptr_path = out / "current" / f"{eid}.json"
+        if not isinstance(m, dict):
+            raise ValueError("dataset_invalid_member")
+        role = m.get("role")
+        if not isinstance(role, str) or not role.strip():
+            raise ValueError("dataset_invalid_member_role")
+        eid = validate_id("experiment", m.get("experiment_id"))
+        ptr_path = _safe_child(out, "current", f"{eid}.json")
         if not ptr_path.is_file():
             raise FileNotFoundError(f"dataset_member_missing: {eid}")
         ptr = _read_json(ptr_path)
         rid = m.get("revision_id") or ptr["revision_id"]
-        rev_dir = out / "revisions" / eid / rid
+        validate_id("revision", rid)
+        rev_dir = _safe_child(out, "revisions", eid, rid)
         ep = rev_dir / "experiment.json"
         if not ep.is_file():
             raise FileNotFoundError(f"dataset_member_missing: {eid}@{rid}")
         e = _read_json(ep)
+        if e.get("experiment_id") != eid or e.get("revision_id") != rid:
+            raise ValueError(f"dataset_member_mismatch: {eid}@{rid}")
         if e["status"] in ("provisional", "error"):
             raise ValueError(f"dataset_not_ready: {eid} status={e['status']}")
         if e["instrument_id"] != instrument_id:
             raise ValueError(f"dataset_instrument_mismatch: {eid}")
-        si = int(m.get("stream_index", 0))
+        si_raw = m.get("stream_index", 0)
+        if not isinstance(si_raw, int) or isinstance(si_raw, bool) or si_raw < 0:
+            raise ValueError(f"dataset_invalid_stream_index: {eid}")
+        si = si_raw
         if not any(s["index"] == si for s in e["data_streams"]):
             raise ValueError(f"dataset_member_stream_missing: {eid} stream={si}")
-        resolved.append({"role": m["role"], "experiment_id": eid,
+        resolved.append({"role": role, "experiment_id": eid,
                          "revision_id": rid, "stream_index": si})
     ds_id, ds_rev, full = _dataset_id_and_rev(instrument_id, dataset_kind, rule_version,
                                               resolved, source_dataset_id)
@@ -985,14 +1383,24 @@ def build_dataset(out, dataset_kind, rule_version, members, source_dataset_id=No
 
 
 def get_dataset_obj(out, ds_id, revision=None):
-    if revision:
-        p = out / "datasets" / ds_id / f"{revision}.json"
-        if not p.is_file(): raise FileNotFoundError(f"unknown_dataset: {ds_id}@{revision}")
-        return _read_json(p)
-    ptr = out / "datasets" / "current" / f"{ds_id}.json"
-    if not ptr.is_file(): raise FileNotFoundError(f"unknown_dataset: {ds_id}")
+    ds_id = validate_id("dataset", ds_id)
+    if revision is not None:
+        revision = validate_id("dataset_revision", revision)
+        p = _safe_child(out, "datasets", ds_id, f"{revision}.json")
+        if not p.is_file():
+            raise FileNotFoundError(f"unknown_dataset: {ds_id}@{revision}")
+        d = _read_json(p)
+        if d.get("dataset_id") != ds_id or d.get("dataset_revision") != revision:
+            raise ValueError("dataset_identity_mismatch")
+        return d
+    ptr = _safe_child(out, "datasets", "current", f"{ds_id}.json")
+    if not ptr.is_file():
+        raise FileNotFoundError(f"unknown_dataset: {ds_id}")
     p = _read_json(ptr)
-    return _read_json(out / "datasets" / ds_id / f"{p['dataset_revision']}.json")
+    rev = validate_id("dataset_revision", p.get("dataset_revision"))
+    if p.get("dataset_id") != ds_id:
+        raise ValueError("dataset_identity_mismatch")
+    return get_dataset_obj(out, ds_id, rev)
 
 
 def compare_dataset(out, ds_id, revision=None):
@@ -1000,10 +1408,18 @@ def compare_dataset(out, ds_id, revision=None):
     import statistics
     members_out = []
     for m in ds["members"]:
-        eid, rid, si = m["experiment_id"], m["revision_id"], m["stream_index"]
-        e = _read_json(out / "revisions" / eid / rid / "experiment.json")
-        st = next(s for s in e["data_streams"] if s["index"] == si)
-        pts = _read_json(out / "revisions" / eid / rid / st["points_ref"])
+        eid = validate_id("experiment", m["experiment_id"])
+        rid = validate_id("revision", m["revision_id"])
+        si = m["stream_index"]
+        rev_dir = _safe_child(out, "revisions", eid, rid)
+        e = _read_json(rev_dir / "experiment.json")
+        if e.get("experiment_id") != eid or e.get("revision_id") != rid:
+            raise ValueError("dataset_member_mismatch")
+        st = next((s for s in e["data_streams"] if s["index"] == si), None)
+        if st is None:
+            raise ValueError("dataset_member_stream_missing")
+        pts_path = _safe_child(rev_dir, st["points_ref"])
+        pts = _read_json(pts_path)
         rows, cols = pts["rows"], st["columns"]
         metrics = {"points": len(rows)}
         if st["kind"] == "eis":
@@ -1021,59 +1437,146 @@ def compare_dataset(out, ds_id, revision=None):
     return {"dataset": ds, "comparison_rule_version": ds["dataset_rule_version"], "members": members_out}
 
 
-def run_boundary(out, experiment_id, recorded_by, source_ref, reason, ts):
-    ptr_path = out / "current" / f"{experiment_id}.json"
-    if not ptr_path.is_file():
-        raise FileNotFoundError(f"unknown_experiment: {experiment_id}")
-    ptr = _read_json(ptr_path)
-    old = _read_json(out / "revisions" / experiment_id / ptr["revision_id"] / "experiment.json")
-    if old["status"] not in ("ready", "incomplete"):
-        raise ValueError(f"run_boundary_rejected: status={old['status']}")
-    instrument_id, source_path = old["instrument_id"], old["source_path"]
-    identity_digest = hashlib.sha1(f"{instrument_id}::{source_path}".encode("utf-8")).hexdigest()
-    seed = {"event": "explicit_restart", "instrument_id": instrument_id,
-            "previous_experiment_id": experiment_id,
-            "previous_core_sha1": old["core_sha1"], "source_path": source_path}
-    boundary_id = "RB-" + sha1_bytes(canon_bytes(seed))[:8]
-    log_path = out / "state" / "run_boundaries" / f"{identity_digest}.jsonl"
-    existing = []
-    if log_path.is_file():
-        for line in log_path.read_text(encoding="utf-8").splitlines():
-            if line.strip():
-                existing.append(json.loads(line))
-    found = next((r for r in existing if r.get("boundary_id") == boundary_id), None)
-    if found is not None:
-        if found.get("previous_experiment_id") != experiment_id or found.get("previous_core_sha1") != old["core_sha1"]:
-            raise ValueError("run_boundary_rejected: boundary_id collision")
-        return {"record": found, "idempotent": True}
-    seq = max([int(r.get("seq", 0)) for r in existing], default=0) + 1
-    rec = {"schema_version": SCHEMA_VERSION, "boundary_id": boundary_id, "seq": seq,
-           "event": "explicit_restart", "recorded_by": recorded_by, "ts": ts,
-           "source_ref": source_ref, "reason": reason, "instrument_id": instrument_id,
-           "source_path": source_path, "previous_experiment_id": experiment_id,
-           "previous_core_sha1": old["core_sha1"]}
-    log_path.parent.mkdir(parents=True, exist_ok=True)
-    line = (json.dumps(rec, ensure_ascii=False, separators=(",", ":")) + chr(10)).encode("utf-8")
-    with log_path.open("ab") as fh:
-        fh.write(line); fh.flush(); os.fsync(fh.fileno())
+def _path_state_write_pending(out: Path, old: dict, identity_digest: str,
+                              target_gen: int, boundary_id: str) -> None:
+    p = out / "state" / "paths" / f"{identity_digest}.json"
+    obj = None
+    if p.is_file():
+        try:
+            obj = _read_json(p)
+        except Exception:
+            obj = None
+    if not isinstance(obj, dict):
+        obj = {
+            "schema_version": SCHEMA_VERSION,
+            "instrument_id": old["instrument_id"],
+            "source_path": old["source_path"],
+            "experiment_id": old["experiment_id"],
+            "generation": old["lineage"]["generation"],
+            "terminal_status": old["status"] if old["status"] in ("ready", "incomplete") else None,
+            "terminal_core_sha1": old["core_sha1"] if old["status"] in ("ready", "incomplete") else None,
+        }
+    obj["pending_generation"] = int(target_gen)
+    obj["pending_boundary_id"] = boundary_id
+    _write_json(p, obj)
+
+
+def _resolve_boundary_source(out: Path, old: dict):
     cfg_path = out / "state" / "config.json"
     if not cfg_path.is_file():
         raise RuntimeError("缺少 state/config.json（先执行 build）")
     inbox = Path(_read_json(cfg_path)["inbox"])
-    folder = inbox / source_path
+    folder = inbox / old["source_path"]
     dhsln = folder / f"{old['label']}.dhsln"
     if not dhsln.is_file():
         cands = sorted(folder.glob("*.dhsln"))
         if not cands:
             raise FileNotFoundError(f"source dhsln not found: {folder}")
         dhsln = cands[0]
-    new_gen = int(old["lineage"]["generation"]) + 1
-    new_e, params_obj, points_obj = build_one(inbox, dhsln, instrument_id, new_gen)
+    return inbox, dhsln
+
+
+def _materialize_boundary(out: Path, experiment_id: str, old: dict, boundary_id: str,
+                          target_gen: int) -> dict:
+    inbox, dhsln = _resolve_boundary_source(out, old)
+    new_e, params_obj, points_obj = build_one(
+        inbox, dhsln, old["instrument_id"], target_gen)
     new_e["lineage"]["previous_experiment_id"] = experiment_id
     new_e["provenance"]["run_boundary_ref"] = boundary_id
     rid, _rev_dir = publish_revision(out, new_e, params_obj, points_obj)
-    return {"record": rec, "idempotent": False, "new_experiment_id": new_e["experiment_id"],
-            "new_revision_id": rid, "generation": new_gen}
+    return {"new_experiment_id": new_e["experiment_id"], "new_revision_id": rid,
+            "generation": target_gen}
+
+
+def _existing_target(out: Path, new_eid: str, boundary_id: str):
+    ptr_path = _safe_child(out, "current", f"{new_eid}.json")
+    if not ptr_path.is_file():
+        return None
+    try:
+        ptr = _read_json(ptr_path)
+        rid = validate_id("revision", ptr.get("revision_id"))
+        if ptr.get("revision_dir") != f"revisions/{new_eid}/{rid}/":
+            return None
+        rev_dir = _safe_child(out, "revisions", new_eid, rid)
+        ep = rev_dir / "experiment.json"
+        if not ep.is_file():
+            return None
+        target = _read_json(ep)
+        if target.get("experiment_id") != new_eid:
+            return None
+        if target.get("provenance", {}).get("run_boundary_ref") != boundary_id:
+            return None
+        return {"new_experiment_id": new_eid, "new_revision_id": target["revision_id"],
+                "generation": target["lineage"]["generation"]}
+    except Exception:
+        return None
+
+
+def run_boundary(out, experiment_id, recorded_by, source_ref, reason, ts):
+    validate_id("experiment", experiment_id)
+    for name, val in (("recorded_by", recorded_by), ("source_ref", source_ref),
+                      ("reason", reason), ("ts", ts)):
+        if not isinstance(val, str) or not val.strip():
+            raise ValueError(f"run_boundary_rejected: invalid_{name}")
+    with _file_lock(out, "fusion_write"):
+        ptr_path = _safe_child(out, "current", f"{experiment_id}.json")
+        if not ptr_path.is_file():
+            raise FileNotFoundError(f"unknown_experiment: {experiment_id}")
+        ptr = _read_json(ptr_path)
+        rid = validate_id("revision", ptr.get("revision_id"))
+        if ptr.get("revision_dir") != f"revisions/{experiment_id}/{rid}/":
+            raise ValueError("run_boundary_rejected: current_pointer_mismatch")
+        rev_dir = _safe_child(out, "revisions", experiment_id, rid)
+        old = _read_json(rev_dir / "experiment.json")
+        if old.get("experiment_id") != experiment_id or old.get("revision_id") != rid:
+            raise ValueError("run_boundary_rejected: current_pointer_mismatch")
+        instrument_id, source_path = old["instrument_id"], old["source_path"]
+        identity_digest = hashlib.sha1(f"{instrument_id}::{source_path}".encode("utf-8")).hexdigest()
+        seed = {"event": "explicit_restart", "instrument_id": instrument_id,
+                "previous_experiment_id": experiment_id,
+                "previous_core_sha1": old["core_sha1"], "source_path": source_path}
+        boundary_id = "RB-" + sha1_bytes(canon_bytes(seed))[:8]
+        log_path = out / "state" / "run_boundaries" / f"{identity_digest}.jsonl"
+        existing = []
+        if log_path.is_file():
+            for line in log_path.read_text(encoding="utf-8").splitlines():
+                if line.strip():
+                    existing.append(json.loads(line))
+        found = next((r for r in existing if r.get("boundary_id") == boundary_id), None)
+        new_gen = int(old["lineage"]["generation"]) + 1
+        new_eid = "DH-" + hashlib.sha1(
+            f"{instrument_id}::{source_path}#g{new_gen}".encode("utf-8")).hexdigest()[:8]
+        if found is not None:
+            for k in ("event", "instrument_id", "source_path",
+                      "previous_experiment_id", "previous_core_sha1"):
+                if found.get(k) != seed.get(k):
+                    raise ValueError("run_boundary_rejected: boundary_id collision")
+            # 提交点后崩溃的 roll-forward：只有目标实例存在才算幂等完成
+            target = _existing_target(out, new_eid, boundary_id)
+            if target is not None:
+                return {"record": found, "idempotent": True, **target}
+            built = _materialize_boundary(out, experiment_id, old, boundary_id, new_gen)
+            return {"record": found, "idempotent": False, "rolled_forward": True, **built}
+        allowed = old["status"] in ("ready", "incomplete") or (
+            old["status"] == "provisional" and any(
+                c.get("type") == "instance_change_unconfirmed" for c in old.get("quality", {}).get("conflicts", [])))
+        if not allowed:
+            raise ValueError(f"run_boundary_rejected: status={old['status']}")
+        # 日志提交点前先验证源路径可读，避免写日志后才发现无法重放
+        _resolve_boundary_source(out, old)
+        seq = max([int(r.get("seq", 0)) for r in existing], default=0) + 1
+        rec = {"schema_version": SCHEMA_VERSION, "boundary_id": boundary_id, "seq": seq,
+               "event": "explicit_restart", "recorded_by": recorded_by, "ts": ts,
+               "source_ref": source_ref, "reason": reason, "instrument_id": instrument_id,
+               "source_path": source_path, "previous_experiment_id": experiment_id,
+               "previous_core_sha1": old["core_sha1"]}
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        line = (json.dumps(rec, ensure_ascii=False, separators=(",", ":")) + chr(10)).encode("utf-8")
+        with log_path.open("ab") as fh:
+            fh.write(line); fh.flush(); os.fsync(fh.fileno())
+        _path_state_write_pending(out, old, identity_digest, new_gen, boundary_id)
+        built = _materialize_boundary(out, experiment_id, old, boundary_id, new_gen)
+        return {"record": rec, "idempotent": False, **built}
 
 
 def cmd_build_dataset(args):

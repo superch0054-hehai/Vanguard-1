@@ -7,10 +7,12 @@
 from __future__ import annotations
 
 import json
+import re
 import struct
 import sys
 import tempfile
 import threading
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -29,7 +31,7 @@ import dh_read_adapter as adapter  # noqa: E402
 DHSLN_XML = """<?xml version="1.0" encoding="utf-8"?>
 <Root Version="1">
   <AnalysisItem>
-    <MachineId>2</MachineId>
+    <MachineId>0</MachineId>
     <FileName>1</FileName>
   </AnalysisItem>
   <ExperimentParam ExperimentIndex="1">
@@ -103,13 +105,41 @@ def main() -> int:
              "无确认时 provenance.confirmation 为空")
         c.ok(core.verify_output(out)["ok"], "初始输出 verify 通过")
 
-        # ② 完成确认、幂等与仲裁
+        # ② 第二次快照满足 L1 后确认、幂等与仲裁
+        rows_l1 = core.scan_and_build(inbox, out, "donghua_dh7006b",
+                                      now_ts=time.time() + 60)
+        c.ok(rows_l1[0]["status"] == "provisional",
+             "仅满足 L1 但无完成证据仍为 provisional")
+        cur_l1 = json.loads((out / "current" / f"{eid}.json").read_text(encoding="utf-8"))
+        exp_l1 = json.loads((out / cur_l1["revision_dir"] / "experiment.json").read_text(encoding="utf-8"))
+        c.ok(exp_l1["quality"]["checks"]["l1_stable_45s"] is True,
+             "第二次扫描在 >=45s 后 L1 为 true")
         batch = core.export_confirmation_template(out, root / "confirm.json")
         c.ok(batch["confirmations"][0]["claimed_status"] == "completed",
              "有点实验默认确认模板为 completed")
+        c.ok(bool(re.match(r"^C-\d{8}-\d{4}$", batch["confirmations"][0]["confirmation_id"])),
+             "确认模板日期/ID 动态生成")
+        c.ok(not batch["confirmations"][0]["ts"].startswith("2026-12-21T16:40"),
+             "确认模板 ts 非硬编码")
         res = core.apply_confirmations(out, batch)
         c.ok(res[0]["status"] == "ready" and res[0]["completion"] == "confirmed",
              "确认完成后状态变为 ready")
+        bad_batch = json.loads(json.dumps(batch))
+        bad_batch["confirmations"][0]["claimed_status"] = "done"
+        n_rev_before_bad = len(list((out / "revisions").glob("*/*/experiment.json")))
+        try:
+            core.apply_confirmations(out, bad_batch)
+            c.ok(False, "非法 claimed_status 应被拒绝")
+        except ValueError as exc:
+            c.ok("claimed_status" in str(exc), "非法 claimed_status 被拒绝", str(exc))
+        c.ok(len(list((out / "revisions").glob("*/*/experiment.json"))) == n_rev_before_bad,
+             "非法确认批次不产生半写入")
+        ptr_ready = json.loads((out / "current" / f"{eid}.json").read_text(encoding="utf-8"))
+        exp_ready = json.loads((out / ptr_ready["revision_dir"] / "experiment.json").read_text(encoding="utf-8"))
+        c.ok(bool(exp_ready["completion"]["evidence"][0].get("evidence_digest")) and
+             exp_ready["completion"]["evidence"][0]["evidence_digest"] ==
+             core.evidence_digest(exp_ready["completion"]["evidence"][0]),
+             "确认证据保存且可复算 evidence_digest")
         ptr2 = json.loads((out / "current" / f"{eid}.json").read_text(encoding="utf-8"))
         rev_count = len(list((out / "revisions").glob("*/*/experiment.json")))
         res2 = core.apply_confirmations(out, batch)
@@ -122,7 +152,8 @@ def main() -> int:
              "files": [], "completion": {"status": "not_confirmed", "evidence": [],
                                           "confirmed_by": None, "confirmed_at": None},
              "quality": {"status": "provisional", "reasons": [], "conflicts": [],
-                         "checks": {"completion_evidence": False}},
+                         "checks": {"completion_evidence": False, "l1_stable_45s": True,
+                                    "l2_pairing": True}},
              "provenance": {"confirmation": {"confirmed_by": None, "confirmed_at": None}}}
 
         def ev(cid, seq, claim, corrects=None):
@@ -146,6 +177,13 @@ def main() -> int:
         e["core_sha1"] = "changed"
         core._apply_completion_state(e)
         c.ok(e["status"] == "provisional", "core_sha1 变化使旧证据失效")
+        e["core_sha1"] = "abc"
+        bad_ev = ev("C-1", 1, "completed")
+        bad_ev["evidence_digest"] = "0" * 64
+        e["completion"]["evidence"] = [bad_ev]
+        core._apply_completion_state(e)
+        c.ok(e["status"] == "provisional" and e["completion"]["status"] == "conflict",
+             "evidence_digest 不一致 -> conflict/provisional")
 
         # ③ dataset 多版本 / 比较 / provisional 拒绝
         members = [{"role": "test_member", "experiment_id": eid,
@@ -174,25 +212,67 @@ def main() -> int:
         # 用错误 revision 验证 missing 拒绝
         try:
             core.build_dataset(out, "x", "1.0", [{"role": "r", "experiment_id": eid,
-                                                  "revision_id": "r-notexist", "stream_index": 0}])
+                                                  "revision_id": "r-000000000000", "stream_index": 0}])
             c.ok(False, "不存在 revision 应被拒绝")
         except FileNotFoundError as exc:
             c.ok("dataset_member_missing" in str(exc), "不存在成员 revision 被拒绝")
+        # ID 白名单/路径穿越拒绝
+        for label, fn in [
+            ("dataset_id 穿越", lambda: core.get_dataset_obj(out, "../current")),
+            ("dataset_revision 穿越", lambda: core.get_dataset_obj(out, ds["dataset_id"], "../x")),
+            ("成员 experiment_id 穿越", lambda: core.build_dataset(
+                out, "x", "1.0", [{"role": "r", "experiment_id": "../current/x", "stream_index": 0}])),
+            ("成员 revision 非法", lambda: core.build_dataset(
+                out, "x", "1.0", [{"role": "r", "experiment_id": eid,
+                                   "revision_id": "../x", "stream_index": 0}])),
+            ("run_boundary id 穿越", lambda: core.run_boundary(
+                out, "../x", "tester", "ref", "bad", "2026-12-21T18:00:00+08:00")),
+        ]:
+            try:
+                fn()
+                c.ok(False, f"{label} 应被拒绝")
+            except ValueError:
+                c.ok(True, f"{label} 被拒绝")
 
-        # ④ run_boundary generation+1 与幂等
+        # ④ run_boundary 故障注入后可补建（roll-forward）与幂等
+        orig_build_one = core.build_one
+        state = {"n": 0}
+
+        def flaky_build_one(*a, **k):
+            if state["n"] == 0:
+                state["n"] += 1
+                raise RuntimeError("injected-build-failure")
+            return orig_build_one(*a, **k)
+
+        core.build_one = flaky_build_one
+        try:
+            try:
+                core.run_boundary(out, eid, "tester", "ref-1", "same path restart",
+                                  "2026-12-21T18:00:00+08:00")
+                c.ok(False, "故障注入应使首次 run_boundary 失败")
+            except RuntimeError as exc:
+                c.ok("injected-build-failure" in str(exc), "日志提交后建实例失败被暴露")
+        finally:
+            core.build_one = orig_build_one
+        log_files = list((out / "state" / "run_boundaries").glob("*.jsonl"))
+        c.ok(len(log_files) == 1 and len(log_files[0].read_text(encoding="utf-8").splitlines()) == 1,
+             "首次失败仍保留唯一已提交边界日志")
         rb = core.run_boundary(out, eid, "tester", "ref-1", "same path restart",
                                "2026-12-21T18:00:00+08:00")
         rb_ok = bool(rb["new_experiment_id"] and rb["generation"] == 1)
-        c.ok(rb_ok and not rb.get("idempotent"), "run_boundary 创建 generation+1 新实例")
+        c.ok(rb_ok and rb.get("rolled_forward") is True and not rb.get("idempotent"),
+             "run_boundary 重试补建缺失目标实例")
         new_p = json.loads((out / "current" / f"{rb['new_experiment_id']}.json").read_text(encoding="utf-8"))
         new_e = json.loads((out / new_p["revision_dir"] / "experiment.json").read_text(encoding="utf-8"))
         c.ok(new_e["lineage"]["generation"] == 1 and
              new_e["lineage"]["previous_experiment_id"] == eid and
              new_e["provenance"]["run_boundary_ref"] == rb["record"]["boundary_id"],
              "新实例 lineage/run_boundary_ref 正确")
+        c.ok(rb["record"]["seq"] == 1, "重试补建不新增 seq")
         rb2 = core.run_boundary(out, eid, "tester", "ref-1", "same path restart",
                                 "2026-12-21T18:00:00+08:00")
-        c.ok(rb2.get("idempotent") is True, "run_boundary 重复提交幂等")
+        c.ok(rb2.get("idempotent") is True and rb2.get("new_experiment_id") == rb["new_experiment_id"],
+             "run_boundary 目标存在后重复提交幂等")
         c.ok(core.verify_output(out)["ok"], "边界后输出 verify 通过")
 
         # ⑤ 只读 REST 适配器原型
@@ -211,9 +291,15 @@ def main() -> int:
             st, bad = _http_get(base, f"/experiments/{eid}/points?stream=0&offset=999&limit=3")
             c.ok(st == 400 and bad.get("error") == "page_out_of_range",
                  "适配器越界分页返回 page_out_of_range")
-            st, miss = _http_get(base, "/experiments/DH-notexist")
+            st, miss = _http_get(base, "/experiments/DH-00000000")
             c.ok(st == 404 and miss.get("error") == "unknown_experiment",
                  "适配器未知实验返回 unknown_experiment")
+            st, badid = _http_get(base, "/experiments/..%2F..%2Fetc")
+            c.ok(st == 400 and badid.get("error") == "invalid_experiment_id",
+                 "适配器拒绝路径穿越 experiment_id")
+            st, badq = _http_get(base, "/experiments?limit=abc")
+            c.ok(st == 400 and badq.get("error") == "invalid_query",
+                 "适配器非法查询参数返回 400")
             st, gd = _http_get(base, f"/datasets/{ds['dataset_id']}")
             c.ok(st == 200 and gd.get("dataset", {}).get("dataset_id") == ds["dataset_id"],
                  "适配器 dataset 只读接口")
@@ -226,6 +312,89 @@ def main() -> int:
         finally:
             srv.shutdown()
             srv.server_close()
+        rep = adapter.selftest(out)
+        c.ok(rep.get("ok") is True, "适配器 selftest 基于动态样本通过", str(rep.get("problems")))
+
+        # ⑤b .ready 绑定 + instance_change_unconfirmed + run_boundary 放行
+        ready_root = root / "ready_case"
+        ready_inbox = make_synthetic_inbox(ready_root)
+        ready_out = ready_root / "out"
+        r1 = core.scan_and_build(ready_inbox, ready_out, "donghua_dh7006b")
+        r_eid = r1[0]["experiment_id"]
+        rp = json.loads((ready_out / "current" / f"{r_eid}.json").read_text(encoding="utf-8"))
+        rexp = json.loads((ready_out / rp["revision_dir"] / "experiment.json").read_text(encoding="utf-8"))
+        ready_file = ready_inbox / "CV-TEST" / "sample" / "sample.ready"
+        ready_payload = json.dumps({"experiment_id": r_eid, "core_sha1": rexp["core_sha1"]}).encode("utf-8")
+        ready_file.write_bytes(ready_payload)
+        r2 = core.scan_and_build(ready_inbox, ready_out, "donghua_dh7006b",
+                                 now_ts=time.time() + 60)
+        c.ok(r2[0]["status"] == "ready", ".ready 在 L1 达标后绑定并推进为 ready")
+        rp2 = json.loads((ready_out / "current" / f"{r_eid}.json").read_text(encoding="utf-8"))
+        rexp2 = json.loads((ready_out / rp2["revision_dir"] / "experiment.json").read_text(encoding="utf-8"))
+        dot_ev = rexp2["completion"]["evidence"][0]
+        c.ok(dot_ev["type"] == "dot_ready" and dot_ev["claimed_status"] == "completed" and
+             dot_ev["ready_sha1"] == core.sha1_bytes(ready_payload) and
+             dot_ev["evidence_digest"] == core.evidence_digest(dot_ev),
+             ".ready 证据含 ready_sha1 与 evidence_digest")
+        # 修改必选 .dat 的 core 内容（仍可解码），触发 instance_change_unconfirmed
+        dat_p = ready_inbox / "CV-TEST" / "sample" / "1.dat"
+        b = bytearray(dat_p.read_bytes())
+        b[-1] ^= 1
+        dat_p.write_bytes(bytes(b))
+        r3 = core.scan_and_build(ready_inbox, ready_out, "donghua_dh7006b",
+                                 now_ts=time.time() + 120)
+        rp3 = json.loads((ready_out / "current" / f"{r_eid}.json").read_text(encoding="utf-8"))
+        rexp3 = json.loads((ready_out / rp3["revision_dir"] / "experiment.json").read_text(encoding="utf-8"))
+        c.ok(r3[0]["status"] == "provisional" and
+             any(x.get("type") == "instance_change_unconfirmed"
+                 for x in rexp3["quality"]["conflicts"]),
+             "终态 core 变化触发 instance_change_unconfirmed 并回 provisional")
+        rb3 = core.run_boundary(ready_out, r_eid, "tester", "ref-2", "changed source",
+                                "2026-12-21T19:00:00+08:00")
+        c.ok(bool(rb3.get("new_experiment_id")) and rb3.get("generation") == 1,
+             "instance_change_unconfirmed 状态下 run_boundary 被接受")
+        c.ok(core.verify_output(ready_out)["ok"], ".ready/改动路径输出 verify 通过")
+
+        # ⑤c 通道错配 -> status=error
+        bad_root = root / "bad_channel"
+        bad_inbox = make_synthetic_inbox(bad_root)
+        bad_dhsln = bad_inbox / "CV-TEST" / "sample" / "sample.dhsln"
+        bad_xml = DHSLN_XML.replace("<MachineId>0</MachineId>", "<MachineId>2</MachineId>")
+        bad_dhsln.write_text(bad_xml, encoding="utf-8")
+        bad_out = bad_root / "out"
+        b_rows = core.scan_and_build(bad_inbox, bad_out, "donghua_dh7006b")
+        bp = json.loads((bad_out / "current" / f"{b_rows[0]['experiment_id']}.json").read_text(encoding="utf-8"))
+        bexp = json.loads((bad_out / bp["revision_dir"] / "experiment.json").read_text(encoding="utf-8"))
+        c.ok(b_rows[0]["status"] == "error" and bexp["status"] == "error" and
+             bexp["data_streams"] == [] and bexp["channel"]["index0"] == 2,
+             "通道错配产出 status=error 且无有效 data_streams")
+        c.ok(any(x.get("type") == "channel_mapping_mismatch" and x.get("severity") == "error"
+                 for x in bexp["quality"]["conflicts"]),
+             "通道错配记录 channel_mapping_mismatch error")
+
+        # ⑤d HTTP 500 不回显内部异常文本
+        leak_out = root / "leak_out"
+        (leak_out / "current").mkdir(parents=True)
+        (leak_out / "revisions" / "DH-00000001" / "r-000000000001").mkdir(parents=True)
+        (leak_out / "current" / "DH-00000001.json").write_text(json.dumps({
+            "experiment_id": "DH-00000001", "revision_id": "r-000000000001",
+            "revision_dir": "revisions/DH-00000001/r-000000000001/"}), encoding="utf-8")
+        (leak_out / "revisions" / "DH-00000001" / "r-000000000001" / "experiment.json").write_text(
+            json.dumps({"experiment_id": "DH-00000001", "revision_id": "r-000000000001"}),
+            encoding="utf-8")
+        srv2 = adapter.make_server(leak_out, "127.0.0.1", 0)
+        th2 = threading.Thread(target=srv2.serve_forever, daemon=True)
+        th2.start()
+        base2 = f"http://127.0.0.1:{srv2.server_address[1]}"
+        try:
+            st, err = _http_get(base2, "/experiments")
+            c.ok(st == 500 and err.get("error") == "internal_error" and
+                 err.get("message") == "internal server error" and
+                 "schema_version" not in json.dumps(err),
+                 "HTTP 500 不回显内部异常文本")
+        finally:
+            srv2.shutdown()
+            srv2.server_close()
 
     return c.report()
 

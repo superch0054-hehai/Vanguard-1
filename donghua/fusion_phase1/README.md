@@ -13,11 +13,16 @@
 - EIS / LSV / CV 解码与 SI 单位换算
 - `experiment_id`、`content_sha1`、`core_sha1`、`revision_id`
 - 不可变 `revisions/`、`current/` 指针、`manifest.jsonl`、`observations.jsonl`、`state/paths/`
-- 完成证据绑定/更正/冲突仲裁、批量确认、幂等重跑
-- `.txt` 对账（warning，不阻断）、身份认领
-- `dataset` 多版本发布/查询/比较
-- `run_boundary` 路径复用（generation+1）
-- Phase 1b 只读 REST 适配器原型（标准库 HTTP）
+- 真实 L1 静默门：`state/stability/<experiment_id>.json` 持久化内容签名与首次观测时间，同一内容两次扫描间隔 ≥45 s 才置 `l1_stable_45s=true`
+- 完成证据：`*.ready` 绑定为 `dot_ready`（要求 `experiment_id` + `core_sha1` 匹配，记录 `ready_sha1` 与 `evidence_digest`）；人工确认严格校验 `claimed_status`/`core_sha1`/`confirmation_id`/字段，旧证据不可改写，同 ID 不同内容拒绝
+- 证据更正/冲突仲裁（`completed` 与 `interrupted` 并存、`evidence_digest` 不一致 → `conflict`/`provisional`）
+- 通道映射校验：`MachineId` 不在 0..7 或与 `FileName` 不匹配 → `channel_mapping_mismatch` error，`status=error`
+- 终态实例 `core_sha1` 变化且未提交 `run_boundary` → `instance_change_unconfirmed` warning + `provisional`
+- `.txt` 对账（warning，不阻断）、身份认领、dataset 多版本发布/查询/比较
+- `run_boundary` 路径复用（generation+1）；日志提交点后失败时，重试按记录 roll-forward 补建缺失目标实例，目标存在才判幂等
+- ID 白名单与输出目录内路径约束（`DH-*` / `DS-*` / `r-*` / `dr-*`），拒绝路径穿越
+- Phase 1b 只读 REST 适配器原型（标准库 HTTP，校验 ID、不向调用方回显内部异常文本、`selftest` 动态取样本）
+- 写操作使用跨进程粗粒度锁 `state/locks/fusion_write.lock`（Windows `msvcrt` / POSIX `fcntl`）
 
 ## 目录
 
@@ -69,8 +74,10 @@ bash scripts/check.sh
 
 ## 边界与未覆盖
 
-- 本模块是 Phase 1 文件批次原型，不含 Phase 1.5 真实分段解码；
-- 不含 Phase 2 日志实时只读观察器；
-- 不含平台生产代码集成（只提供只读适配器原型）；
+- 本模块是 Phase 1 文件批次原型，实现 `docs/东华数据融合处理_20261221/` 契约的核心可运行闭环，但**不是完整生产实现**；
+- 并发控制用单一跨进程粗锁 `fusion_write` 串行化 `scan_and_build` / `apply_confirmations` / `build_dataset` / `run_boundary`，尚未实现契约中的分层锁（`path_state_*` → `experiment_*`、`paths_index` 独占重建）与目录级 `fsync`；单次写入依靠临时文件 + `os.replace`、身份认领依靠硬链接不覆盖挂载；
+- 首次 `build` 因未满足 45 s 静默门为 `provisional`；需在内容不变的前提下再执行一次 `build`（间隔 ≥45 s）才能置 `l1_stable_45s=true`；
+- 不含 Phase 1.5 真实分段解码（`segment_mapping.available=false`）；
+- 不含 Phase 2 日志实时只读观察器与平台生产鉴权/部署（只提供本地只读适配器原型）；
 - 不提交 `outputs/` 等运行产物和任何真实实验数据；
 - 不修改 `donghua/app/pipeline/` 既有解析器与其他业务模块。
