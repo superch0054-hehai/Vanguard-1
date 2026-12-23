@@ -99,6 +99,11 @@ from control_routes import (
     serve_control_submit, serve_startparams, serve_startstop_config,
     serve_startstop_result, serve_startstop_submit,
 )
+from step_routes import (
+    serve_analyze as serve_step_analyze, serve_catalog as serve_step_catalog,
+    serve_compute as serve_step_compute, serve_export as serve_step_export,
+    serve_revise as serve_step_revise, serve_xml as serve_step_xml,
+)
 from reports_service import serve_report, serve_report_raw
 from views_home import show_dataset
 from chat_routes import (
@@ -557,8 +562,9 @@ class Handler(BaseHTTPRequestHandler):
     def _write_allowed(self, path: str) -> bool:
         """所有 POST/DELETE 的统一写认证闸门（豁免见 Spec R2）。"""
         if (path == "/mcp" or path in ("/write/unlock", "/write/lock")
-                or path.startswith("/neware/grid/api/channels/")):
-            return True
+                or path.startswith("/neware/grid/api/channels/")
+                or path.startswith("/neware/steps/api/")):
+            return True  # 工步库接口只做本地计算与导出，不写数据或设备。
         if write_auth.check(self.headers):
             return True
         self._write_unauthorized()
@@ -693,6 +699,11 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/neware/experiments":
             from ui.pages import experiments as ui_exp
             self._send(ui_exp.render(Path(self.data_dir), self.share_dir))
+        elif path == "/neware/steps":
+            from ui.pages import steps as ui_steps
+            self._send(ui_steps.render(Path(self.data_dir)))
+        elif path == "/neware/steps/api/catalog":
+            serve_step_catalog(self)
         elif path == "/neware/devices/bts":
             from ui.pages import device_bts
             try:
@@ -912,6 +923,21 @@ class Handler(BaseHTTPRequestHandler):
             except (ValueError, OSError):
                 pass
             self._json({"error": "not found"}, 404)
+            return
+        if u0.path == "/neware/steps/api/analyze":
+            serve_step_analyze(self)
+            return
+        if u0.path == "/neware/steps/api/compute":
+            serve_step_compute(self)
+            return
+        if u0.path == "/neware/steps/api/revise":
+            serve_step_revise(self)
+            return
+        if u0.path == "/neware/steps/api/export":
+            serve_step_export(self)
+            return
+        if u0.path == "/neware/steps/api/xml":
+            serve_step_xml(self)
             return
         if u0.path == "/neware/grid/api/control":
             serve_control_submit(self)

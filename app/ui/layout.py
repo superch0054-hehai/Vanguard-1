@@ -17,6 +17,7 @@ BRAND_FULL = "电研智枢—基于多模态数据融合与AI Agent的电池智�
 
 NAV_TREE = [
     {"key": "qa", "label": "任务列表", "href": "/neware", "icon": "chat"},
+    {"key": "steps", "label": "工步库", "href": "/neware/steps", "icon": "flask"},
     {"key": "devices", "label": "设备", "icon": "grid", "children": [
         {"label": "新威", "href": "/neware/devices/bts"},
         {"label": "新威 214（80 通道）", "href": "/neware/devices/bts214"},
@@ -149,6 +150,7 @@ def sidebar(active: str, qa_tasks: bool = False) -> str:
 def search_dialog() -> str:
     entries = [
         ("任务列表", "/neware", "查新威和东华的数据与报告"),
+        ("工步库", "/neware/steps", "模板工步匹配、样品电流计算与候选工步导出"),
         ("设备 · 新威", "/neware/devices/bts", "BTS 八通道"),
         ("设备 · 新威 214", "/neware/devices/bts214", "BTS 80 通道 · 45 ℃ / 60 ℃ / 低温"),
         ("设备 · 东华", "/neware/devices/dh", "DH7006B 电化学表征"),

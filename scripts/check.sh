@@ -68,6 +68,7 @@ map_changed() {
       echo "selftest_chat_sessions.py selftest_ui_ai.py selftest_answer_receipt.py selftest_write_auth.py" ;;
     app/console.py)
       echo "selftest_console.py selftest_console_snapshot.py selftest_ui_ai.py selftest_ui_routes.py selftest_ui_layout.py selftest_write_auth.py" ;;
+    app/ui/pages/steps.py) echo "selftest_step_routes.py selftest_ui_layout.py selftest_ui_routes.py" ;;
     app/ui/*) echo "selftest_ui_layout.py selftest_ui_models.py selftest_ui_routes.py selftest_ui_ai.py" ;;
     app/collector.py)
       echo "selftest_collector.py selftest_collector_state.py selftest_channel_ledger.py selftest_grid_live_v2.py selftest_live_aggregator.py selftest_control_queue.py selftest_startstop.py" ;;
@@ -101,6 +102,8 @@ map_changed() {
       echo "selftest_service.py selftest_runtime.py selftest_deploy.py selftest_delivery.py selftest_repo_rules.py" ;;
     config/mappings/*)
       echo "selftest_measurement_contract.py selftest_normalized.py selftest_analysis_pipeline.py selftest_snapshot_mapping.py" ;;
+    config/step_library/*)
+      echo "selftest_step_library.py selftest_step_routes.py selftest_deploy.py" ;;
     config/devices.json)
       echo "selftest_instruments.py selftest_deploy.py selftest_ui_models.py" ;;
     assets/battery_grid_web.html|assets/ui/*)

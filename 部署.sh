@@ -83,6 +83,7 @@ TEST_FIXTURES_DATA="$(find tests/fixtures/dev_data -type f 2>/dev/null | sort)"
 # config/ 以前从不部署。devices.json 不含密钥，但盒子没有它就只能看到老 8 路。
 CONFIG_FILES="$(ls config/devices.json 2>/dev/null)"
 MAPPING_FILES="$(find config/mappings -maxdepth 1 -name '*.json' -type f 2>/dev/null | sort)"
+STEP_LIBRARY_FILES="$(find config/step_library -type f 2>/dev/null | sort)"
 SCRIPTS="$(ls scripts/*.sh scripts/check_delivery.py 2>/dev/null)"
 ASSETS="$(ls assets/echarts.min.js assets/battery_grid_web.html 2>/dev/null)"
 # v2 整站前端：页面模块（app/ui/**/*.py）和静态资源（assets/ui/*）。
@@ -100,7 +101,7 @@ printf '%s\n' donghua/requirements.txt donghua/config.report-pc.example.json)"
 DONGHUA_PIPELINE_FILES="$(find donghua/app/pipeline -type f ! -path '*/__pycache__/*' ! -name '*.pyc' 2>/dev/null | sort)"
 REQUIRED_FILES="VERSION tests/_bootstrap.py config/devices.json scripts/check_delivery.py
 assets/echarts.min.js assets/battery_grid_web.html $SHARE_TOOLS_PY $SHARE_ADAPTERS
-$MAPPING_FILES $TEST_FIXTURES_DATA scaffold/$ENTRY
+$MAPPING_FILES $STEP_LIBRARY_FILES $TEST_FIXTURES_DATA scaffold/$ENTRY
 donghua/requirements.txt donghua/config.report-pc.example.json"
 # 报告脚本唯一出处 = scaffold；任务包/共享目录里的副本是构建产物，不算第二份。
 SINGLE_HOME_PY="compose_paragraphs.py render.py validate_paragraphs.py"
@@ -199,6 +200,7 @@ require_nonempty "TEST_FIXTURES" "$TEST_FIXTURES"
 require_nonempty "TEST_FIXTURES_214" "$TEST_FIXTURES_214"
 require_nonempty "TEST_FIXTURES_DATA" "$TEST_FIXTURES_DATA"
 require_nonempty "MAPPING_FILES" "$MAPPING_FILES"
+require_nonempty "STEP_LIBRARY_FILES" "$STEP_LIBRARY_FILES"
 require_nonempty "SHARE_ADAPTERS" "$SHARE_ADAPTERS"
 require_nonempty "SCRIPTS" "$SCRIPTS"
 require_nonempty "ASSETS" "$ASSETS"
@@ -246,6 +248,7 @@ build_pairs() {
   for f in $TEST_FIXTURES_DATA; do [ -f "$f" ] && printf '%s\t%s\t%s\n' "$f" "$TESTS_DIR/fixtures/${f#tests/fixtures/}" "tests/fixtures/${f#tests/fixtures/}"; done
   for f in $CONFIG_FILES; do [ -f "$f" ] && printf '%s\t%s\t%s\n' "$f" "$CONFIG_DIR/${f##*/}" "config/${f##*/}"; done
   for f in $MAPPING_FILES; do [ -f "$f" ] && printf '%s\t%s\t%s\n' "$f" "$CONFIG_DIR/mappings/${f##*/}" "config/mappings/${f##*/}"; done
+  for f in $STEP_LIBRARY_FILES; do [ -f "$f" ] && printf '%s\t%s\t%s\n' "$f" "$CONFIG_DIR/step_library/${f#config/step_library/}" "config/step_library/${f#config/step_library/}"; done
   for f in $SCRIPTS; do [ -f "$f" ] && printf '%s\t%s\t%s\n' "$f" "$SCRIPTS_DIR/${f##*/}" "scripts/${f##*/}"; done
   for f in $ASSETS; do [ -f "$f" ] && printf '%s\t%s\t%s\n' "$f" "$ASSETS_DIR/${f##*/}" "assets/${f##*/}"; done
   for f in $APP_UI; do [ -f "$f" ] && printf '%s\t%s\t%s\n' "$f" "$APP/ui/${f#app/ui/}" "app/ui/${f#app/ui/}"; done
@@ -359,7 +362,7 @@ fi
 step "4. 备份盒子上将被覆盖的文件 → $BK"
 {
   echo 'backup_cp() { [ -e "$1" ] || return 0; cp -a "$1" "$2" || exit 1; }'
-  echo "mkdir -p '$BK/app' '$BK/app/ui' '$BK/app/adapters' '$BK/config' '$BK/config/mappings' '$BK/assets' '$BK/assets/ui' '$BK/tests' '$BK/tests/fixtures' '$BK/tests/fixtures/neware214' '$BK/tests/fixtures/dev_data' '$BK/scripts' '$BK/报告工具' '$BK/报告工具/adapters' '$BK/报告工具/mappings' '$BK/脚手架' '$BK/共享脚手架' '$BK/model_ops' '$BK/donghua' '$BK/legacy_flat'"
+  echo "mkdir -p '$BK/app' '$BK/app/ui' '$BK/app/adapters' '$BK/config' '$BK/config/mappings' '$BK/config/step_library' '$BK/assets' '$BK/assets/ui' '$BK/tests' '$BK/tests/fixtures' '$BK/tests/fixtures/neware214' '$BK/tests/fixtures/dev_data' '$BK/scripts' '$BK/报告工具' '$BK/报告工具/adapters' '$BK/报告工具/mappings' '$BK/脚手架' '$BK/共享脚手架' '$BK/model_ops' '$BK/donghua' '$BK/legacy_flat'"
   for f in $APP_PY; do echo "backup_cp '$APP/$(basename "$f")' '$BK/app/'"; done
   for f in $TESTS; do echo "backup_cp '$TESTS_DIR/$(basename "$f")' '$BK/tests/'"; done
   for f in $TEST_FIXTURES; do echo "backup_cp '$TESTS_DIR/fixtures/$(basename "$f")' '$BK/tests/fixtures/'"; done
@@ -368,6 +371,7 @@ step "4. 备份盒子上将被覆盖的文件 → $BK"
   for f in $APP_ADAPTERS; do echo "backup_cp '$APP/adapters/$(basename "$f")' '$BK/app/adapters/'"; done
   for f in $CONFIG_FILES; do echo "backup_cp '$CONFIG_DIR/$(basename "$f")' '$BK/config/'"; done
   for f in $MAPPING_FILES; do echo "backup_cp '$CONFIG_DIR/mappings/$(basename "$f")' '$BK/config/mappings/'"; done
+  echo "backup_cp '$CONFIG_DIR/step_library/.' '$BK/config/step_library/'"
   for f in $SCRIPTS; do echo "backup_cp '$SCRIPTS_DIR/$(basename "$f")' '$BK/scripts/'"; done
   for f in $ASSETS; do echo "backup_cp '$ASSETS_DIR/$(basename "$f")' '$BK/assets/'"; done
   for f in $SHARE_TOOLS_PY; do echo "backup_cp '$TOOLS/$(basename "$f")' '$BK/报告工具/'"; done
@@ -395,7 +399,7 @@ fi"
 
 # ── 5. 传文件（只传变更） ───────────────────────────────────────────────────
 step "5. 传文件（只传变更）"
-ssh "$BOX" "mkdir -p '$APP' '$APP/ui' '$APP/ui/pages' '$APP/adapters' '$TESTS_DIR' '$TESTS_DIR/fixtures' '$TESTS_DIR/fixtures/neware214' '$TESTS_DIR/fixtures/dev_data' '$SCRIPTS_DIR' '$ASSETS_DIR' '$ASSETS_DIR/ui' '$CONFIG_DIR' '$CONFIG_DIR/mappings' '$RUNTIME_DIR/data' '$RUNTIME_DIR/logs' '$RUNTIME_DIR/state' '$RUNTIME_DIR/run' '$RUNTIME_DIR/backups' '$VENDOR_DIR' '$SCAFFOLD_DIR' '$OPS_DIR' '$DONGHUA_DIR' '$TOOLS' '$TOOLS/adapters' '$TOOLS/mappings' '$SHARE_SCAFFOLD'"
+ssh "$BOX" "mkdir -p '$APP' '$APP/ui' '$APP/ui/pages' '$APP/adapters' '$TESTS_DIR' '$TESTS_DIR/fixtures' '$TESTS_DIR/fixtures/neware214' '$TESTS_DIR/fixtures/dev_data' '$SCRIPTS_DIR' '$ASSETS_DIR' '$ASSETS_DIR/ui' '$CONFIG_DIR' '$CONFIG_DIR/mappings' '$CONFIG_DIR/step_library' '$CONFIG_DIR/step_library/xml' '$RUNTIME_DIR/data' '$RUNTIME_DIR/logs' '$RUNTIME_DIR/state' '$RUNTIME_DIR/run' '$RUNTIME_DIR/backups' '$VENDOR_DIR' '$SCAFFOLD_DIR' '$OPS_DIR' '$DONGHUA_DIR' '$TOOLS' '$TOOLS/adapters' '$TOOLS/mappings' '$SHARE_SCAFFOLD'"
 
 up_app="$(chg_files "$APP" $APP_PY)"
 # 下面三组是子目录/单文件，**必须单独上传**：只加进 PAIRS 只能让核对发现它，
@@ -435,12 +439,13 @@ done
 [ -d tests/fixtures/dev_data ] && { scp -q -r tests/fixtures/dev_data/. "$BOX:$TESTS_DIR/fixtures/dev_data/" || die "传数据夹具 失败"; }
 # 目录型（子目录多、体积小）：仍整目录同步，保证新增子目录不丢
 scp -q -r app/ui/. "$BOX:$APP/ui/" || die "传 app/ui/ 失败"
+scp -q -r config/step_library/. "$BOX:$CONFIG_DIR/step_library/" || die "传 config/step_library/ 失败"
 scp -q -r assets/ui/. "$BOX:$ASSETS_DIR/ui/" || die "传 assets/ui/ 失败"
 scp -q -r scaffold/. "$BOX:$SCAFFOLD_DIR/" || die "传 scaffold/ 失败"
 scp -q -r model_ops/. "$BOX:$OPS_DIR/" || die "传 model_ops/ 失败"
 scp -q -r donghua/app donghua/datasets donghua/samples donghua/requirements.txt donghua/config.report-pc.example.json "$BOX:$DONGHUA_DIR/" || die "传 donghua/ 失败"
 scp -q "scaffold/$ENTRY" "$BOX:$SHARE/$ENTRY" || die "传共享入口失败"
-echo "  → 变更文件 $up_n 个；app/ui/ assets/ui/ scaffold/ model_ops/ donghua/ 整目录同步"
+echo "  → 变更文件 $up_n 个；app/ui/ assets/ui/ config/step_library/ scaffold/ model_ops/ donghua/ 整目录同步"
 echo "  → 共享目录/报告工具/、共享目录/报告任务_脚手架/、共享根/$ENTRY"
 
 # 脚手架同步到共享目录（先同步，再清掉共享里本地已删的文件）

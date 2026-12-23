@@ -56,7 +56,7 @@ SERVER_MODULES = {
     "app/mcp_actions.py", "app/mcp_sync.py", "app/reports_service.py",
     "app/report_build.py", "app/report_pack.py", "app/dataset_access.py",
     "app/normalized.py", "app/views_home.py", "app/answer_receipt.py",
-    "app/ui_ai.py", "app/ui_analysis.py", "app/ui_start.py",
+    "app/ui_ai.py", "app/ui_analysis.py", "app/ui_start.py", "app/step_routes.py",
     "app/grid_live.py", "app/soh_view.py", "app/dataset_info.py",
     "app/control_queue.py", "app/startstop_queue.py",
 }

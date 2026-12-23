@@ -90,6 +90,8 @@ def main() -> int:
             ("/today", "最近数据集"),
             ("/neware", "任务列表"),
             ("/neware", "快捷操作"),
+            ("/neware/steps", "工步库"),
+            ("/neware/steps", "生成工步预览"),
             ("/neware/experiments", "全部实验"),
             ("/neware/reports", "全部报告"),
             ("/neware/reports/donghua", "报告 · 东华"),
@@ -121,6 +123,7 @@ def main() -> int:
         check('id="rail-list"' in shell and 'id="rail-new"' in shell,
               "任务页有任务组壳（rail-list/rail-new）")
         check('data-nav-group="qa"' in shell, "任务列表是可展开组")
+        check('href="/neware/steps"' in shell and ">工步库</span>" in shell, "侧栏有工步库入口")
         check('localStorage.setItem("ui-nav-open", "qa")' in shell,
               "任务页在 app.js 之前预设展开任务组")
         dev = bodies.get("/neware/devices/bts", "")

@@ -165,6 +165,8 @@ class Sandbox:
         _write(p / "tests/fixtures/dev_data/manifest.jsonl", "{}\n")
         _write(p / "config/devices.json", "{}\n")
         _write(p / "config/mappings/neware_bts.json", "{}\n")
+        _write(p / "config/step_library/catalog.json", "{}\n")
+        _write(p / "config/step_library/xml/P042.xml", "<root/>\n")
         _write(p / "scripts/check_delivery.py", "# delivery\n")
         _write(
             p / "scripts/check.sh",
@@ -238,6 +240,11 @@ class Sandbox:
                                  f"{lab}/config/mappings/{rel.name}")
             self._copy_to_remote(rel.relative_to(self.project).as_posix(),
                                  f"{share}/报告工具/mappings/{rel.name}")
+        for rel in self.project.glob("config/step_library/**/*"):
+            if rel.is_file():
+                sub = rel.relative_to(self.project / "config/step_library").as_posix()
+                self._copy_to_remote(rel.relative_to(self.project).as_posix(),
+                                     f"{lab}/config/step_library/{sub}")
         for rel in self.project.glob("scripts/*.sh"):
             self._copy_to_remote(rel.relative_to(self.project).as_posix(), f"{lab}/scripts/{rel.name}")
         self._copy_to_remote("scripts/check_delivery.py", f"{lab}/scripts/check_delivery.py")
