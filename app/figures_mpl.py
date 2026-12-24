@@ -29,6 +29,7 @@ from pathlib import Path
 import paths
 
 import figures as _F
+import figures_spec as _F_spec
 
 # ---- matplotlib 导入：盒子上它在东华的 .dh_pkgs 里 -------------------------
 try:
@@ -305,6 +306,7 @@ def install() -> None:
     六张图的构造逻辑（异常点过滤、峰位、图注）一个字不动；只换"谁来画"。
     """
     _F.ChartSpec = MplCycleChart
+    _F_spec.ChartSpec = MplCycleChart
 
 
 def is_installed() -> bool:

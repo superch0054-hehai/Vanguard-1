@@ -1012,4 +1012,3 @@ DH_CHAT_CSS = """
                 border:1px solid var(--line);border-radius:999px;padding:6px 11px;cursor:pointer}
 .dhchips button:hover{background:var(--tint);border-color:var(--accent)}
 """
-

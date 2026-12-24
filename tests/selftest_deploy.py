@@ -144,7 +144,10 @@ class Sandbox:
         for name in ("__init__", "base", "mapping", "neware_csv", "registry"):
             _write(p / f"app/adapters/{name}.py", f"# {name}\n")
         _write(p / "app/ui/page.py", "# page\n")
-        for name in ("probe", "figures", "figures_mpl", "report_pack", "report_build", "paths",
+        for name in ("probe", "figures", "figures_spec", "figures_data", "figures_charts",
+                     "figures_mpl", "report_pack", "report_pack_spec", "report_pack_context",
+                     "report_pack_stats", "report_pack_cells", "report_pack_blocks",
+                     "report_build", "paths",
                      "analysis_data", "measurement_contract", "normalized", "data_contract",
                      "data_quality", "validate"):
             _write(p / f"app/{name}.py", f"# {name}\n")
@@ -206,7 +209,10 @@ class Sandbox:
         for rel in self.project.glob("app/*.py"):
             r = rel.relative_to(self.project).as_posix()
             self._copy_to_remote(r, f"{lab}/app/{rel.name}")
-        for name in ("probe", "figures", "figures_mpl", "report_pack", "report_build", "paths",
+        for name in ("probe", "figures", "figures_spec", "figures_data", "figures_charts",
+                     "figures_mpl", "report_pack", "report_pack_spec", "report_pack_context",
+                     "report_pack_stats", "report_pack_cells", "report_pack_blocks",
+                     "report_build", "paths",
                      "analysis_data", "measurement_contract", "normalized", "data_contract",
                      "data_quality", "validate"):
             self._copy_to_remote(f"app/{name}.py", f"{share}/报告工具/{name}.py")
