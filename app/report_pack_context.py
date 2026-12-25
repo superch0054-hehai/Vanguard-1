@@ -111,6 +111,9 @@ def build_global_context(labels: dict[str, str], cells: dict[str, dict],
                   if c.get("cycle_range")), default=0)]
     base_ok = bool(reach) and reach[0] >= BASELINE_CYCLE
     return {
+        "cycle_coordinates_v2": {"mode": "legacy", "cycle_basis": "window_local",
+                                 "baseline_cycle": BASELINE_CYCLE, "baseline_basis": "window_local",
+                                 "note": "报告圈号为明细窗口局部序号；局部第4圈不等于绝对第4圈。绝对圈号和基准请查询 report-evidence-v2。"},
         "report": {
             "title": "电池测试数据分析报告（阶段性）",
             "subtitle": f"{' vs '.join(labels)} 的电化学性能对比（进行中测试）",
@@ -172,6 +175,7 @@ def build_global_context(labels: dict[str, str], cells: dict[str, dict],
         "generated": generated,
         "generator": f"report_pack {VERSION}",
     }
+
 
 def split_notes(notes: list[str]) -> tuple[list[str], list[str]]:
     """→ (notes 可引用, instructions 不可引用)。"""

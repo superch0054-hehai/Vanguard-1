@@ -10,6 +10,34 @@ from report_pack_stats import peaks
 
 def load_cell(data_dir: Path, channel: str, mass_mg: float,
               dqdv_cycles: list[int] | None = None,
+              source: str = "auto", testid: int | None = None) -> dict:
+    """兼容旧通道入口，也接受已登记 dataset_id；读取异常不泄漏来源路径。"""
+    try:
+        return _load_cell(data_dir, channel, mass_mg, dqdv_cycles, source, testid)
+    except (OSError, ValueError, TypeError) as exc:
+        return {"error": f"数据无法用于报告分析：{type(exc).__name__}"}
+
+
+def load_cell_v2(data_dir: Path, channel: str, mass_mg: float, **kwargs) -> dict:
+    """Versioned report evidence; absolute retention never borrows a local baseline."""
+    legacy = load_cell(data_dir, channel, mass_mg, **kwargs)
+    if "error" in legacy:
+        return {"version": "report-evidence-v2", "legacy": legacy, "absolute": None}
+    from normalized import open_dataset
+    dataset = open_dataset(Path(legacy["dir"]))
+    # Recompute within the standard input signature window, so both modes share evidence.
+    legacy = load_cell(data_dir, channel, mass_mg, **kwargs)
+    if "error" in legacy or Path(legacy["dir"]) != dataset.source.root:
+        raise ValueError("来源在报告证据读取期间不可用或已改变")
+    absolute = dataset.analyze(["capacity", "ce", "energy_efficiency", "retention"], table="points")
+    dataset._assert_snapshot()
+    return {"version": "report-evidence-v2", "legacy": legacy, "absolute": absolute,
+            "legacy_coordinates": {"cycle_basis": "window_local", "baseline_cycle": BASELINE_CYCLE,
+                                   "baseline_basis": "window_local"}}
+
+
+def _load_cell(data_dir: Path, channel: str, mass_mg: float,
+              dqdv_cycles: list[int] | None = None,
               source: str = "auto",
               testid: int | None = None) -> dict:
     """找该通道的数据目录并算出报告需要的全部指标。
@@ -21,66 +49,91 @@ def load_cell(data_dir: Path, channel: str, mass_mg: float,
     mass_g = mass_mg / 1000.0
     # 先按来源筛掉不看的那些根，再在剩下的根里找 —— 否则会出现
     # "live 里明明有 264、却因为在 official 里找不到而误报没有"（2026-10-04 实测踩到）。
-    cands = []
-    avail: list[int] = []
-    for root, root_kind in ((data_dir / "live", "live"), (data_dir, "official")):
-        d = root / f"channel={channel}"
-        if not d.is_dir():
-            continue
-        tids = sorted(int(x.parts[-1].split("=")[1]) for x in d.glob("testid=*")
-                      if x.parts[-1].split("=")[1].isdigit())
-        if not tids:
-            continue
-        avail += tids
-        pick = testid if testid is not None else tids[-1]
-        if pick not in tids:
-            continue
-        dd = d / f"testid={pick}"
-        # ★ 2026-10-09 修：合并成一个位置后，**"进行中 / 已结束"由桶自己的
-        #   progress.json 决定，不能靠"在哪个目录"来判断**。
-        #   上一版把 --source 的筛选加在"目录"上，于是 --source live 把真正的桶
-        #   整个排除了 → 报告报"找不到数据目录"（真机验证当场抓到）。
-        kind = root_kind
-        pj = dd / "progress.json"
-        if pj.exists():
+    from source_binding import read_binding, table_path, registered_records, registered_directory
+    registered = [r for r in registered_records(data_dir) if r.get("source_binding")
+                  and (r.get("dataset_id") == channel or
+                       (str(r.get("channel")) == channel and
+                        (testid is None or str(r.get("testid")) == str(testid))))]
+    if registered:
+        registered.sort(key=lambda r: str(r.get("collected_at") or ""), reverse=True)
+        rec = registered[0]
+        dd = registered_directory(data_dir, rec)
+        if dd is None:
+            return {"error": "已登记来源目录不可用"}
+        binding = read_binding(dd)
+        if (not binding or binding["dataset_id"] != rec["dataset_id"]
+                or binding["mapping_sha256"] != rec.get("mapping_sha256")):
+            return {"error": "来源绑定与索引不一致"}
+        tid = rec["testid"]
+        from normalized import open_dataset
+        status = open_dataset(dd, table="steps").metadata()["acquisition"]["finished"]
+        kind = "live" if status is False else "official"
+        if source in ("live", "official") and source != kind:
+            return {"error": "来源采集状态不符合筛选条件"}
+        cands = [(dd, kind, tid)]
+    else:
+        cands = []
+        avail: list[int] = []
+        for root, root_kind in ((data_dir / "live", "live"), (data_dir, "official")):
+            d = root / f"channel={channel}"
+            if not d.is_dir():
+                continue
+            tids = sorted(int(x.parts[-1].split("=")[1]) for x in d.glob("testid=*")
+                          if x.parts[-1].split("=")[1].isdigit())
+            if not tids:
+                continue
+            avail += tids
+            pick = testid if testid is not None else tids[-1]
+            if pick not in tids:
+                continue
+            dd = d / f"testid={pick}"
+            # ★ 2026-10-09 修：合并成一个位置后，**"进行中 / 已结束"由桶自己的
+            #   progress.json 决定，不能靠"在哪个目录"来判断**。
+            #   上一版把 --source 的筛选加在"目录"上，于是 --source live 把真正的桶
+            #   整个排除了 → 报告报"找不到数据目录"（真机验证当场抓到）。
+            kind = root_kind
+            pj = dd / "progress.json"
+            if pj.exists():
+                try:
+                    if "finished" in json.loads(pj.read_text(encoding="utf-8-sig")):
+                        kind = ("official" if json.loads(
+                            pj.read_text(encoding="utf-8-sig"))["finished"] else "live")
+                except (OSError, ValueError):
+                    pass
+            cands.append((dd, kind, pick))
+        # 按来源筛的是**候选**（状态），不是目录
+        if source in ("live", "official"):
+            cands = [c for c in cands if c[1] == source]
+        if testid is not None and not cands:
+            return {"error": f"该通道没有 testid={testid}（可选：{sorted(set(avail))}）"}
+        if not cands:
+            return {}
+        # live（进行中的新数据）优先；否则正式
+        dd = next((c[0] for c in cands if c[1] == "live"), cands[0][0])
+        kind = next((c[1] for c in cands if c[0] == dd))
+        tid = next((c[2] for c in cands if c[0] == dd))
+
+        # ★ 2026-10-06：**"是不是还在跑"改从桶里的 progress.json 读**，不再靠"数据在哪个目录"。
+        #   水桶模型下只有一个位置，靠目录已经分不出进行中/已结束了 ——
+        #   而下游要靠它决定"要不要剔除被截断的末圈"（判错就会出现
+        #   "最新比容量骤降"的假象，实测踩过）。老数据集没有这个标记，退回按目录判断。
+        _prog = dd / "progress.json"
+        if _prog.exists():
             try:
-                if "finished" in json.loads(pj.read_text(encoding="utf-8-sig")):
-                    kind = ("official" if json.loads(
-                        pj.read_text(encoding="utf-8-sig"))["finished"] else "live")
+                _pj = json.loads(_prog.read_text(encoding="utf-8-sig"))
+                if "finished" in _pj:
+                    kind = "official" if _pj["finished"] else "live"
             except (OSError, ValueError):
                 pass
-        cands.append((dd, kind, pick))
-    # 按来源筛的是**候选**（状态），不是目录
-    if source in ("live", "official"):
-        cands = [c for c in cands if c[1] == source]
-    if testid is not None and not cands:
-        return {"error": f"该通道没有 testid={testid}（可选：{sorted(set(avail))}）"}
-    if not cands:
-        return {}
-    # live（进行中的新数据）优先；否则正式
-    dd = next((c[0] for c in cands if c[1] == "live"), cands[0][0])
-    kind = next((c[1] for c in cands if c[0] == dd))
-    tid = next((c[2] for c in cands if c[0] == dd))
-
-    # ★ 2026-10-06：**"是不是还在跑"改从桶里的 progress.json 读**，不再靠"数据在哪个目录"。
-    #   水桶模型下只有一个位置，靠目录已经分不出进行中/已结束了 ——
-    #   而下游要靠它决定"要不要剔除被截断的末圈"（判错就会出现
-    #   "最新比容量骤降"的假象，实测踩过）。老数据集没有这个标记，退回按目录判断。
-    _prog = dd / "progress.json"
-    if _prog.exists():
-        try:
-            _pj = json.loads(_prog.read_text(encoding="utf-8-sig"))
-            if "finished" in _pj:
-                kind = "official" if _pj["finished"] else "live"
-        except (OSError, ValueError):
-            pass
 
     try:
-        detail = F.load_analysis_detail(dd / "detail.csv")
+        detail_file = table_path(dd, "points")
+        if detail_file is None or not detail_file.is_file():
+            return {"error": f"测试 {tid} 缺少报告所需的逐点数据；工步指标仍可独立查询"}
+        detail = F.load_analysis_detail(detail_file)
         cs = F.cycles_of_detail(detail, mass_g)
     except (OSError, ValueError) as exc:
-        return {"error": f"测试 {tid} 数据无法用于分析：{exc}"}
-
+        return {"error": f"测试 {tid} 数据无法用于分析：{type(exc).__name__}"}
     # ★ 最新那个测试可能**才刚起、一圈都没跑完**。以前这里取了 tids[-1] 就往下走，
     #   于是出一份全空的报告（图上没有点、表里没有数，却看着像"报告出来了"）。
     #   实测 2026-10-04：10-1 换了新测试 282（0 圈），报告全空。
@@ -142,11 +195,12 @@ def load_cell(data_dir: Path, channel: str, mass_mg: float,
             plat.append(None)
             dis_v.append(None)
             continue
-        dv_v = c["chg_eng"] / c["chg"] - c["dis_eng"] / c["dis"]
-        dvs.append(dv_v * 1000.0)
-        # 平均放电电压（能量平均电压口径 = 放电比能量 ÷ 放电比容量），协会报告 3.4 节口径
-        dis_v.append(c["dis_eng"] / c["dis"])
-        # 平台容量占比：该圈放电容量中电压低于 0.10 V 的份额（按体系文档口径）
+        chg_v = c["chg_eng"] / c["chg"] if c.get("chg_eng") is not None else None
+        discharge_v = c["dis_eng"] / c["dis"] if c.get("dis_eng") is not None else None
+        dvs.append((chg_v - discharge_v) * 1000.0
+                   if chg_v is not None and discharge_v is not None else None)
+        dis_v.append(discharge_v)
+        # 平台占比仅依赖电压/容量，不因缺能量而一起降级。
         plat.append(plat_by_cycle.get(c["cycle"]))
     plat_vals = [v for v in plat if v is not None]
 
@@ -304,6 +358,7 @@ def load_cell(data_dir: Path, channel: str, mass_mg: float,
     }
 
 
+
 def platform_share_by_cycle(detail: list[dict], threshold_v: float) -> dict[int, float | None]:
     """**所有圈**的平台容量占比 {圈号: 份额(0~1)} —— 一次遍历算完。
 
@@ -364,11 +419,13 @@ def platform_share_of_cycle(dd: Path, cycle_no: int, threshold_v: float) -> floa
     ⚠ 它得读**整份** detail.csv 才算得出**一圈** —— 要好几圈就用
       `platform_share_by_cycle()`（一次遍历），**别在循环里调这个**。
     """
-    detail_path = dd / "detail.csv"
-    if not detail_path.exists():
+    from source_binding import table_path
+    detail_path = table_path(dd, "points")
+    if detail_path is None or not detail_path.exists():
         return None
     rows = F.load_analysis_detail(detail_path)
     return platform_share_by_cycle(rows, threshold_v).get(cycle_no)
+
 
 
 def _ee_vs_ce(ee_vals: list, ce_eff: list) -> str | None:

@@ -29,10 +29,11 @@ def value(row: dict, field: str, default=None):
 def load_measurements(path: str | Path, table: str, **kwargs) -> list[dict]:
     """既有按文件取数的调用约定；返回标准行，解析错误交给调用方处理。"""
     from normalized import open_dataset
+    from source_binding import read_binding
     path = Path(path)
     if not path.is_file():
         raise FileNotFoundError(path)
-    if not (path.parent.name.startswith("testid=") and path.parent.parent.name.startswith("channel=")):
+    if not read_binding(path.parent) and not (path.parent.name.startswith("testid=") and path.parent.parent.name.startswith("channel=")):
         # 独立文件的只读分析身份；业务数据集仍由调用方传入稳定 dataset_id。
         kwargs.setdefault("dataset_id", f"file:{path.resolve()}")
     ds = open_dataset(path.parent, table=table, **kwargs)
@@ -41,6 +42,8 @@ def load_measurements(path: str | Path, table: str, **kwargs) -> list[dict]:
         raise ContractError(f"{path.name}: 映射未将该文件声明为 {table}")
     if ds.kind != "cycler":
         raise ContractError(f"充放电分析不能处理 {ds.kind} 数据")
+    from analysis_profile import require_profile
+    require_profile(ds.source.mapping)
     rows = list(ds.iter_table(table))
     require_capacity(rows, table)
     return rows
@@ -52,3 +55,18 @@ def require_capacity(rows: list[dict], table: str = "steps") -> None:
     active = {"cc", "cv", "cccv", "pcccv", "cp", "cr", "pulse", "dc", "dv", "cccd", "dp", "dr"}
     if any(row["kind"] in active and row["capacity_ah"] is None for row in rows):
         raise ContractError(f"{table}: 缺少 capacity_ah，无法进行容量分析")
+
+
+def capabilities(rows: list[dict]) -> dict:
+    """内部能力说明，不扩展严格的公共 MCP meta。按活动行检查缺失覆盖。"""
+    active = [r for r in rows if value(r, "kind") in {
+        "cc", "cv", "cccv", "pcccv", "cp", "cr", "pulse", "dc", "dv", "cccd", "dp", "dr"}]
+    result = {}
+    for name, fields in {"capacity": ("capacity_ah",),
+                         "energy": ("energy_wh",),
+                         "energy_efficiency": ("capacity_ah", "energy_wh")}.items():
+        missing = sum(any(value(row, f) is None for f in fields) for row in active)
+        result[name] = {"status": "unavailable" if not active or missing == len(active)
+                        else "partial" if missing else "available",
+                        "missing_rows": missing, "active_rows": len(active)}
+    return result

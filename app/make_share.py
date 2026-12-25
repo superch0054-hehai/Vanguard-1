@@ -559,7 +559,10 @@ def backfill_curve(ddir: Path) -> list[dict]:
 
 def load_steps(ddir: Path) -> list[dict[str, Any]]:
     """读 `steps.csv`（几百~几千行，很便宜）。"""
-    p = ddir / "steps.csv"
+    from source_binding import table_path
+    p = table_path(ddir, "steps")
+    if p is None:
+        return []
     if not p.exists():
         return []
     from figures import load_analysis_steps

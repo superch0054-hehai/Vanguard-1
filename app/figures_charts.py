@@ -148,14 +148,15 @@ def chart_avgv(title: str, cells: list[dict]) -> _spec.ChartSpec:
         color = cmp_color(cell.get("label", ""), i, cell.get("role"))
         lab = cell["label"]
         fig.add_left([c["cycle"] for c in cell["cs"]],
-                     [(c["chg_eng"] / c["chg"]) if c.get("chg") else None
+                     [(c["chg_eng"] / c["chg"]) if c.get("chg") and c.get("chg_eng") is not None else None
                       for c in cell["cs"]],
                      f"{lab} 充电", color=color)
         fig.add_left([c["cycle"] for c in cell["cs"]],
-                     [(c["dis_eng"] / c["dis"]) if c.get("dis") else None
+                     [(c["dis_eng"] / c["dis"]) if c.get("dis") and c.get("dis_eng") is not None else None
                       for c in cell["cs"]],
                      f"{lab} 放电", color=color)
     return fig
+
 
 def chart_dqdv(title: str, cells: list[dict],
                y_label: str = "dQ/dV (mAh V⁻¹)") -> _spec.ChartSpec:

@@ -19,13 +19,14 @@ def cycles_of(steps: list[dict], mass_g: float | None = None) -> list[dict]:
         for r in blk:
             st = _steptype(r)
             cap = float(measurement_value(r, "capacity_ah") or 0) * CAP_TO_MAH
-            eng = float(measurement_value(r, "energy_wh") or 0) * CAP_TO_MAH
+            raw_energy = measurement_value(r, "energy_wh")
+            eng = float(raw_energy) * CAP_TO_MAH if raw_energy is not None else None
             if st in CHARGING_STEPTYPES:
                 c += cap
-                eng_c += eng
+                eng_c = eng_c + eng if eng_c is not None and eng is not None else None
             elif st in DISCHARGING_STEPTYPES:
                 d += cap
-                eng_d += eng
+                eng_d = eng_d + eng if eng_d is not None and eng is not None else None
                 v = float(measurement_value(r, "dcir_mohm") or 0)
                 if v > 0:
                     dcir = v
@@ -33,7 +34,7 @@ def cycles_of(steps: list[dict], mass_g: float | None = None) -> list[dict]:
             first_dis = d
         rec = dict(cycle=i, chg=c, dis=d,
                    ce=ce_pct(c, d),
-                   ee=(eng_d / eng_c * 100) if eng_c else None,
+                   ee=(eng_d / eng_c * 100) if eng_c and eng_d is not None else None,
                    retention=(d / first_dis * 100) if first_dis else None,
                    dcir_mohm=dcir,
                    # 平均电压图的原料（mWh ÷ mAh = V）；加了新键，旧消费方不受影响
@@ -43,6 +44,7 @@ def cycles_of(steps: list[dict], mass_g: float | None = None) -> list[dict]:
             rec["chg_sp"] = c / mass_g
         out.append(rec)
     return out
+
 
 
 def load_steps(path: Path) -> list[dict]:
@@ -305,9 +307,10 @@ def cycles_of_detail(detail_rows: list[dict],
                 continue
         try:
             cap = float(measurement_value(r, "capacity_ah") or 0)
-            eng = float(measurement_value(r, "energy_wh") or 0)
-        except ValueError:
-            cap = eng = 0.0
+            energy = measurement_value(r, "energy_wh")
+            eng = float(energy) if energy is not None else None
+        except (ValueError, TypeError) as exc:
+            raise ValueError("非法容量或能量，不能作为零参与分析") from exc
         # 文件本就按时间序排列，直接覆盖 = 留下末条。
         # 键用**重算后的圈号**而不是 cycleid：两个物理圈共用一个 cycleid 时，
         # 按 cycleid 做键会让后一圈的末条盖掉前一圈的（那一圈容量就少算了）。
@@ -330,10 +333,10 @@ def cycles_of_detail(detail_rows: list[dict],
                                         "chg_eng": 0.0, "dis_eng": 0.0})
         if chg:
             pc["chg"] += e["cap"]
-            pc["chg_eng"] += e["eng"]
+            pc["chg_eng"] = pc["chg_eng"] + e["eng"] if pc["chg_eng"] is not None and e["eng"] is not None else None
         if dis:
             pc["dis"] += e["cap"]
-            pc["dis_eng"] += e["eng"]
+            pc["dis_eng"] = pc["dis_eng"] + e["eng"] if pc["dis_eng"] is not None and e["eng"] is not None else None
 
     out: list[dict] = []
     first_dis = None
@@ -347,17 +350,18 @@ def cycles_of_detail(detail_rows: list[dict],
               if curr_by_cycle.get(cyc) else 0.0)
         rec = dict(cycle=cyc, chg=c, dis=d,
                    ce=ce_pct(c, d),
-                   ee=(pc["dis_eng"] / pc["chg_eng"] * 100) if pc["chg_eng"] else None,
+                   ee=(pc["dis_eng"] / pc["chg_eng"] * 100) if pc["chg_eng"] and pc["dis_eng"] is not None else None,
                    retention=(d / first_dis * 100) if first_dis else None,
                    dcir_mohm=None,
-                   chg_eng=pc["chg_eng"] * CAP_TO_MAH,
-                   dis_eng=pc["dis_eng"] * CAP_TO_MAH,
+                   chg_eng=pc["chg_eng"] * CAP_TO_MAH if pc["chg_eng"] is not None else None,
+                   dis_eng=pc["dis_eng"] * CAP_TO_MAH if pc["dis_eng"] is not None else None,
                    ma=ma)
         if mass_g:
             rec["dis_sp"] = d / mass_g
             rec["chg_sp"] = c / mass_g
         out.append(rec)
     return out
+
 
 
 def rates_from_cs(cs: list[dict],

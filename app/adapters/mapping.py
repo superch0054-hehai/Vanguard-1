@@ -17,6 +17,7 @@ from pathlib import Path
 import re
 from typing import Any, Iterator
 
+from data_paths import source_file
 from adapters.base import UnsupportedTable
 from measurement_contract import ContractError, KINDS, SCHEMA_VERSION, STEP_KINDS, TABLES, validate_row
 
@@ -98,6 +99,11 @@ class Mapping:
                     if TABLES[table][target].required and not (table == "steps" and target == "step_index")}
         if self.definition["kind"] == "cycler" and self.definition["cycle_rule"] == "source":
             required.add(self.definition["tables"][table]["columns"]["source_cycle"]["source"])
+        spec = self.definition["tables"][table]
+        consumed = {r["source"] for r in spec["columns"].values()} | set(spec.get("extras", {}))
+        unknown = {self.definition["vendor"] + "." + h for h in set(header) - consumed}
+        if unknown & {r["name"] for r in spec.get("extras", {}).values()}:
+            raise ContractError("aux 扩展名称与未知来源列冲突")
         if not required <= set(header):
             raise ContractError(f"{table}: 缺少来源列 {required - set(header)}")
 
@@ -164,6 +170,8 @@ def _validate_mapping(data: dict[str, Any]) -> None:
     kind = data.get("kind")
     if not isinstance(kind, str) or kind not in KINDS:
         raise ContractError(f"不受支持的数据种类 {kind!r}")
+    from analysis_profile import profile_spec
+    profile_spec(data.get("analysis_profile"), required=False)
     source_timezone(data.get("timezone"))
     try:
         codecs.lookup(data.get("encoding", "utf-8-sig"))
@@ -307,6 +315,7 @@ class MappingAdapter:
         encoding = self.mapping.definition.get("encoding", "utf-8-sig")
         if hasattr(self, "_captured"):
             return io.StringIO(self._captured[path].decode(encoding), newline="")
+        path = source_file(self.root, path.name)
         return path.open("r", encoding=encoding, newline="")
 
     def _validate_header(self, table: str, header: list[str] | None) -> None:

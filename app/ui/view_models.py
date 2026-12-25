@@ -171,7 +171,9 @@ def _cycle_count(rec: dict) -> int:
 
 
 def retention_note(soh) -> str:
-    """保持率的界面提示：首圈差异 / 大于 100% 先看曲线。"""
+    """保持率的界面提示：历史缓存 / 首圈差异 / 大于 100%。"""
+    if isinstance(soh, dict) and soh.get("data_status") == "cached":
+        return str(soh.get("data_status_note") or "历史缓存，非本次计算")
     if not isinstance(soh, dict) or not soh.get("available"):
         return ""
     try:

@@ -15,6 +15,7 @@ from adapters.base import SourceAdapter, UnsupportedTable
 from adapters.mapping import Mapping
 from adapters.registry import AdapterRegistry
 import data_quality
+from data_paths import source_file
 from measurement_contract import ContractError, SCHEMA_VERSION, TABLES, describe_schema, validate_row
 import probe
 
@@ -63,6 +64,10 @@ class NormalizedDataset:
         self.kind = source.kind
         self._files = source.source_files()
         self._watched = {**self._files, "progress": source.root / "progress.json"}
+        if (source.root / "source.json").exists():
+            self._watched["binding"] = source.root / "source.json"
+        for path in self._watched.values():
+            source_file(source.root, path.name)
         self._signatures = {name: _signature(path) for name, path in self._watched.items()}
         self._hashes = {name: data_quality.hash_file(path) or None for name, path in self._watched.items()}
         self._assert_snapshot()
@@ -156,7 +161,9 @@ class NormalizedDataset:
         # 新威保留与 data_quality 同一套组合内容版本。
         if self.source.adapter_id == "neware_csv":
             content = data_quality.content_digest(self._hashes.get("points"), self._hashes.get("steps"))
-        recipe = {"schema_version": SCHEMA_VERSION, "adapter": self.source.adapter_id,
+        from analysis_profile import profile_spec
+        configuration = profile_spec(mapping.definition.get("analysis_profile"), required=False)
+        recipe = {"analysis_configuration_v1": configuration, "schema_version": SCHEMA_VERSION, "adapter": self.source.adapter_id,
                   "adapter_version": self.source.adapter_version, "mapping_id": mapping.id,
                   "mapping_version": mapping.definition["version"], "mapping_sha256": mapping.sha256,
                   "normalizer_version": NORMALIZER_VERSION,
@@ -181,6 +188,24 @@ class NormalizedDataset:
                 "analysis_profile": mapping.definition.get("analysis_profile"),
                 "tables": tables, "notes": list(self._notes)}
 
+    def analyze(self, requested, *, table="steps", mode="absolute") -> dict:
+        """Explicit v2 result envelope; never added to legacy MCP meta."""
+        from analysis_v2 import analyze
+        self._assert_snapshot()
+        result = analyze(self, requested, table=table, mode=mode)
+        self._assert_snapshot()
+        return result
+
+    def coverage(self) -> dict:
+        from source_coverage import source_coverage
+        self._assert_snapshot()
+        result = source_coverage(self.source.root, getattr(self.source, "coverage_mapping", self.source.mapping))
+        result["dataset_id"] = self._identity["dataset_id"]
+        result["read_scope"] = list(self._files)
+        result["provenance"] = self.metadata()["provenance"]
+        self._assert_snapshot()
+        return result
+
     def quality(self) -> dict[str, Any]:
         self._assert_snapshot()
         q = data_quality.read_quality(self.source.root)
@@ -191,6 +216,8 @@ class NormalizedDataset:
         source = q.get("source")
         if not isinstance(source, dict):
             status = "unverified"
+        elif self.source.adapter_id == "neware_csv" and set(self._files) != {"points", "steps"}:
+            status = "scope_mismatch"
         elif any(source.get(k) != v for k, v in expected.items()) or q.get("checks_version") != data_quality.checks_version():
             status = "stale"
         else:
@@ -203,6 +230,20 @@ def open_dataset(root: str | Path, *, mapping: Mapping | str | Path | None = Non
                  subjects: dict[str, str | None] | None = None,
                  table: str | None = None) -> NormalizedDataset:
     """通用入口；自动探测存在歧义时拒绝，支持显式 mapping。"""
+    from source_binding import read_binding
+    binding = read_binding(Path(root))
+    if binding:
+        selected = Mapping.from_dict(binding["mapping"])
+        if mapping is not None:
+            explicit = (registry or AdapterRegistry()).load_mapping(mapping)
+            if explicit.sha256 != selected.sha256:
+                raise ContractError("显式映射与已登记来源绑定不一致")
+        if dataset_id is not None and dataset_id != binding["dataset_id"]:
+            raise ContractError("数据集身份与来源绑定不一致")
+        mapping, dataset_id = selected, binding["dataset_id"]
+        if subjects is not None and any(binding["subjects"].get(k) != v for k, v in subjects.items()):
+            raise ContractError("样品绑定变更必须显式迁移")
+        subjects = binding["subjects"]
     source = (registry or AdapterRegistry()).resolve(Path(root), mapping, table=table)
     return NormalizedDataset(source, dataset_id=dataset_id, subjects=subjects)
 
@@ -223,6 +264,9 @@ def main(argv=None) -> int:
     parser.add_argument("--mapping")
     parser.add_argument("--dataset-id")
     parser.add_argument("--table", default="points")
+    parser.add_argument("--coverage", action="store_true", help="完整来源覆盖报告（额外扫描全部文件）")
+    parser.add_argument("--analyze", nargs="+", help="v2 按请求分析指标")
+    parser.add_argument("--mode", choices=["absolute", "legacy"], default="absolute")
     parser.add_argument("--limit", type=int, default=5)
     args = parser.parse_args(argv)
     if args.schema:
@@ -233,6 +277,12 @@ def main(argv=None) -> int:
     try:
         from itertools import islice
         ds = open_dataset(args.bucket, mapping=args.mapping, dataset_id=args.dataset_id)
+        if args.coverage:
+            print(json.dumps(ds.coverage(), ensure_ascii=False, indent=2))
+            return 0
+        if args.analyze:
+            print(json.dumps(ds.analyze(args.analyze, table=args.table, mode=args.mode), ensure_ascii=False, indent=2))
+            return 0
         rows = list(islice(ds.iter_table(args.table), args.limit))
         print(json.dumps({"meta": ds.metadata(), "quality": ds.quality(), "preview": rows,
                           "preview_limit": args.limit}, ensure_ascii=False, indent=2))

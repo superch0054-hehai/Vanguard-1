@@ -68,6 +68,7 @@ SEMANTIC_RULES = (
 _INSTRUMENT_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*$")
 _CHANNEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
 _TESTID_RE = re.compile(r"^\d+$")
+_SOURCE_RUN_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
 # 新威通道必须是完整四段：devtype-devid-subdevid-chlid（短名 10-1 只用于展示）。
 _NEWARE_CHANNEL_RE = re.compile(r"^\d+-\d+-\d+-\d+$")
 
@@ -113,7 +114,7 @@ def parse_dataset_id(value: Any) -> dict[str, str] | None:
         return None
     if not _CHANNEL_RE.fullmatch(channel):
         return None
-    if not _TESTID_RE.fullmatch(testid):
+    if not (_TESTID_RE if _is_neware_instrument(instrument_id) else _SOURCE_RUN_RE).fullmatch(testid):
         return None
     if _is_neware_instrument(instrument_id) and not _NEWARE_CHANNEL_RE.fullmatch(channel):
         return None
@@ -199,6 +200,13 @@ def dataset_id_for_record(rec: dict[str, Any],
     记录不完整、找不到 instrument、或拼出来不符合契约时返回 ""。
     """
     if not isinstance(rec, dict):
+        return ""
+    if rec.get("source_binding"):
+        parsed = parse_dataset_id(rec.get("dataset_id"))
+        if (parsed and parsed["instrument_id"] == rec.get("instrument_id")
+                and parsed["channel"] == str(rec.get("channel"))
+                and parsed["testid"] == str(rec.get("testid"))):
+            return rec["dataset_id"]
         return ""
     channel, testid = rec.get("channel"), rec.get("testid")
     if not _text(channel) or not _text(testid):

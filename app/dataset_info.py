@@ -4,6 +4,8 @@
 本模块不 import console（console 以 __main__ 运行会被重复导入成两份）。
 """
 from __future__ import annotations
+from data_paths import contained_path
+
 
 import html
 import json
@@ -79,6 +81,10 @@ def find_dataset_dirs(root: Path, rec: dict) -> Path | None:
     if chan and tid:
         cands.append(root / f"channel={chan}" / f"testid={tid}")
     for c in cands:
+        try:
+            contained_path(root, c)
+        except (ValueError, OSError, RuntimeError):
+            continue
         if c and c.is_dir():
             return c
     return None
@@ -144,7 +150,7 @@ def _bucket_dir(root: Path, channel: str, testid: str) -> Path | None:
     """桶目录：先 live 后正式（`channel=<全名>/testid=<编号>`）。"""
     for base in (root / "live", root):
         d = base / f"channel={channel}" / f"testid={testid}"
-        if d.is_dir():
+        if d.resolve().is_relative_to(root.resolve()) and d.is_dir():
             return d
     return None
 
@@ -189,8 +195,11 @@ def query_datasets(root: Path, *, instrument=None, channel=None, testid=None,
         try:
             tid_filter = str(int(s))
         except ValueError:
-            return _query_error("invalid_argument",
-                                f"testid 必须是整数：{s!r}", raw_filters)
+            known = any(r.get("source_binding") and str(r.get("testid")) == s
+                        for r in load_manifest(root))
+            if not known:
+                return _query_error("invalid_argument", f"testid 必须是整数或已登记来源运行号：{s!r}", raw_filters)
+            tid_filter = s
 
     try:
         limit_n = QUERY_LIMIT_DEFAULT if limit is None else int(limit)
@@ -222,6 +231,9 @@ def query_datasets(root: Path, *, instrument=None, channel=None, testid=None,
         return _query_error("data_corrupt", "manifest.jsonl 读取失败", raw_filters)
 
     def _instrument_of(rec: dict) -> str:
+        if rec.get("source_binding"):
+            parsed = data_contract.parse_dataset_id(data_contract.dataset_id_for_record(rec))
+            return parsed["instrument_id"] if parsed else ""
         return data_contract.instrument_for_channel(
             rec.get("channel"), devices=devices,
             devtype=rec.get("devtype"), devid=rec.get("devid"))
@@ -334,8 +346,7 @@ def resolve_dataset(root: Path, dataset_id) -> tuple[dict | None, Path | None]:
         recs = []
 
     rec = next((r for r in recs
-                if str(r.get("channel") or "") == channel
-                and str(r.get("testid") or "").strip() == testid), None)
+                if data_contract.dataset_id_for_record(r, devices=devices) == dataset_id), None)
 
     if rec is not None:
         derived = data_contract.dataset_id_for_record(rec, devices=devices)
@@ -411,6 +422,9 @@ def resolve_soh(root: Path, rec: dict) -> dict:
     （make_share.py 已经踩过这个坑并改成现算；这里必须保持一致，
       否则同一个数据集在共享目录里显示 576、在控制台显示 575。）
     """
+    if rec.get("source_binding"):
+        from soh_view import display_soh
+        return display_soh(root, rec)
     ddir = find_dataset_dirs(root, rec)
     if ddir:
         sp = ddir / "steps.csv"

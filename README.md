@@ -87,4 +87,6 @@ ssh ty1200 'cd ~/batterylab && bash scripts/dh_service.sh restart'
 - [`docs/多源数据统一契约.md`](docs/多源数据统一契约.md)
 - 当前消费者接入边界见 [`docs/统一读取接口消费者迁移验收.md`](docs/统一读取接口消费者迁移验收.md)（历史验收快照）。
 
+来源登记、适配器绑定、旧接口兼容和失败降级见 [来源绑定交付](docs/来源登记与适配器绑定交付.md)；目录读取边界的独立安全修订见 [安全修复交付记录](docs/安全修复交付记录.md)。
+
 规则检查：`tests/selftest_repo_rules.py`（Python 3.11、LF、无内联 style、红线静态检查）；交付包检查：`python scripts/check_delivery.py <包>`。

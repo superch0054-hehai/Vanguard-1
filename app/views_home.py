@@ -10,7 +10,7 @@ from urllib.parse import quote
 import paths
 import data_contract
 import dataset_access
-from soh_view import display_soh
+from soh_view import display_soh, display_note
 from figures import MASS_G, ce_never_healthy, cycles_of, sp_implausible
 from neware_client import STEPTYPE_NAMES
 from dataset_info import (
@@ -84,7 +84,7 @@ def render_home(root: Path, share_dir: Path | None, msg: str = "") -> bytes:
             "<tr>"
             f"<td>{chan}</td>"
             f"<td>{tid}</td>"
-            f"<td><code>{esc(r.get('barcode') or '（空）')}</code></td>"
+            f"<td><code>{esc(r.get('barcode') or '（空）')}</code> {esc(display_note(soh))}</td>"
             f"<td>{esc(soh.get('cycle_count', '—'))}</td>"
             f"<td>{ret_cell}</td>"
             f"<td>{esc(r.get('detail_count', 0))}</td>"

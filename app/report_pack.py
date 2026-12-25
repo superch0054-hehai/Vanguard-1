@@ -41,7 +41,7 @@ from report_pack_stats import (
     rate_step_stats, verdict_for,
 )
 from report_pack_cells import (
-    _ee_vs_ce, cell_first, cell_last, first_cycle, load_cell,
+    _ee_vs_ce, cell_first, cell_last, first_cycle, load_cell, load_cell_v2,
     platform_share_by_cycle, platform_share_of_cycle,
 )
 from report_pack_blocks import build_block_data

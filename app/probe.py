@@ -482,13 +482,13 @@ def _aggregate_cycles(steps: list[dict[str, Any]]) -> list[dict[str, Any]]:
         for row in rows:
             st = _steptype(row)
             cap = _as_float(measurement_value(row, "capacity_ah"), 0.0) or 0.0
-            eng = _as_float(measurement_value(row, "energy_wh"), 0.0) or 0.0
+            eng = _as_float(measurement_value(row, "energy_wh"))
             if st in CHARGING_STEPTYPES:
                 chg_cap += cap
-                chg_eng += eng
+                chg_eng = chg_eng + eng if chg_eng is not None and eng is not None else None
             elif st in DISCHARGING_STEPTYPES:
                 dis_cap += cap
-                dis_eng += eng
+                dis_eng = dis_eng + eng if dis_eng is not None and eng is not None else None
                 d = _as_float(measurement_value(row, "dcir_mohm"))
                 if d is not None and d > 0:
                     dcir = d
@@ -609,7 +609,7 @@ def soh_preview(steps: list[dict[str, Any]], finished: bool | None = None) -> di
         return round(v, 2) if v is not None else None
 
     def _ee(c: dict[str, Any]) -> float | None:
-        return round(c["dis_eng"] / c["charge_eng"] * 100, 2) if c["charge_eng"] else None
+        return round(c["dis_eng"] / c["charge_eng"] * 100, 2) if c["charge_eng"] and c["dis_eng"] is not None else None
 
     # ★ 曲线里的 `dis_cap` **始终是原始容量**（不做归一）——「第 1 圈是不是化成」的判据
     #   （`first_cycle_outlier_ratio`）吃的就是它，归一化会把那条判据弄瞎。

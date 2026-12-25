@@ -28,6 +28,7 @@ from adapters.mapping import Mapping
 from adapters.registry import AdapterRegistry
 from measurement_contract import ContractError
 
+from data_paths import source_file
 import data_contract
 import dataset_info
 
@@ -101,6 +102,14 @@ def resolve_run(root: Path, dataset_id) -> Run | None:
                          if isinstance(rec, dict) else ""),
     )
     object.__setattr__(run, "_bucket_dir", Path(ddir))
+    if isinstance(rec, dict) and rec.get("source_binding"):
+        from source_binding import read_binding
+        binding = read_binding(Path(ddir))
+        if (not binding or binding["dataset_id"] != run.dataset_id
+                or binding["mapping_sha256"] != rec.get("mapping_sha256")):
+            raise DatasetAccessError("data_corrupt", "source_binding_mismatch")
+    if isinstance(rec, dict) and rec.get("source_binding"):
+        object.__setattr__(run, "_source_mapping_sha256", rec["mapping_sha256"])
     return run
 
 
@@ -141,6 +150,14 @@ def resolve_run_for_record(root: Path, rec) -> Run | None:
         dataset_version=data_contract.dataset_version(rec),
     )
     object.__setattr__(run, "_bucket_dir", Path(ddir))
+    if isinstance(rec, dict) and rec.get("source_binding"):
+        from source_binding import read_binding
+        binding = read_binding(Path(ddir))
+        if (not binding or binding["dataset_id"] != run.dataset_id
+                or binding["mapping_sha256"] != rec.get("mapping_sha256")):
+            raise DatasetAccessError("data_corrupt", "source_binding_mismatch")
+    if isinstance(rec, dict) and rec.get("source_binding"):
+        object.__setattr__(run, "_source_mapping_sha256", rec["mapping_sha256"])
     return run
 
 
@@ -170,6 +187,8 @@ class DatasetSnapshot:
             mapping = getattr(self, "_mapping", None)
             if mapping is None:
                 mapping = AdapterRegistry().load_mapping("neware_bts")
+            from analysis_profile import require_profile
+            require_profile(mapping)
             source = AdapterRegistry().from_capture(mapping, {"steps": self.steps_bytes})
             rows = list(source.iter_table("steps"))
             assign_step_cycles(rows, mapping)
@@ -363,13 +382,28 @@ def open_snapshot(run: Run, *, mapping: Mapping | str | Path | None = None) -> D
     if bucket is None:
         raise DatasetAccessError("data_unavailable", "数据集暂时无法读取（no_bucket）")
     try:
-        selected = AdapterRegistry().load_mapping(mapping if mapping is not None else "neware_bts")
+        from source_binding import read_binding
+        binding = read_binding(Path(bucket))
+        if binding and binding["dataset_id"] != run.dataset_id:
+            raise ContractError("source_binding_mismatch")
+        default = Mapping.from_dict(binding["mapping"]) if binding else "neware_bts"
+        selected = AdapterRegistry().load_mapping(mapping if mapping is not None else default)
+        if binding and selected.sha256 != binding["mapping_sha256"]:
+            raise ContractError("source_binding_mismatch")
+        expected = getattr(run, "_source_mapping_sha256", None)
+        if expected and (not binding or binding["mapping_sha256"] != expected):
+            raise ContractError("source_binding_changed")
         if selected.definition["kind"] != "cycler" or "steps" not in selected.definition["tables"]:
             raise ContractError("工步快照需要 cycler.steps 映射")
     except (ValueError, TypeError, OSError) as exc:
         raise DatasetAccessError("data_corrupt", type(exc).__name__) from exc
     bucket = Path(bucket)
     lock_path = bucket / "collector.lock"
+    try:
+        source_file(bucket, selected.definition["tables"]["steps"]["file"])
+        source_file(bucket, "progress.json")
+    except (ValueError, OSError, RuntimeError) as exc:
+        raise DatasetAccessError("data_unavailable", "source_path_rejected") from exc
     own, stat_key = _acquire_lock(lock_path)
     window_start = time.perf_counter()
     try:
@@ -383,7 +417,7 @@ def open_snapshot(run: Run, *, mapping: Mapping | str | Path | None = None) -> D
     if steps_raw is None:
         raise DatasetAccessError("no_steps", "数据集还没有工步层数据")
     steps_sha256 = _sha256_hex(steps_raw)
-    steps = (_parse_steps_bytes(steps_raw) if mapping is None
+    steps = (_parse_steps_bytes(steps_raw) if mapping is None and binding is None
              else _parse_steps_bytes(steps_raw, selected))
     if not steps:
         raise DatasetAccessError("no_steps", "数据集还没有工步层数据")
@@ -410,7 +444,7 @@ def open_snapshot(run: Run, *, mapping: Mapping | str | Path | None = None) -> D
 def snapshot_metrics(snapshot: DatasetSnapshot) -> dict:
     """只吃快照，原样调用 probe.soh_preview / cycle_series（同一 rows/finished）。"""
     import probe
-    from analysis_data import require_capacity
+    from analysis_data import require_capacity, capabilities
     try:
         require_capacity(snapshot.canonical_steps)
         soh = probe.soh_preview(snapshot.canonical_steps, finished=snapshot.finished)
@@ -418,6 +452,7 @@ def snapshot_metrics(snapshot: DatasetSnapshot) -> dict:
     except (OSError, ValueError, TypeError) as exc:
         raise DatasetAccessError("data_corrupt", type(exc).__name__) from exc
     return {
+        "capabilities": capabilities(snapshot.canonical_steps),
         "soh": soh,
         "series": series,
         "finished": snapshot.finished,

@@ -64,13 +64,19 @@ class AdapterRegistry:
                                           "tables": {"steps": candidate.definition["tables"]["steps"]}})
             return candidate
 
+        def create(candidate):
+            adapter = self._create(root, select(candidate))
+            if isinstance(adapter, MappingAdapter):
+                adapter.coverage_mapping = candidate
+            return adapter
+
         if mapping is not None:
-            return self._create(root, select(self.load_mapping(mapping)))
+            return create(self.load_mapping(mapping))
         candidates = []
         for path in sorted(self.mapping_dir.glob("*.json")):
             candidate = Mapping.load(path)  # 坏配置不可当作“未找到”忽略。
             try:
-                candidates.append(self._create(root, select(candidate)))
+                candidates.append(create(candidate))
             except (ContractError, UnicodeError):
                 continue
         if len(candidates) != 1:

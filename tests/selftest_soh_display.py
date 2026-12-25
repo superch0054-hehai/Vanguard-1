@@ -798,7 +798,8 @@ def test_soh_view_direct(c: Checker) -> None:
             "available": True, "cycle_count": 38, "capacity_retention_pct": 95.8}
         rec_nodir = make_rec(CH1, "21", soh=cached_fallback)
         got = display(root, rec_nodir)
-        c.ok(got == cached_fallback,
+        c.ok(all(got.get(k) == v for k, v in cached_fallback.items())
+             and got.get("data_status") == "cached",
              "display_soh 无目录回退 rec['soh']")
         got_non = display(root, make_rec(CH1, "22", soh="bad"))
         c.ok(got_non == {}, "display_soh 缓存非 dict → {}", repr(got_non))
@@ -842,7 +843,8 @@ def test_soh_view_direct(c: Checker) -> None:
         with patch_attr(dataset_access, "open_snapshot",
                         lambda _run: (_ for _ in ()).throw(RuntimeError("boom"))):
             got5 = display(root, rec4)
-        c.ok(got5 == rec4["soh"],
+        c.ok(all(got5.get(k) == v for k, v in rec4["soh"].items())
+             and got5.get("data_status") == "cached",
              "display_soh 任意异常回退缓存不抛错", str(got5)[:120])
 
         # 缓存命中不重复调用 snapshot_metrics/open_snapshot

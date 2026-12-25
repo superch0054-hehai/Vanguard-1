@@ -347,7 +347,12 @@ class Handler(BaseHTTPRequestHandler):
             self._send(not_found_page, 404)
             return
         ddir = find_dataset_dirs(self.data_dir, rec)
-        sp = (ddir / "steps.csv") if ddir else None
+        from source_binding import table_path
+        try:
+            sp = table_path(ddir, "steps") if ddir else None
+        except (ValueError, OSError):
+            self._send(corrupt_page, 500)
+            return
         if not sp or not sp.exists():
             self._send(no_steps_file_page, 404)
             return

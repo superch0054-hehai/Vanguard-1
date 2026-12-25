@@ -94,12 +94,17 @@ def datasets(root: Path) -> list[dict]:
     点进来只会是一屏空图，不如不列（数据页仍然会列出它们，那是另一件事）。
     """
     from dataset_info import find_dataset_dirs, load_manifest
+    from source_binding import table_path
 
     out = []
     for rec in load_manifest(Path(root)):
         ddir = find_dataset_dirs(Path(root), rec)
-        if ddir and (ddir / "steps.csv").exists():
-            out.append(rec)
+        try:
+            steps = table_path(ddir, "steps") if ddir else None
+            if steps and steps.exists():
+                out.append(rec)
+        except (ValueError, OSError):
+            continue
     out.sort(key=lambda r: (
         _short(r.get("channel")),
         -int(str(r.get("testid"))) if str(r.get("testid") or "").isdigit() else 0,

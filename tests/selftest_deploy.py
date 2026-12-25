@@ -148,7 +148,8 @@ class Sandbox:
                      "figures_mpl", "report_pack", "report_pack_spec", "report_pack_context",
                      "report_pack_stats", "report_pack_cells", "report_pack_blocks",
                      "report_build", "paths",
-                     "analysis_data", "measurement_contract", "normalized", "data_contract",
+                     "analysis_profile", "analysis_v2", "source_coverage",
+                     "source_binding", "data_paths", "analysis_data", "measurement_contract", "normalized", "data_contract",
                      "data_quality", "validate"):
             _write(p / f"app/{name}.py", f"# {name}\n")
         _write(p / "tests/_bootstrap.py", "# bootstrap\n")
@@ -213,7 +214,8 @@ class Sandbox:
                      "figures_mpl", "report_pack", "report_pack_spec", "report_pack_context",
                      "report_pack_stats", "report_pack_cells", "report_pack_blocks",
                      "report_build", "paths",
-                     "analysis_data", "measurement_contract", "normalized", "data_contract",
+                     "analysis_profile", "analysis_v2", "source_coverage",
+                     "source_binding", "data_paths", "analysis_data", "measurement_contract", "normalized", "data_contract",
                      "data_quality", "validate"):
             self._copy_to_remote(f"app/{name}.py", f"{share}/报告工具/{name}.py")
         for name in ("__init__", "base", "mapping", "neware_csv", "registry"):

@@ -195,14 +195,19 @@ def tool_cycle_metrics(root: Path, args: dict | None = None) -> ToolResult:
                 f"dataset_id 格式不对：{dataset_id!r}（应为 <instrument>:<channel>:<testid>）")
         if _collect_mode(parsed["instrument_id"]) == "none":
             return _instrument_not_collected(parsed["instrument_id"])
-        run = dataset_access.resolve_run(root, dataset_id)
+        try:
+            run = dataset_access.resolve_run(root, dataset_id)
+        except (ValueError, OSError):
+            return _cycle_error("data_corrupt", "source_binding_invalid", [dataset_id])
+        except dataset_access.DatasetAccessError as exc:
+            return _cycle_error(exc.status, exc.message, [dataset_id])
         if run is None:
             return _cycle_error("dataset_not_found", dataset_id, [dataset_id])
     else:
         try:
             tid = str(int(testid))
         except ValueError:
-            return _cycle_error("invalid_argument", f"testid 必须是整数：{testid!r}")
+            tid = testid  # 通用查询只接受已登记的非数字来源运行号。
         q = console.query_datasets(root, channel=channel, testid=tid, limit=1)
         status = str(q.get("status") or "")
         if status == "instrument_not_collected":
@@ -219,7 +224,12 @@ def tool_cycle_metrics(root: Path, args: dict | None = None) -> ToolResult:
         parsed = data_contract.parse_dataset_id(dataset_id) or {}
         if _collect_mode(str(parsed.get("instrument_id") or "")) == "none":
             return _instrument_not_collected(str(parsed.get("instrument_id") or ""))
-        run = dataset_access.resolve_run(root, dataset_id)
+        try:
+            run = dataset_access.resolve_run(root, dataset_id)
+        except (ValueError, OSError):
+            return _cycle_error("data_corrupt", "source_binding_invalid", [dataset_id])
+        except dataset_access.DatasetAccessError as exc:
+            return _cycle_error(exc.status, exc.message, [dataset_id])
         if run is None:
             return _cycle_error("dataset_not_found", dataset_id, [dataset_id])
 

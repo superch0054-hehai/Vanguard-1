@@ -24,6 +24,7 @@
 from __future__ import annotations
 
 import argparse
+import re
 import json
 import math
 import os
@@ -77,7 +78,7 @@ def _atomic_write(path: Path, text: str) -> None:
 def normalize_channel(entry: str) -> str:
     """'10-1' → '27-188-10-1'；全键原样返回。"""
     e = entry.strip()
-    if e.count("-") == 1:
+    if ":" not in e and re.fullmatch(r"\d+-\d+", e):
         return f"27-188-{e}"
     return e
 
