@@ -78,9 +78,12 @@ class SourceBindingTest(unittest.TestCase):
         self.assertIn('run-A', home)
 
     def test_standalone_report_cli_uses_registered_source(self):
+        deploy_script = ROOT / "部署.sh"
+        if not deploy_script.is_file():
+            self.skipTest("盒子上按约定不带 部署.sh；独立报告包清单检查只在本地仓库跑")
         target = self.root / "standalone"
         target.mkdir()
-        deploy = (ROOT / "部署.sh").read_text()
+        deploy = deploy_script.read_text()
         def entries(name):
             return re.search(r'^' + name + r'="([^"\n]+)"', deploy, re.M).group(1).split()
         for entry in entries("SHARE_TOOLS_PY"):
