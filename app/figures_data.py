@@ -8,6 +8,12 @@ from analysis_data import load_measurements, value as measurement_value
 from probe import (CAP_TO_MAH, CHARGING_STEPTYPES, DISCHARGING_STEPTYPES,
                    _steptype, ce_pct, cycle_index_of, group_cycles)
 
+def _optional_float(value):
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return None
+    return float(value)
+
+
 def cycles_of(steps: list[dict], mass_g: float | None = None) -> list[dict]:
     """按「一圈 = 一对充放电」切分并算指标。mass_g 给了就同时算比容量。"""
     blocks = group_cycles(steps) or []
@@ -19,8 +25,8 @@ def cycles_of(steps: list[dict], mass_g: float | None = None) -> list[dict]:
         for r in blk:
             st = _steptype(r)
             cap = float(measurement_value(r, "capacity_ah") or 0) * CAP_TO_MAH
-            raw_energy = measurement_value(r, "energy_wh")
-            eng = float(raw_energy) * CAP_TO_MAH if raw_energy is not None else None
+            raw_energy = _optional_float(measurement_value(r, "energy_wh"))
+            eng = raw_energy * CAP_TO_MAH if raw_energy is not None else None
             if st in CHARGING_STEPTYPES:
                 c += cap
                 eng_c = eng_c + eng if eng_c is not None and eng is not None else None
@@ -307,8 +313,8 @@ def cycles_of_detail(detail_rows: list[dict],
                 continue
         try:
             cap = float(measurement_value(r, "capacity_ah") or 0)
-            energy = measurement_value(r, "energy_wh")
-            eng = float(energy) if energy is not None else None
+            energy = _optional_float(measurement_value(r, "energy_wh"))
+            eng = energy
         except (ValueError, TypeError) as exc:
             raise ValueError("非法容量或能量，不能作为零参与分析") from exc
         # 文件本就按时间序排列，直接覆盖 = 留下末条。

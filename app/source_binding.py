@@ -124,6 +124,9 @@ def register_source(root: Path, bucket: Path, *, dataset_id: str,
         own, stat_key = _acquire_lock(collector_lock)
         try:
             view = open_dataset(bucket, mapping=selected, dataset_id=dataset_id, subjects=subjects)
+            missing_tables = sorted(set(selected.definition['tables']) - set(view.table_names()))
+            if missing_tables:
+                raise ContractError('缺少已声明的测量文件：' + '、'.join(missing_tables))
             counts = {table: sum(1 for _ in view.iter_table(table)) for table in view.table_names()}
             meta = view.metadata()
             existing = read_binding(bucket)
@@ -151,6 +154,13 @@ def register_source(root: Path, bucket: Path, *, dataset_id: str,
                     if (not same_id or not same_path or not rec.get('source_binding')
                             or rec.get('mapping_sha256') != selected.sha256):
                         raise ContractError('数据集身份、通道测试组合或目录已占用')
+            existing_record = next(
+                (rec for rec in reversed(records)
+                 if isinstance(rec, dict)
+                 and data_contract.dataset_id_for_record(rec) == dataset_id
+                 and rec.get('source_binding')
+                 and rec.get('mapping_sha256') == selected.sha256),
+                None)
             binding_path = source_file(bucket, BINDING_FILE)
             if not existing:
                 tmp_fd, tmp_name = tempfile.mkstemp(prefix='.source-', dir=bucket)
@@ -171,6 +181,11 @@ def register_source(root: Path, bucket: Path, *, dataset_id: str,
                       'upload_complete': meta['acquisition']['finished'] is True,
                       'vendor': selected.definition['vendor'], 'subjects': meta['subjects'],
                       'fingerprint': {'content_sha256': meta['provenance']['content_sha256']}}
+            if existing and existing_record is not None:
+                old = {k: v for k, v in existing_record.items() if k != 'collected_at'}
+                new = {k: v for k, v in record.items() if k != 'collected_at'}
+                if old == new:
+                    return existing_record
             # 与现有 collector 相同的 append-only manifest，不建立第二份清单。
             encoded = (json.dumps(record, ensure_ascii=False) + '\n').encode('utf-8')
             out_fd = os.open(manifest, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)

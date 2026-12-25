@@ -55,6 +55,9 @@ class MetricDegradationTest(unittest.TestCase):
         self.assertIsNone(F.cycles_of(rows)[0]['dis_eng'])
         self.assertIsNone(F.cycles_of(rows)[0]['ee'])
         self.assertIsNone(probe.soh_preview(rows, True)['energy_efficiency_last_pct'])
+        rows[1]['eng'] = ''
+        self.assertIsNone(F.cycles_of(rows)[0]['dis_eng'])
+        self.assertIsNone(F.cycles_of(rows)[0]['ee'])
 
     def test_steps_only_quality_does_not_compare_to_full_scope(self):
         import data_quality

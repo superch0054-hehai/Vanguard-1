@@ -101,7 +101,8 @@ class SourceBindingTest(unittest.TestCase):
         register_source(self.root, second, dataset_id=second_id, mapping=self.mapping)
         result = subprocess.run([sys.executable, str(target / "report_build.py"),
                                  "--data-dir", str(self.root), "--ch-a", DID,
-                                 "--ch-b", second_id, "--mass-mg", "2",
+                                 "--ch-b", second_id, "--label-a", "sampleA",
+                                 "--label-b", "sampleB", "--mass-mg", "2",
                                  "--scaffold-dir", str(SCAFFOLD_DIR), "--out", str(out)],
                                 cwd=target, env=env, capture_output=True, text=True, timeout=90)
         self.assertEqual(result.returncode, 0, result.stderr[-1800:] + result.stdout[-1200:])
@@ -113,6 +114,7 @@ class SourceBindingTest(unittest.TestCase):
         register_source(self.root, self.other, dataset_id=DID, mapping=self.mapping,
                         subjects=self.subjects)
         self.assertEqual(len(DI.load_manifest(self.root)), 1)
+        self.assertEqual(len((self.root / 'manifest.jsonl').read_text(encoding='utf-8').splitlines()), 1)
         self.assertEqual(before, {p.name: p.read_bytes() for p in self.other.glob('*.csv')})
         self.assertFalse((self.other / 'collector.lock').exists())
         self.assertFalse((self.root / 'source_registration.lock').exists())
@@ -203,6 +205,17 @@ class SourceBindingTest(unittest.TestCase):
             register_source(self.root, self.other, dataset_id=DID, mapping=self.mapping)
         self.assertEqual(lock.read_bytes(), b'other-writer')
         self.assertFalse((self.root / 'source_registration.lock').exists())
+
+    def test_missing_declared_table_rejected(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _, dest, mapping = alternative(root)
+            (dest / 'records.csv').unlink()
+            with self.assertRaisesRegex(ContractError, '缺少已声明'):
+                register_source(root, dest, dataset_id='lab_cycler:sampleX:run-X',
+                                mapping=mapping)
+            self.assertFalse((dest / 'source.json').exists())
+            self.assertFalse((root / 'manifest.jsonl').exists())
 
     def test_cache_invalidated_by_binding_and_fallback_identified(self):
         result = soh_view.display_soh(self.root, self.rec)
