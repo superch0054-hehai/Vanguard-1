@@ -18,12 +18,17 @@ QA_CSS = """
 def render(root: Path, share_dir=None) -> bytes:
     import ui_ai
 
+    import report_datasets
+
     primary = next((a for a in ui_ai.ACTIONS if a.get("primary")), None)
     if primary is None:
         raise ValueError("ACTIONS 里没有任何一条标 primary=True")
     smalls = [a for a in ui_ai.ACTIONS if not a.get("primary")]
-    panel = ui_ai.pick_panel(root)
-    cards = (ui_ai._card_body(primary, True, bool(panel))
+    try:
+        can_report = any(x.get("selectable") for x in report_datasets.device_cards(root))
+    except Exception:  # noqa: BLE001
+        can_report = False
+    cards = (ui_ai._card_body(primary, True, can_report)
              + "<div class='aiside3'>"
              + "".join(ui_ai._card_body(a, False) for a in smalls)
              + "</div>")
@@ -51,7 +56,6 @@ def render(root: Path, share_dir=None) -> bytes:
   </div>
   <div class="qa-hint muted" id="aimichint" hidden>语音输入需要 HTTPS 或在本机打开</div>
   <div class="aiconfirm" id="aiconfirm" hidden></div>
-  {panel}
   <div id="airec" hidden role="dialog" aria-label="语音输入">
     <div class="airechead"><b>正在听…</b><span id="airectime">0.0 秒</span></div>
     <canvas id="aiwave" height="64"></canvas>

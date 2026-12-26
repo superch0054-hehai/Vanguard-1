@@ -599,7 +599,7 @@ def test_home() -> int:
     # 直接数裸串会恒 >1（所以一律数 `class='…'`）。
     c.ok(home.count("class='aicardmain'") == 1, "★ 主卡只有一张（一大三小）")
     c.ok(home.count("class='aicard'") == len(ui_ai.ACTIONS) - 1, "★ 三张小卡")
-    c.ok("开始分析" in home, "主卡有「开始分析」按钮")
+    c.ok(("去生成报告" in home or "开始分析" in home), "主卡有生成报告入口")
     c.ok("#0f1720" not in home, "★ 首页没有黑底")
     c.ok("stroke='currentColor'" in home and "aiico" in home,
          "★ 线性 SVG 图标（stroke 走 currentColor）+ 圆角方形浅底 .aiico")
@@ -744,8 +744,8 @@ def test_chat_wired() -> int:
     # ★ H3：聊天里「生成报告」的动作必须先带用户**确认四个通道** —— 锚点 '#pick' 由
     #   前端拦下默认跳转、改调 aiOpen() 打开浮层；裸 GET /ai/run 是空参、永远"准备中"。
     _rep = next(a for a in ui_ai.chat_reply("生成一份报告")["actions"] if a["id"] == "report")
-    c.ok(_rep["href"] == "#pick",
-         "★ 聊天里 report 动作的 href 是 '#pick'（去开选通道浮层，不是空参 /ai/run）",
+    c.ok(_rep["href"] == "/neware/reports/new",
+         "★ 聊天里 report 动作的 href 指向顶级生成报告页",
          _rep["href"])
     c.ok("abox.querySelectorAll('a.aibtn2')" in home
          and "if (h.charAt(0) === '#'){ e.preventDefault(); aiOpen(); }" in home,
@@ -756,38 +756,37 @@ def test_chat_wired() -> int:
 def test_pick_panel() -> int:
     c = Checker()
     home = ui_ai.render_ai_home(DATA, SHARE).decode("utf-8")
-    print(BAR); print("⑧ 选通道浮层"); print(BAR)
-    c.ok(home.count("id='pick_") == 4, "★ 四个通道下拉（a/b/c/d）", str(home.count("id='pick_")))
-    for role in ("a", "b", "c", "d"):
-        c.ok(f"id='pick_{role}'" in home, f"下拉 {role} 在")
-    c.ok("value='10-1' selected" in home, "★ 默认值已填好并选中（10-1）")
-    # 2026-12-11：浮层默认收起从行内 style 改成 `.aimask` 规则（仓库规则测试禁止行内 style）。
-    # 只认 `.aimask{...display:none}` 这一条，不用裸 display:none（那会恒真）。
-    _mask = re.search(r"\.aimask\{[^}]*display:none", home)
-    c.ok(_mask is not None and "id='aimask'" in home, "★ 浮层默认收起（不挡首页）")
-    c.ok("fetch('/ai/run?" in home and "method:'POST'" in home, "★ 确认后真的 POST /ai/run")
-    c.ok("四个通道必须各不相同" in home, "前端有「不许重复」提示")
+    print(BAR); print("⑧ 顶级生成报告入口"); print(BAR)
+    c.ok("/neware/reports/new" in home, "★ 首页主卡指向顶级生成报告页")
+    c.ok("class='aibtn' href='/neware/reports/new'" in home,
+         "★ 主卡是真实链接（不再弹旧通道浮层）")
+    c.ok("id='aimask'" not in home and "id='pick_a'" not in home,
+         "★ 首页不再渲染只选通道的旧浮层")
     c.ok("暂无数据，无法开始" not in home, "★ 有数据时不显示「暂无数据」")
-    # ★ 别用裸 "aiOpen()" —— `function aiOpen()` 的定义里也有这串，等于恒真。
-    #   要钉的是"主卡按钮真的接到打开浮层"这条**接线**。
-    c.ok("onclick='aiPick()'" in home and "function aiPick()" in home,
-         "★ 主卡按钮接线在（onclick='aiPick()' + 函数真存在）")
-    c.ok(re.search(r"function aiPick\(\)\s*\{\s*aiOpen\(\)", home) is not None,
-         "★ aiPick() 的函数体里确实调了 aiOpen()（钉住接线本身）")
-    _aiopen = re.search(r"function aiOpen\(\)\s*\{(.*?)\n\}", home, re.S)
-    c.ok(_aiopen is not None and "aimsg2" in _aiopen.group(1)
-         and "textContent = ''" in _aiopen.group(1),
-         "★★ 重新打开浮层会清空上一次的红色状态（真机残留过）")
-    _ok_branch = re.search(r"if \(d\.ok\)\{(.*?)return;", home, re.S)
-    c.ok(_ok_branch is not None and "m.textContent = ''" in _ok_branch.group(1),
-         "★ 启动成功不把「已开始」写进红色状态行")
-    c.ok("由 Task 5 接上" not in home, "★ Task 3/4 留下的过渡注释已消失")
+    from ui import report_new
+    pick = report_new.render_picker(DATA, SHARE).decode("utf-8")
+    c.ok("id='rpConfirm'" in pick and "disabled>确定</button>" in pick,
+         "★ 设备选择页底部确认按钮初始灰色禁用")
+    c.ok("class='rp-device'" in pick and "data-instrument='neware_bts_188'" in pick,
+         "★ 各设备卡片由注册表生成（含新威 8 通道）")
+    c.ok("neware_bts_214" in pick and "donghua" in pick,
+         "★ 设备卡片含新威 214 与东华")
+    c.ok("classList.toggle('on'" in pick and "next.disabled = !cur" in pick,
+         "★ 点选卡片切换选中效果并点亮确定按钮")
+    shown = report_new.render_device(DATA, SHARE, "neware_bts_188").decode("utf-8")
+    c.ok(shown.count("class='rp-role'") == 4, "★ 设备报告页四个角色都选具体数据集")
+    c.ok("value='neware_bts_188:27-188-10-1:247'" in shown,
+         "★ 下拉的值是 dataset_id（不是通道名）")
+    c.ok("data-unfinished='1'" in shown and "未完成" in shown,
+         "★ 未完成数据集带标红提示与二次确认")
+    c.ok("10-1 / 247" in shown and "已结束" in shown,
+         "★ 选项显示具体数据集、状态与圈数")
     return c.report()
 
 
 def test_pick_panel_empty() -> int:
-    """数据为空时：主卡按钮必须是 disabled 的，且不许出现浮层（否则点下去抛 TypeError）。"""
-    c = Checker(); print(BAR); print("⑩ 没有数据时的选通道浮层"); print(BAR)
+    """数据为空时：主卡按钮必须是 disabled 的，不出现可点的假入口。"""
+    c = Checker(); print(BAR); print("⑩ 没有数据时的生成报告入口"); print(BAR)
     empty = TMP / "console_empty"
     if empty.exists():
         shutil.rmtree(empty)
@@ -796,16 +795,12 @@ def test_pick_panel_empty() -> int:
         home = ui_ai.render_ai_home(empty, SHARE).decode("utf-8")
         c.ok("暂无数据，无法开始" in home, "★ 主卡按钮变成 disabled 的那句实话")
         c.ok("class='aibtn' disabled" in home, "按钮真的 disabled（精确属性串）")
-        # ⚠ 不能断言裸 "开始分析" —— 那个 disabled 按钮的 title 里就写着"…无法开始分析"。
-        #   要钉的是**按钮标签**（也就是那个会调 aiPick() 的可点按钮）不存在。
-        c.ok(">开始分析</button>" not in home and "onclick='aiPick()'" not in home,
-             "★ 没有任何可点的「开始分析」按钮（死按钮不存在）")
-        c.ok("id='aimask'" not in home, "没有通道就不渲染浮层（少一块 DOM）")
-        # ⚠ 不能断言裸 "if (!m)" —— aiStart() 里也有一个同样的守卫，那样等于没测 aiOpen。
-        #   把 aiOpen 的函数体切出来再查（`\n}` 收口：内层大括号都是缩进的）。
-        _aiopen = re.search(r"function aiOpen\(\)\s*\{(.*?)\n\}", home, re.S)
-        c.ok(_aiopen is not None and "if (!m)" in _aiopen.group(1),
-             "★ aiOpen() 的函数体里有 null 兜底（别处再调也不会抛 TypeError）")
+        c.ok("class='aibtn' href='/neware/reports/new'" not in home,
+             "★ 没有任何可点的报告入口（死链接不存在）")
+        from ui import report_new
+        pick = report_new.render_picker(empty, SHARE).decode("utf-8")
+        c.ok("disabled>确定</button>" in pick and "data-selectable='0'" in pick,
+             "★ 无数据集时设备卡片不可选、确定禁用")
     finally:
         shutil.rmtree(empty, ignore_errors=True)
     return c.report()
@@ -858,54 +853,69 @@ def test_run_start() -> int:
     add_fake_entry()
     port = free_port(); base = f"http://127.0.0.1:{port}"
     proc = start_server(port)
+    # ---- test_run_start: concrete dataset ids (247/244/265/266) ----
+    da = "neware_bts_188:27-188-10-1:247"
+    db = "neware_bts_188:27-188-10-2:244"
+    dc = "neware_bts_188:27-188-10-3:265"
+    dd = "neware_bts_188:27-188-10-4:266"
+    dsq = (f"ds_a={da}&ds_b={db}&ds_c={dc}&ds_d={dd}")
+    report_name = "SOH分析报告_188-10-1t247_vs_188-10-2t244_vs_188-10-3t265_vs_188-10-4t266.html"
+    report_file = SHARE / "报告任务" / report_name
+    report_file.parent.mkdir(parents=True, exist_ok=True)
+    report_file.write_text("<html>fake report</html>", encoding="utf-8")
+    def _post_run(q: str):
+        return post(base + "/ai/run?" + q)
     try:
         if not wait_up(base):
             c.ok(False, "服务起不来"); return c.report()
         print(BAR); print("⑨ 起任务（跑假脚本）/ 服务端校验"); print(BAR)
-        code, body = get(base + "/ai/run?a=10-1&b=10-2&c=10-3&d=10-4")
+        code, body = get(base + "/ai/run?" + dsq)
         c.ok(code == 200 and "电芯 SOH 分析进度" in body, "/ai/run 页面 200 且有标题", str(code))
         c.ok('<header class="ui-topbar">' in body and "<aside class=\"ui-rail\"" in body,
              "★ /ai/run 也套 v2 外壳（顶栏 + 统一侧栏）")
-        c.ok("本次对比：10-1 vs 10-2 vs 10-3 vs 10-4" in body,
-             "本次对比的四个通道都写出来了（顺序也对）")
-        # ① 服务端不许信任前端：三种非法输入都必须拒绝，且**一个进程都不许起**。
-        #    ★ 先把上一次的 logs/ 清掉，再把"起没起进程"交给哨兵文件回答 ——
-        #      只看 status.state 是测不出来的（陈旧 state 或"已经跑完"都会让它恒真）。
+        c.ok("10-1 / 247" in body and "10-2 / 244" in body
+             and "10-3 / 265" in body and "10-4 / 266" in body,
+             "本次对比的四份具体数据集都写出来了（带测试号）")
         _clear_report_state()
-        _c1, js1 = post(base + "/ai/run?a=&b=&c=&d=")
+        _c1, js1 = _post_run("ds_a=&ds_b=&ds_c=&ds_d=")
         c.ok(_json_of(js1) is not None and _json_of(js1).get("ok") is False,
-             "★ 空通道被服务端拒绝", js1)
-        _c1b, js1b = post(base + "/ai/run?a=10-1&b=10-1&c=10-3&d=10-4")
+             "★ 空数据集被服务端拒绝", js1)
+        _c1b, js1b = _post_run(f"ds_a={da}&ds_b={da}&ds_c={dc}&ds_d={dd}")
         c.ok(_json_of(js1b) is not None and _json_of(js1b).get("ok") is False,
-             "★ 重复通道被拒绝", js1b)
-        _c1c, js1c = post(base + "/ai/run?a=10-1&b=10-2&c=10-3")
+             "★ 重复数据集被拒绝", js1b)
+        _c1c, js1c = _post_run(f"ds_a={da}&ds_b={db}&ds_c={dc}")
         c.ok(_json_of(js1c) is not None and _json_of(js1c).get("ok") is False,
              "★ c/d 只给一个也被拒绝", js1c)
-        _c1d, js1d = post(base + "/ai/run?a=10-1&b=99-99&c=10-3&d=10-4")
+        _c1d, js1d = _post_run(f"ds_a=neware_bts_188:27-188-10-1:999&ds_b={db}&ds_c={dc}&ds_d={dd}")
         c.ok(_json_of(js1d) is not None and _json_of(js1d).get("ok") is False
-             and "不可用" in _json_of(js1d).get("msg", ""),
-             "★★ 按钮入口也不许起不存在的通道（与对话入口同一条校验）", js1d)
+             and "不存在" in _json_of(js1d).get("msg", ""),
+             "★★ 按钮入口不许起不存在的数据集（与对话入口同一条校验）", js1d)
+        _c1e, js1e = _post_run("a=10-1&b=10-2&c=10-3&d=10-4")
+        c.ok(_json_of(js1e) is not None and _json_of(js1e).get("ok") is False,
+             "★★ 只给通道名被拒绝（必须选具体数据集）", js1e)
+        _c1f, js1f = _post_run(dsq)
+        c.ok(_json_of(js1f) is not None and _json_of(js1f).get("ok") is False
+             and "未完成" in _json_of(js1f).get("msg", ""),
+             "★★ 含未完成数据集且未确认 → 拒绝", js1f)
         st0 = _json_of(get(base + "/report/status")[1])
         c.ok(st0 is not None and st0.get("state") == "idle",
-             "★ 三次非法请求后状态仍是 idle（没有任务被起）",
+             "★ 非法请求后状态仍是 idle（没有任务被起）",
              str(st0.get("state") if st0 else st0))
-        # ★ 哨兵给一小段有界等待：脚本是异步起的，若真被起了它会在此窗口内 touch 出来。
-        #   （不等就查，等于"永远看不到哨兵"——那条断言又会变成恒真。）
         for _ in range(10):
             if SENTINEL.exists():
                 break
             time.sleep(0.2)
         c.ok(not SENTINEL.exists(), "★ 非法请求时假脚本一次都没被执行（哨兵不存在）")
-        # ② 合法四通道 → 真起（假脚本秒完）
+        # ② 合法四份数据集（含未完成，已确认）→ 真起
         _clear_report_state(); add_fake_entry()
-        _c3, js3 = post(base + "/ai/run?a=10-1&b=10-2&c=10-3&d=10-4")
+        _c3, js3 = _post_run(dsq + "&confirm_unfinished=1")
         d3 = _json_of(js3)
-        c.ok(d3 is not None and d3.get("ok") is True, "★ 合法四通道 → 起任务成功", js3)
-        c.ok(d3 and [d3.get(k) for k in ("a", "b", "c", "d")]
-             == ["10-1", "10-2", "10-3", "10-4"],
-             "★ 成功响应回传真正起跑的四颗通道（前端据此拼同一个进度页地址）", str(d3)[:120])
+        c.ok(d3 is not None and d3.get("ok") is True, "★ 合法四份数据集 → 起任务成功", js3)
+        c.ok(d3 and [d3.get(k) for k in ("ds_a", "ds_b", "ds_c", "ds_d")]
+             == [da, db, dc, dd],
+             "★ 成功响应回传真正起跑的四份 dataset_id", str(d3)[:160])
         st = {}
-        for _ in range(450):                      # 90 秒：拉 bash 慢的机器上也够（原来 30 秒）
+        for _ in range(450):
             st = _json_of(get(base + "/report/status?since=0")[1]) or {}
             if st.get("state") != "running":
                 break
@@ -917,12 +927,12 @@ def test_run_start() -> int:
              f"★ 阶段推进到最后一格（stage={st.get('stage')}）", str(st.get("stage")))
         c.ok(st.get("report") is True, "★ 产物出现（报告链接会亮）")
         c.ok(SENTINEL.exists(), "★ 合法请求真的把假脚本执行了（哨兵在）")
-        # ③ 老式两通道调用（只给 a/b）仍必须合法 —— 新校验别把老流程误伤
+        # ③ 两角色调用（只给 a/b 两份具体数据集）仍合法
         _clear_report_state(); add_fake_entry()
-        _c4, js4 = post(base + "/ai/run?a=10-1&b=10-2")
+        _c4, js4 = _post_run(f"ds_a={da}&ds_b={dc}")
         d4 = _json_of(js4)
         c.ok(d4 is not None and d4.get("ok") is True,
-             "★ 只给 a/b 的老式两通道调用仍然合法", js4)
+             "★ 只给 a/b 两份具体数据集的调用仍然合法", js4)
         st4 = {}
         for _ in range(150):
             st4 = _json_of(get(base + "/report/status?since=0")[1]) or {}
@@ -932,7 +942,7 @@ def test_run_start() -> int:
         if st4.get("state") != "done":
             _diag_task(st4)
         c.ok(st4.get("state") == "done" and SENTINEL.exists(),
-             f"★ 老流程真的跑起来了（state={st4.get('state')} · 哨兵在）",
+             f"★ 两角色流程真的跑起来了（state={st4.get('state')} · 哨兵在）",
              str(st4.get("state")))
     finally:
         proc.terminate()
@@ -1540,46 +1550,55 @@ def test_mcp_actions() -> int:
          and DI.resolve_dataset(DATA, "neware_bts_214:27-188-10-1:247") == (None, None),
          "★★ resolve_dataset：非法 id / 不存在 / 设备对不上 → (None, None)", "")
 
-    # ★★ 真动作（登记请求）：它**只登记**、绝不启动 —— 通道必须真存在，且两个不能相同
+    # ★★ 真动作（登记请求）：它**只登记**、绝不启动 —— 必须是具体 dataset_id
     import mcp_actions as M2
     M2.clear_pending(DATA)
+    _dsa = "neware_bts_188:27-188-10-1:247"
+    _dsb = "neware_bts_188:27-188-10-2:244"
+    _dsc = "neware_bts_188:27-188-10-3:265"
+    _dsd = "neware_bts_188:27-188-10-4:266"
     r9 = req("tools/call", 9, {"name": "lab_request_report",
-                              "arguments": {"ch_a": "10-1", "ch_b": "10-2",
-                                            "ch_c": "10-3", "ch_d": "不存在"}})
+                              "arguments": {"ds_a": _dsa, "ds_b": _dsb,
+                                            "ds_c": _dsc,
+                                            "ds_d": "neware_bts_188:27-188-10-4:999"}})
     t9 = r9["result"]["content"][0]["text"]
-    c.ok("没有通道 不存在" in t9 and "10-1" in t9 and not M2.read_pending(DATA),
-         "★★ 通道不存在 → 当场拒绝、**不落请求**（不许让人在一个假的对比上点确认）", t9[:80])
+    c.ok("找不到数据集" in t9 and not M2.read_pending(DATA),
+         "★★ 数据集不存在 → 当场拒绝、**不落请求**", t9[:80])
     m9 = (r9["result"].get("structuredContent") or {}).get("meta") or {}
     c.ok(m9.get("ok") is False and r9["result"].get("isError") is False,
          "★ 校验失败仍走正常文本返回（isError=false），但 meta.ok=false", str(m9)[:110])
+    r9b = req("tools/call", 9, {"name": "lab_request_report",
+                               "arguments": {"ds_a": "10-1", "ds_b": "10-2",
+                                             "ds_c": "10-3", "ds_d": "10-4"}})
+    c.ok("dataset_id" in r9b["result"]["content"][0]["text"] and not M2.read_pending(DATA),
+         "★★ 只给通道名 → 拒绝并要求 dataset_id", r9b["result"]["content"][0]["text"][:80])
     r10 = req("tools/call", 10, {"name": "lab_request_report",
-                                "arguments": {"ch_a": "10-1", "ch_b": "10-1",
-                                              "ch_c": "10-3", "ch_d": "10-4"}})
+                                "arguments": {"ds_a": _dsa, "ds_b": _dsa,
+                                              "ds_c": _dsc, "ds_d": _dsd}})
     c.ok("重复" in r10["result"]["content"][0]["text"] and not M2.read_pending(DATA),
-         "★ 四颗里有重复 → 拒绝（每对的实验样与对比样要是不同的电芯）",
+         "★ 四份里有重复 → 拒绝（每对要不同数据集）",
          r10["result"]["content"][0]["text"][:60])
-    # ★ 报告是**两条对、四颗通道**（少给 c/d 会出一份没有倍率那对的报告，闸门抓不到）
     r10b = req("tools/call", 12, {"name": "lab_request_report",
-                                 "arguments": {"ch_a": "10-1", "ch_b": "10-2"}})
+                                 "arguments": {"ds_a": _dsa, "ds_b": _dsb}})
     c.ok("倍率·实验样" in r10b["result"]["content"][0]["text"]
          and not M2.read_pending(DATA),
-         "★★ 只给两颗 → 拒绝并指出缺哪一颗（一份报告要四颗）",
+         "★★ 只给两份 → 拒绝并指出缺哪一份（一份报告要四份）",
          r10b["result"]["content"][0]["text"][:80])
     r11 = req("tools/call", 11, {"name": "lab_request_report",
-                                "arguments": {"ch_a": "10-1", "ch_b": "10-2",
-                                              "ch_c": "10-3", "ch_d": "10-4"}})
+                                "arguments": {"ds_a": _dsa, "ds_b": _dsb,
+                                              "ds_c": _dsc, "ds_d": _dsd}})
     t11 = r11["result"]["content"][0]["text"]
     _pd = M2.read_pending(DATA)
-    c.ok([_pd.get(k) for k in ("ch_a", "ch_b", "ch_c", "ch_d")]
-         == ["10-1", "10-2", "10-3", "10-4"],
-         "★ 合法请求 → 落一条待确认，四颗都在（谁都没开始跑）", str(_pd)[:110])
+    c.ok([_pd.get(k) for k in ("ds_a", "ds_b", "ds_c", "ds_d")]
+         == [_dsa, _dsb, _dsc, _dsd],
+         "★ 合法请求 → 落一条待确认，四份 dataset_id 都在", str(_pd)[:140])
     c.ok("还没有开始跑" in t11 and "点「开始生成」" in t11,
-         "★★ 文案说清「还没开始」并指向页面上那一下（不许说已开始）", t11[:110])
+         "★★ 文案说清「还没开始」并指向页面上那一下", t11[:110])
     m11 = (r11["result"].get("structuredContent") or {}).get("meta") or {}
     _ids11 = m11.get("dataset_ids") or []
-    c.ok(m11.get("tool") == "lab_request_report" and bool(_ids11)
-         and all(str(x).startswith("neware_bts_188:") for x in _ids11),
-         "★ 报告请求的 meta.dataset_ids 给各通道当前最新数据集（找不到跳过）", str(_ids11))
+    c.ok(m11.get("tool") == "lab_request_report"
+         and _ids11 == [_dsa, _dsb, _dsc, _dsd],
+         "★ 报告请求的 meta.dataset_ids 就是选中的四份", str(_ids11))
     c.ok("structuredContent" not in t11 and '"meta"' not in t11,
          "★★ 报告请求正文同样没有 JSON 尾巴", t11[-70:].replace(chr(10), " "))
     c.ok("lab_request_report" in M.tool_names() and
@@ -1818,8 +1837,11 @@ def test_agent_action_confirm() -> int:
     print(BAR); print("㊲ 待确认的「生成报告」请求（登记 → 人确认 → 才跑）"); print(BAR)
     import mcp_actions as M
 
-    # 夹具里真实存在的两个通道（短名）—— 请求必须用真的，别再写一个假名单
-    _SHORT_A, _SHORT_B, _SHORT_C, _SHORT_D = "10-1", "10-2", "10-3", "10-4"
+    # 夹具里真实存在的四份具体数据集
+    _SHORT_A = "neware_bts_188:27-188-10-1:247"
+    _SHORT_B = "neware_bts_188:27-188-10-2:244"
+    _SHORT_C = "neware_bts_188:27-188-10-3:265"
+    _SHORT_D = "neware_bts_188:27-188-10-4:266"
     _clear_report_state()
     M.clear_pending(DATA)
     port = free_port(); base = f"http://127.0.0.1:{port}"
@@ -1831,10 +1853,12 @@ def test_agent_action_confirm() -> int:
         c.ok(q0 == {"pending": {}, "running": False}, "没请求时 /ai/pending 回空", str(q0))
 
         # ① 登记一条（模拟 agent 调的）
-        M.write_pending(DATA, {"ch_a": _SHORT_A, "ch_b": _SHORT_B, "ch_c": _SHORT_C, "ch_d": _SHORT_D,
+        M.write_pending(DATA, {"ds_a": _SHORT_A, "ds_b": _SHORT_B,
+                               "ds_c": _SHORT_C, "ds_d": _SHORT_D,
+                               "unfinished": ["D:测试数据黄坤1"],
                                "requested_at": "2026-01-01 00:00:00", "source": "agent"})
         q1 = json.loads(get(base + "/ai/pending")[1])
-        c.ok(q1["pending"].get("ch_a") and q1["running"] is False,
+        c.ok(q1["pending"].get("ds_a") and q1["running"] is False,
              "★ 登记后 /ai/pending 能读到（首页据此弹确认条）", str(q1)[:80])
 
         # ② 人点「先不用」：请求清掉、**一个进程都不许起**
@@ -1844,47 +1868,55 @@ def test_agent_action_confirm() -> int:
         c.ok(console.report_state(DATA).get("state") != "running",
              "★★ 忽略之后**没有任何任务被起**（哨兵/状态都没动）", str(console.report_state(DATA)))
 
-        # ③ 再登记 + 人点确认：起任务（走的是与首页浮层同一条 report_start）
+        # ③ 再登记 + 人点确认：含未完成数据集时必须带确认标记
         add_fake_entry()
-        M.write_pending(DATA, {"ch_a": _SHORT_A, "ch_b": _SHORT_B,
-                               "ch_c": _SHORT_C, "ch_d": _SHORT_D,
+        M.write_pending(DATA, {"ds_a": _SHORT_A, "ds_b": _SHORT_B,
+                               "ds_c": _SHORT_C, "ds_d": _SHORT_D,
+                               "unfinished": ["D:测试数据黄坤1"],
                                "requested_at": "2026-01-01 00:00:00", "source": "agent"})
-        r_go = json.loads(post(base + "/ai/report-approve")[1])
+        r_go0 = json.loads(post(base + "/ai/report-approve")[1])
+        c.ok(r_go0.get("ok") is False and "未完成" in r_go0.get("msg", ""),
+             "★★ 含未完成数据集未确认 → 拒绝且保留请求", str(r_go0)[:100])
+        c.ok(bool(M.read_pending(DATA)), "未确认时请求仍在（可再次确认）")
+        r_go = json.loads(post(base + "/ai/report-approve?confirm_unfinished=1")[1])
         st = console.report_state(DATA)
-        c.ok(r_go.get("ok") is True, "★ 「开始生成」→ 起任务成功", str(r_go)[:80])
-        c.ok([r_go.get(k) for k in ("a", "b", "c", "d")]
+        c.ok(r_go.get("ok") is True, "★ 「开始生成」+ 确认未完成 → 起任务成功", str(r_go)[:80])
+        c.ok([r_go.get(k) for k in ("ds_a", "ds_b", "ds_c", "ds_d")]
              == [_SHORT_A, _SHORT_B, _SHORT_C, _SHORT_D],
-             "★ 确认成功也回传四颗通道（与按钮入口同一个响应形状）", str(r_go)[:120])
-        c.ok(st.get("state") == "running" and st.get("ch_a") == _SHORT_A
+             "★ 确认成功回传四份 dataset_id", str(r_go)[:140])
+        c.ok(st.get("state") == "running" and st.get("ds_a") == _SHORT_A
+             and st.get("ch_a") == "10-1"
              and st.get("requested_by") == "agent" and st.get("source") in console.REPORT_SOURCES,
-             "★ 起的是请求里那两个通道；谁提的记在状态里（source 只能 live/official/auto）",
-             str(st)[:110])
-        _ok_bad, _msg_bad = console.report_start(DATA, SHARE, _SHORT_A, _SHORT_B, "agent-request")
+             "★ 状态里记四份 dataset_id、谁提的（source 只能 live/official/auto）",
+             str(st)[:140])
+        _ok_bad, _msg_bad = console.report_start(DATA, SHARE, _SHORT_A, _SHORT_B,
+                                                 "agent-request", _SHORT_C, _SHORT_D)
         c.ok(_ok_bad is False and "来源" in _msg_bad,
-             "★★ 来源传了非法值 → **当场拒绝**且说清原因（不是碰巧撞上「已有任务在跑」）",
+             "★★ 来源传了非法值 → **当场拒绝**且说清原因",
              f"{_ok_bad}｜{_msg_bad[:60]}")
         c.ok(not M.read_pending(DATA), "★ 确认后请求清掉（不会重复弹）", "")
 
-        # ④ 通道现在不可用（请求是旧的/被删过）→ 确认时**重新校验**、当场作废
+        # ④ 数据集现在不可用（请求是旧的/被删过）→ 确认时**重新校验**、当场作废
         _clear_report_state()
-        M.write_pending(DATA, {"ch_a": _SHORT_A, "ch_b": "99-99",
-                               "ch_c": _SHORT_C, "ch_d": _SHORT_D,
+        M.write_pending(DATA, {"ds_a": _SHORT_A,
+                               "ds_b": "neware_bts_188:27-188-10-2:999",
+                               "ds_c": _SHORT_C, "ds_d": _SHORT_D,
                                "requested_at": "", "source": "agent"})
         r_bad = json.loads(post(base + "/ai/report-approve")[1])
-        c.ok(r_bad.get("ok") is False and "不可用" in r_bad.get("msg", ""),
-             "★★ 确认时**重新校验通道**（不信任请求文件）→ 坏的当场作废",
+        c.ok(r_bad.get("ok") is False and "不存在" in r_bad.get("msg", ""),
+             "★★ 确认时**重新校验数据集**（不信任请求文件）→ 坏的当场作废",
              str(r_bad)[:90])
         c.ok(console.report_state(DATA).get("state") != "running"
              and not M.read_pending(DATA), "作废后没起任务、请求也清了", "")
-        # ④b 请求只有两颗（老格式/登记时漏了倍率那对）→ 确认时同样拒绝，不许出半份报告
+        # ④b 请求只有两份（老格式/登记时漏了倍率那对）→ 确认时同样拒绝
         _clear_report_state()
-        M.write_pending(DATA, {"ch_a": _SHORT_A, "ch_b": _SHORT_B,
+        M.write_pending(DATA, {"ds_a": _SHORT_A, "ds_b": _SHORT_C,
                                "requested_at": "", "source": "agent"})
         r_two = json.loads(post(base + "/ai/report-approve")[1])
-        c.ok(r_two.get("ok") is False and "四颗" in r_two.get("msg", ""),
-             "★★ 对话确认也必须四颗（与 agent 登记规则一致）", str(r_two)[:90])
+        c.ok(r_two.get("ok") is False and "四份" in r_two.get("msg", ""),
+             "★★ 对话确认也必须四份（与 agent 登记规则一致）", str(r_two)[:90])
         c.ok(console.report_state(DATA).get("state") != "running"
-             and not M.read_pending(DATA), "两颗请求被拒后也没起任务", "")
+             and not M.read_pending(DATA), "两份请求被拒后也没起任务", "")
         # ⑤ 没有请求时点确认 → 说清"已处理过"，不许起任务
         _clear_report_state()
         r_none = json.loads(post(base + "/ai/report-approve")[1])
@@ -3759,16 +3791,22 @@ const out = {};
 }
 { /* ⑤ 待确认条：有请求就显示（说人话 + 两个按钮），没请求就藏起来 */
   const h = boot([ev('done', { text: '好', actions: [] })]);
-  h.ctx.aiConfirmRender({ ch_a: '10-1', ch_b: '10-2', ch_c: '10-3', ch_d: '10-4' }, false);
+  const pend = { ds_a: 'neware_bts_188:27-188-10-1:247',
+                 ds_b: 'neware_bts_188:27-188-10-2:244',
+                 ds_c: 'neware_bts_188:27-188-10-3:265',
+                 ds_d: 'neware_bts_188:27-188-10-4:266',
+                 names_a: '10-1 / 247', names_b: '10-2 / 244',
+                 names_c: '10-3 / 265', names_d: '10-4 / 266' };
+  h.ctx.aiConfirmRender(pend, false);
   out.confirm_shown = { hidden: !!(h.els.aiconfirm.hidden), html: h.els.aiconfirm.innerHTML };
   h.ctx.aiConfirmRender(null, false);
   out.confirm_hidden = { hidden: !!(h.els.aiconfirm.hidden), html: h.els.aiconfirm.innerHTML };
-  h.ctx.aiConfirmRender({ ch_a: '10-1', ch_b: '10-2', ch_c: '10-3', ch_d: '10-4' }, true);
+  h.ctx.aiConfirmRender(pend, true);
   out.confirm_running = h.els.aiconfirm.innerHTML;
   /* ★★ 同样内容再画一次**不许动 DOM**：每 3 秒重建会把用户正要点的按钮换掉
      （实测：自动化点击卡在"等待按钮"；真人手快也会点空）。数 innerHTML 被写了几次。 */
   var _w0 = h.els.aiconfirm._writes;
-  h.ctx.aiConfirmRender({ ch_a: '10-1', ch_b: '10-2', ch_c: '10-3', ch_d: '10-4' }, true);
+  h.ctx.aiConfirmRender(pend, true);
   out.confirm_same_again = { before: _w0, after: h.els.aiconfirm._writes };
 }
 { /* ⑤' /ai/ask 401：提示去 /write 解锁，不走规则版简版回答 */
@@ -3954,13 +3992,13 @@ def test_home_js_ask_behaviour() -> int:
          "★ aiClearQ / aiNewChat 后输入框高度复位",
          json.dumps(_hr, ensure_ascii=False))
     # ★★ 待确认条（助手"想请你出报告" → 人点头才跑）。文案说人话、两个按钮都在。
-    c.ok(o["confirm_shown"]["hidden"] is False and "10-1 vs 10-2" in o["confirm_shown"]["html"]
-         and "10-3 vs 10-4" in o["confirm_shown"]["html"] and "长循环" in o["confirm_shown"]["html"]
-         and "倍率" in o["confirm_shown"]["html"]
+    c.ok(o["confirm_shown"]["hidden"] is False and "10-1 / 247 vs 10-2 / 244" in o["confirm_shown"]["html"]
+         and "10-3 / 265 vs 10-4 / 266" in o["confirm_shown"]["html"] and "长循环" in o["confirm_shown"]["html"]
+         and "倍率" in o["confirm_shown"]["html"] and "四份数据集" in o["confirm_shown"]["html"]
          and "id='aicgo'" in o["confirm_shown"]["html"]
          and "id='aicno'" in o["confirm_shown"]["html"]
          and "开始生成" in o["confirm_shown"]["html"],
-         "★★ 有待确认请求 → 弹出确认条（通道 + 「开始生成」/「先不用」）",
+         "★★ 有待确认请求 → 弹出确认条（具体数据集 + 「开始生成」/「先不用」）",
          o["confirm_shown"]["html"][:120])
     c.ok(o["confirm_hidden"]["hidden"] is True and o["confirm_hidden"]["html"] == "",
          "★ 没请求 → 确认条收起来（不留空壳）", o["confirm_hidden"]["html"][:60])
@@ -4615,8 +4653,8 @@ def test_data_and_reports() -> int:
         c.ok("27-188-10-1" in home and "D:测试数据黄坤1" in home, "数据集仍然列出来")
         body = home.split("<body", 1)[-1]
         c.ok("#0f1720" not in body, "★ 数据页不再有黑底日志面板")
-        c.ok("id='rlog'" not in body, "★ 旧报告卡片的元素已不存在")
-        c.ok("生成报告" not in body, "★ 旧卡片的「生成报告」入口已移除（职责交给 /ai）")
+        c.ok("id='rlog'" not in body and "开始分析" not in body,
+             "旧卡片元素与按钮已不存在（职责交给顶级生成报告入口）")
         # ★ v2 外壳：统一令牌 + app.css；不再有旧 shell 的 #0b2d45 深色块。
         c.ok("--brand:" in home and "--ink:" in home,
              "★ 数据页用 v2 设计令牌（品牌色/墨色只有一处出处）")
@@ -5672,6 +5710,9 @@ if __name__ == "__main__":
     #   会因为"一个数据集都没有"而假红（盒子上的 glob 顺序恰好排在 selftest_console 后面才没露馅）。
     make_fake_data()
     make_fake_share()
+    for _ch, _tid in (("27-188-10-2", "244"), ("27-188-10-3", "265"),
+                      ("27-188-10-4", "266")):
+        (DATA / f"channel={_ch}" / f"testid={_tid}").mkdir(parents=True, exist_ok=True)
     rc = (test_data_contract() | test_cycle_metrics() | test_agent_facts() | test_shell() | test_family_shell() | test_modules() | test_routes() | test_home()
           | test_chat_contract() | test_actions_for_text() | test_chat_routing() | test_chat_wired()
           | test_pick_panel() | test_pick_panel_empty() | test_run_start()

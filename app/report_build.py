@@ -34,7 +34,9 @@ from datetime import datetime
 from pathlib import Path
 import paths
 
+import data_contract
 import figures as F
+import report_datasets
 import report_pack as RP
 
 # ★ 2026-11-03：报告图改用 matplotlib。
@@ -194,9 +196,14 @@ def resolve_channel_mass(mass_map: dict[str, float], channel_full: str, testid,
 
 
 def main() -> int:
-    p = argparse.ArgumentParser(description="任选两通道，一键重建报告任务包")
-    p.add_argument("--ch-a", required=True, help="通道 A（如 10-1 或 27-188-10-1）")
-    p.add_argument("--ch-b", required=True, help="通道 B（如 10-2）")
+    p = argparse.ArgumentParser(description="按具体数据集重建报告任务包")
+    p.add_argument("--dataset-a", default=None,
+                   help="数据集 A 的 dataset_id（推荐；如 neware_bts_188:27-188-10-1:263）")
+    p.add_argument("--dataset-b", default=None, help="数据集 B 的 dataset_id")
+    p.add_argument("--dataset-c", default=None, help="对② 数据集 C 的 dataset_id")
+    p.add_argument("--dataset-d", default=None, help="对② 数据集 D 的 dataset_id")
+    p.add_argument("--ch-a", default=None, help="兼容旧入口：通道 A（如 10-1 或 27-188-10-1）")
+    p.add_argument("--ch-b", default=None, help="兼容旧入口：通道 B（如 10-2）")
     p.add_argument("--label-a", default=None, help="样品 A 的图例名（默认通道号）")
     p.add_argument("--label-b", default=None, help="样品 B 的图例名（默认通道号）")
     p.add_argument("--testid-a", type=int, default=None,
@@ -204,8 +211,8 @@ def main() -> int:
     p.add_argument("--testid-b", type=int, default=None, help="同上，通道 B")
     # ★ 2026-10-09：支持**两对** —— 对① = ch-a/ch-b（长循环），对② = ch-c/ch-d（倍率）。
     #   哪张图用哪一对由 report_pack.FIGURE_PAIRS 决定（唯一出处），这里只管取数。
-    p.add_argument("--ch-c", default=None, help="对② 通道 C（如 10-3）")
-    p.add_argument("--ch-d", default=None, help="对② 通道 D（如 10-4）")
+    p.add_argument("--ch-c", default=None, help="兼容旧入口：对② 通道 C（如 10-3）")
+    p.add_argument("--ch-d", default=None, help="兼容旧入口：对② 通道 D（如 10-4）")
     p.add_argument("--label-c", default=None)
     p.add_argument("--label-d", default=None)
     p.add_argument("--testid-c", type=int, default=None)
@@ -247,6 +254,8 @@ def main() -> int:
     p.add_argument("--scaffold-dir", default=str(SCAFFOLD),
                    help="静态脚手架目录（提示词/模板/render.py）")
     args = p.parse_args()
+    if not (args.dataset_a or args.ch_a) or not (args.dataset_b or args.ch_b):
+        p.error("必须选择两份具体数据集：--dataset-a/--dataset-b（或旧入口 --ch-a/--ch-b）")
 
     data_dir = Path(args.data_dir)
     out = Path(args.out)
@@ -279,27 +288,32 @@ def main() -> int:
     masses: dict[str, tuple[float, str, str | None]] = {}
     map_unmatched: list[str] = []      # 给了质量表、但这颗通道没命中（只提示，不报错）
     map_used: set[str] = set()
-    _slots = ((args.ch_a, args.label_a or args.ch_a, args.testid_a),
-              (args.ch_b, args.label_b or args.ch_b, args.testid_b),
-              (args.ch_c, args.label_c or args.ch_c, args.testid_c),
-              (args.ch_d, args.label_d or args.ch_d, args.testid_d))
+    _slots = ((args.dataset_a or args.ch_a, args.label_a or args.dataset_a or args.ch_a, args.testid_a),
+              (args.dataset_b or args.ch_b, args.label_b or args.dataset_b or args.ch_b, args.testid_b),
+              (args.dataset_c or args.ch_c, args.label_c or args.dataset_c or args.ch_c, args.testid_c),
+              (args.dataset_d or args.ch_d, args.label_d or args.dataset_d or args.ch_d, args.testid_d))
     for entry, label, want_tid in _slots:
         if not entry:
             continue
-        key = normalize_channel(entry)
+        parsed_ds = data_contract.parse_dataset_id(entry)
+        if parsed_ds:
+            key = entry
+            channel_full = parsed_ds["channel"]
+            want_tid = parsed_ds["testid"]
+        else:
+            key = normalize_channel(entry)
+            channel_full = key
         _mi = len(cells) if len(cells) < len(mass_parts) else len(mass_parts) - 1
         cli_mass = mass_parts[_mi]
-        # ★ 先按命令行/默认值取一次数：mass-map 的精确 key 要带上**实际用到的 testid**，
-        #   而 testid 只有在 load_cell 选完桶（不指定时取最新那个）之后才知道。
         cell = RP.load_cell(data_dir, key, cli_mass, dqdv_cycles,
                             args.source, testid=want_tid)
         if not cell or cell.get("error"):
             why = (cell.get("error")
                    if cell else "找不到数据目录。该通道得有测试数据（live 或正式）")
-            print(f"  ❌ 通道 {entry}：{why}", file=sys.stderr)
+            print(f"  ❌ 数据集 {entry}：{why}", file=sys.stderr)
             continue
         mass_mg, mass_source, map_key = resolve_channel_mass(
-            mass_map, key, cell.get("testid"), cli_mass, mass_given)
+            mass_map, channel_full, cell.get("testid"), cli_mass, mass_given)
         if mass_source == RP.MASS_SOURCE_MAP:
             map_used.add(map_key)
             if abs(mass_mg - cli_mass) > 1e-12:
@@ -309,13 +323,18 @@ def main() -> int:
                                     args.source, testid=want_tid)
                 if not cell or cell.get("error"):
                     why = (cell.get("error") if cell else "按质量表重算时找不到数据目录")
-                    print(f"  ❌ 通道 {entry}：{why}", file=sys.stderr)
+                    print(f"  ❌ 数据集 {entry}：{why}", file=sys.stderr)
                     continue
         elif mass_map:
-            map_unmatched.append(key)
+            map_unmatched.append(channel_full)
+        if parsed_ds:
+            cell["dataset_id"] = entry
+        elif cell.get("dataset_id"):
+            pass
         cells[key] = cell
         labels[key] = label
         masses[key] = (mass_mg, mass_source, map_key)
+        _label_key = channel_full
         # ★ 2026-10-11：演示日志说"人话"—— 不打绝对路径、不打"缺哪些圈"（负面信息），
         #   说做了什么：载入谁的数、截至何时、覆盖多少圈、dQ/dV 取了哪些圈。
         _cut = str(cell.get("progress_updated") or "—")[:16].replace("T", " ")
@@ -323,7 +342,9 @@ def main() -> int:
         _rng = f" · 第 {_r[0]}~{_r[1]} 圈" if (len(_r) == 2 and _r[0] is not None) else ""
         _dq = cell.get("dqdv_cycles_drawn") or []
         _dqs = f" · dQ/dV 取第 {'、'.join(str(c) for c in _dq)} 圈" if _dq else ""
-        _short = short_channel(key)
+        _short = short_channel(_label_key)
+        _tid = cell.get("testid") or ""
+        _ident = f"{_short} / {_tid}" if _tid else _short
         # ★ 2026-10-29：质量的来源必须逐通道说清 —— 默认值要写"未提供真实质量"，
         #   只写一个 2 mg 会让人以为那是实测值。
         _mass_src = {
@@ -331,7 +352,7 @@ def main() -> int:
             RP.MASS_SOURCE_CLI: "命令行 --mass-mg",
             RP.MASS_SOURCE_DEFAULT: "默认 2 mg（未提供真实质量）",
         }[mass_source]
-        print(f"  ✓ {label}（通道 {_short}）· 数据截至 {_cut}{_rng}{_dqs}"
+        print(f"  ✓ {label}（数据集 {_ident}）· 数据截至 {_cut}{_rng}{_dqs}"
               f" · 活性物质质量 {mass_mg:g} mg（{_mass_src}）")
 
     if mass_map:
@@ -342,15 +363,15 @@ def main() -> int:
         _unused = [k for k in mass_map if k not in map_used]
         if _unused:
             print("  · --mass-map 里这些 key 没有任何通道命中：" + "、".join(_unused))
-    _assumed = [short_channel(k) for k, v in masses.items()
-                if v[1] == RP.MASS_SOURCE_DEFAULT]
+    _assumed = [short_channel((cells.get(k) or {}).get("channel") or k)
+                for k, v in masses.items() if v[1] == RP.MASS_SOURCE_DEFAULT]
     if _assumed:
         print(f"  ⚠️ 活性物质质量：{'、'.join(_assumed)} 未提供真实质量，"
               "按默认 2 mg 暂算 —— 比容量仅供参考（可用 --mass-map 按通道补真实质量）",
               file=sys.stderr)
 
     if len(cells) < 2:
-        print("可用的通道不足 2 个 —— 每个通道都得有测试数据", file=sys.stderr)
+        print("可用的数据集不足 2 个 —— 每一份都得有测试数据", file=sys.stderr)
         return 1
 
     # ★ 2026-10-23：**显示名与配色角色分开**。
@@ -381,30 +402,41 @@ def main() -> int:
             RP.MASS_SOURCE_CLI: "命令行 --mass-mg",
             RP.MASS_SOURCE_DEFAULT: "默认 2 mg（未提供真实质量）",
         }[_s]
+        _kch = cells[_k].get("channel") or (
+            (data_contract.parse_dataset_id(_k) or {}).get("channel") or _k)
         _mass_notes.append(
-            f"通道 {short_channel(_k)}（测试 {cells[_k].get('testid')}）："
+            f"通道 {short_channel(_kch)}（测试 {cells[_k].get('testid')}）："
             f"{_m:g} mg，来源 {_src_zh}")
     ctx = RP.build_global_context(labels, cells, _primary_mass, generated,
                                 variable_type=args.variable, dosage=args.dosage,
                                 mass_source=_primary_source, mass_notes=_mass_notes)
     # 逐通道的质量与来源：单值 mass_mg 说不全（两颗可能用不同质量），合并/复核要用
+    _chan_of = {}
+    for _k in cells:
+        _parsed = data_contract.parse_dataset_id(_k) or {}
+        _chan_of[_k] = (cells[_k].get("channel") or _parsed.get("channel")
+                        or normalize_channel(_k))
     ctx["mass"]["per_channel"] = [
-        {"channel": _k, "short": short_channel(_k), "testid": cells[_k].get("testid"),
+        {"channel": _chan_of[_k], "short": short_channel(_chan_of[_k]),
+         "testid": cells[_k].get("testid"),
+         "dataset_id": cells[_k].get("dataset_id") or "",
          "mass_mg": masses[_k][0], "source": masses[_k][1], "map_key": masses[_k][2]}
         for _k in cells]
-    ctx["selection"] = {
-        "ch_a": _keys[0], "ch_b": _keys[1],
-        "short_a": "-".join(_keys[0].split("-")[-2:]),
-        "short_b": "-".join(_keys[1].split("-")[-2:]),
-        "label_a": labels[_keys[0]], "label_b": labels[_keys[1]],
-    }
-    if len(_keys) >= 4:
-        ctx["selection"]["ch_c"] = _keys[2]
-        ctx["selection"]["ch_d"] = _keys[3]
-        ctx["selection"]["short_c"] = "-".join(_keys[2].split("-")[-2:])
-        ctx["selection"]["short_d"] = "-".join(_keys[3].split("-")[-2:])
-        ctx["selection"]["label_c"] = labels[_keys[2]]
-        ctx["selection"]["label_d"] = labels[_keys[3]]
+    ctx["selection"] = {}
+    _roles = ("a", "b", "c", "d")
+    for _ri, _k in enumerate(_keys[:4]):
+        _role = _roles[_ri]
+        _short = short_channel(_chan_of[_k])
+        _did = str(cells[_k].get("dataset_id") or "")
+        _tid = str(cells[_k].get("testid") or "")
+        ctx["selection"][f"ch_{_role}"] = _chan_of[_k]
+        ctx["selection"][f"short_{_role}"] = _short
+        ctx["selection"][f"label_{_role}"] = labels[_k]
+        ctx["selection"][f"testid_{_role}"] = _tid
+        ctx["selection"][f"tag_{_role}"] = (
+            report_datasets.dataset_tag(_did) if _did else _short)
+        if _did:
+            ctx["selection"][f"dataset_id_{_role}"] = _did
     cutoff = max((c.get("progress_updated") or "" for c in cells.values()))
     ctx["data_cutoff"] = cutoff or generated
     # ---- 数据状态标注 ----
@@ -447,7 +479,9 @@ def main() -> int:
     for key in cells:
         c = cells[key]
         fig_cells.append({
-            "label": labels[key], "role": role_labels[key], "cs": c["cs_plot"],
+            "label": labels[key], "role": role_labels[key],
+            "channel": _chan_of.get(key, ""),
+            "testid": c.get("testid"), "cs": c["cs_plot"],
             "rates": _snap_rates(F.rates_from_cs(c["cs_plot"], nominal)),
             "dqdv": c["dqdv"], "curves": c["vq1"],
             "dqdv_multi": c["dqdv_multi"],

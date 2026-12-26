@@ -462,12 +462,16 @@ def _write_manifest(data: Path, channels: list[str]) -> None:
     data.mkdir(parents=True, exist_ok=True)
     lines = []
     for i, ch in enumerate(channels):
+        tid = str(100 + i)
+        if ".." not in ch and "/" not in ch and "\\" not in ch:
+            (data / f"channel={ch}" / f"testid={tid}").mkdir(parents=True, exist_ok=True)
         lines.append(json.dumps({
-            "key": f"{ch}|{100 + i}", "channel": ch,
-            "testid": str(100 + i), "barcode": f"B{i}",
+            "key": f"{ch}|{tid}", "channel": ch, "devtype": 27, "devid": 188,
+            "testid": tid, "barcode": f"B{i}",
             "collected_at": "2026-12-16T00:00:00",
-            "dir": f"channel={ch}/testid={100 + i}",
-            "soh": {"available": False},
+            "upload_complete": True,
+            "dir": f"channel={ch}/testid={tid}",
+            "soh": {"available": True, "cycle_count": 10},
         }, ensure_ascii=False))
     (data / "manifest.jsonl").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
@@ -511,26 +515,33 @@ def test_reports_validation(c: Checker) -> None:
     c.ok(reports_service.find_report(share, "10-1", "10-2", "10-3", "10-4\\..") is None,
          "★ find_report 非法 d → None")
 
-    # validate_report_choice：即使 manifest 里塞了非法形状的通道也必须拒绝
+    # validate_report_choice：认具体 dataset_id，拒绝纯通道名/不存在的数据集
     weird_data = root / "data_weird"
     _write_manifest(weird_data, ["27-188-10-1", "27-188-10-2", "bad/chan"])
-    ok, msg = reports_service.validate_report_choice(weird_data, "10-1", "10-2")
-    c.ok(ok is True, "validate_report_choice 合法通道通过")
-    ok2, msg2 = reports_service.validate_report_choice(weird_data, "bad/chan", "10-2")
-    c.ok(ok2 is False, "★★ validate_report_choice 拒绝非法通道格式（即使 manifest 含它）",
+    ds1 = "neware_bts_188:27-188-10-1:100"
+    ds2 = "neware_bts_188:27-188-10-2:101"
+    ok, msg = reports_service.validate_report_choice(weird_data, ds1, ds2)
+    c.ok(ok is True, "validate_report_choice 合法 dataset_id 通过")
+    ok2, msg2 = reports_service.validate_report_choice(weird_data, "10-1", "10-2")
+    c.ok(ok2 is False and "dataset_id" in msg2,
+         "★★ validate_report_choice 拒绝只给通道名（必须选具体数据集）",
          f"{ok2}｜{msg2[:100]}")
+    ok3, msg3 = reports_service.validate_report_choice(
+        weird_data, "neware_bts_188:27-188-10-1:999", ds2)
+    c.ok(ok3 is False and "不存在" in msg3,
+         "★★ validate_report_choice 拒绝不存在的数据集", f"{ok3}｜{msg3[:100]}")
 
     # report_start：非法格式必须在 archive / 起进程之前拒绝
     share2 = root / "share2"
     sentinel = share2 / "ran.sentinel"
     _fake_report_script(share2, sentinel)
-    okb, msgb = reports_service.report_start(data, share2, "../evil", "10-2")
-    c.ok(okb is False, "★★ report_start 拒绝非法通道格式（不起任务）",
+    okb, msgb = reports_service.report_start(data, share2, "../evil", ds2)
+    c.ok(okb is False, "★★ report_start 拒绝非法 dataset_id（不起任务）",
          f"{okb}｜{msgb[:120]}")
     time.sleep(0.4)
-    c.ok(not sentinel.exists(), "★★ report_start 非法通道未执行入口脚本（哨兵不存在）")
+    c.ok(not sentinel.exists(), "★★ report_start 非法输入未执行入口脚本（哨兵不存在）")
     c.ok(reports_service.report_state(data).get("state") != "running",
-         "report_start 非法通道未写 running 状态")
+         "report_start 非法输入未写 running 状态")
 
     # archive_existing_reports：合法归档；非法通道返回空且不能穿越到共享目录外
     share3 = root / "share3"
@@ -837,12 +848,13 @@ def test_http_suite(c: Checker) -> None:
         report_before = sorted(p.relative_to(root).as_posix()
                                for p in root.rglob("*") if p.is_file())
         st, low, raw, _ = _http(
-            port, "POST", "/report/start?a=99-99&b=10-2", body=b"",
-            headers=protect_headers)
+            port, "POST",
+            "/report/start?ds_a=neware_bts_188:27-188-10-1:999&ds_b=neware_bts_188:27-188-10-2:101",
+            body=b"", headers=protect_headers)
         obj = _json_of(raw) or {}
         time.sleep(0.4)
-        c.ok(st == 200 and obj.get("ok") is False and "不可用" in str(obj.get("msg") or ""),
-             "★★ POST /report/start 先走 validate_report_choice（不存在的通道被拒）",
+        c.ok(st == 200 and obj.get("ok") is False and "不存在" in str(obj.get("msg") or ""),
+             "★ POST /report/start 先走 validate_report_choice（不存在的数据集被拒）",
              raw[:180])
         c.ok(not sentinel.exists(), "★ /report/start 被拒后入口脚本未被执行")
         c.ok(reports_service.report_state(data).get("state") != "running",

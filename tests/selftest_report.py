@@ -1033,6 +1033,42 @@ def test_role_labels_figures(c: Checker) -> None:
          _F.cycle_color("1% Q④", 4, 5, 0, role="长循环实验样"))
 
 
+def test_dataset_id_selection(c: Checker) -> None:
+    print(BAR); print("⑨ 按具体 dataset_id 取数：同通道不同 testid 可对比、不猜最新"); print(BAR)
+    out_ds = TMP / "dataset_sel"
+    r = subprocess.run(
+        [sys.executable, str(APP_DIR / "report_build.py"),
+         "--dataset-a", "neware_bts_188:27-188-10-1:263",
+         "--label-a", "长循环实验样",
+         "--dataset-b", "neware_bts_188:27-188-10-1:20",
+         "--label-b", "长循环对比样",
+         "--mass-mg", "2", "--data-dir", str(DATA), "--out", str(out_ds),
+         "--scaffold-dir", str(SCAFFOLD)],
+        cwd=str(HERE), capture_output=True, text=True, encoding="utf-8")
+    c.ok(r.returncode == 0, "★ 同通道两份不同 dataset_id 能生成任务包",
+         (r.stderr or r.stdout)[-500:])
+    if r.returncode == 0:
+        ctx = json.loads((out_ds / "global_context.json").read_text(encoding="utf-8-sig"))
+        sel = ctx.get("selection") or {}
+        c.ok(sel.get("dataset_id_a") == "neware_bts_188:27-188-10-1:263"
+             and sel.get("dataset_id_b") == "neware_bts_188:27-188-10-1:20",
+             "★★ selection 记录两份具体 dataset_id", str(sel))
+        c.ok(sel.get("tag_a") == "188-10-1t263" and sel.get("tag_b") == "188-10-1t20",
+             "★ 产物名片段带测试号，同通道不撞名", str(sel))
+        c.ok(sel.get("testid_a") == "263" and sel.get("testid_b") == "20",
+             "★ 两份数据的 testid 各自独立", str(sel))
+    bad = subprocess.run(
+        [sys.executable, str(APP_DIR / "report_build.py"),
+         "--dataset-a", "neware_bts_188:27-188-10-1:999",
+         "--dataset-b", "neware_bts_188:27-188-10-1:20",
+         "--data-dir", str(DATA), "--out", str(out_ds),
+         "--scaffold-dir", str(SCAFFOLD)],
+        cwd=str(HERE), capture_output=True, text=True, encoding="utf-8")
+    c.ok(bad.returncode != 0 and "不存在" in (bad.stderr or bad.stdout),
+         "★★ 指定不存在的数据集直接报错，不静默回退到最新", (bad.stderr or bad.stdout)[-300:])
+    shutil.rmtree(out_ds, ignore_errors=True)
+
+
 def main() -> int:
     c = Checker()
     test_scaffold_is_single_home(c)
@@ -1344,6 +1380,7 @@ def main() -> int:
     c.ok(all(f">{t}</text>" in svg for t in ("1", "10", "50", "100", "200", "300")),
          "六个刻度全在图上（span=True 把轴撑到 300 圈）")
 
+    test_dataset_id_selection(c)
     shutil.rmtree(TMP, ignore_errors=True)
     print()
     print(BAR)

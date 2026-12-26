@@ -136,8 +136,10 @@ def _query(output: str, args) -> dict | None:
 def _request(output: str, args) -> dict | None:
     if not isinstance(args, dict):
         return None
-    names = ("ch_a", "ch_b", "ch_c", "ch_d")
+    names = ("ds_a", "ds_b", "ds_c", "ds_d")
     channels = [_clean(args.get(k)) for k in names]
+    if not any(channels):
+        channels = [_clean(args.get(k)) for k in ("ch_a", "ch_b", "ch_c", "ch_d")]
     if not any(channels):
         # 工具参数名也可能是 a/b/c/d；只取真的给了的，不猜。
         channels = [_clean(args.get(k)) for k in ("a", "b", "c", "d")]

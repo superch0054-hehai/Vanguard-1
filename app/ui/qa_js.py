@@ -33,6 +33,9 @@ function aiClose(){
    之前对话确认成功只跳 /ai/run（不带通道），进度页拿不到"本次对比"的四个通道。 */
 function aiRunHref(v){
   var q = [];
+  ['ds_a','ds_b','ds_c','ds_d'].forEach(function(k){
+    if (v && v[k]) q.push(k + '=' + encodeURIComponent(v[k]));
+  });
   ['a','b','c','d'].forEach(function(k){
     if (v && v[k]) q.push(k + '=' + encodeURIComponent(v[k]));
   });
@@ -129,31 +132,42 @@ function aiConfirmRender(p, running){
   if (!el) return;
   /* ★ 只在**内容变了**才重建 DOM：每 3 秒重建一次会把用户正要点的那个按钮换掉
      （实测：自动化点击卡在"等待按钮"，真人手快也会点空）。 */
-  var sig = (p && p.ch_a && p.ch_b)
-          ? [p.ch_a, p.ch_b, p.ch_c || "", p.ch_d || "", running ? "r" : "-"].join("|") : "";
+  var sig = (p && p.ds_a && p.ds_b)
+          ? [p.ds_a, p.ds_b, p.ds_c || "", p.ds_d || "", running ? "r" : "-"].join("|") : "";
   if (sig === AIC_SIG) return;
   AIC_SIG = sig;
   if (!sig){ el.hidden = true; el.innerHTML = ""; return; }
   el.hidden = false;
-  /* 一份报告是**两条对、四颗通道**（报告里那两对是分开的：长循环 + 倍率） */
-  var pairs = "长循环 <b>" + aiEsc(p.ch_a) + " vs " + aiEsc(p.ch_b) + "</b>";
-  if (p.ch_c && p.ch_d) pairs += "　倍率 <b>" + aiEsc(p.ch_c) + " vs " + aiEsc(p.ch_d) + "</b>";
+  var na = aiEsc(p.names_a || p.ds_a), nb = aiEsc(p.names_b || p.ds_b);
+  var nc = aiEsc(p.names_c || p.ds_c || ""), nd = aiEsc(p.names_d || p.ds_d || "");
+  var pairs = "长循环 <b>" + na + " vs " + nb + "</b>";
+  if (p.ds_c && p.ds_d) pairs += "　倍率 <b>" + nc + " vs " + nd + "</b>";
+  var un = (p.unfinished && p.unfinished.length)
+         ? "<div class='aiunfin'>包含未完成数据集：" + aiEsc(p.unfinished.join("、"))
+           + "。数据仍会增长，需要再次确认。</div>" : "";
   el.innerHTML = "<div>分析助手想生成一份报告：" + pairs
-               + "（共四颗，约 1 分钟，过程可见）"
+               + "（共四份数据集，约 1 分钟，过程可见）" + un
                + (running ? "<br><span class='muted'>不过现在正有一份在跑，先等它跑完。</span>" : "")
                + "</div><div class='btns'>"
                + "<button type='button' id='aicgo'" + (running ? " disabled" : "") + ">开始生成</button>"
                + "<button type='button' class='ghost' id='aicno'>先不用</button></div>";
   var go = document.getElementById('aicgo'), no = document.getElementById('aicno');
+  var needConfirm = !!(p.unfinished && p.unfinished.length);
+  var confirmed = false;
   if (go) go.onclick = function(){
+    if (needConfirm && !confirmed){
+      confirmed = true;
+      go.disabled = false;
+      go.textContent = "再次点击确认使用未完成数据集";
+      return;
+    }
     go.disabled = true; go.textContent = "正在开始…";
-    fetch('/ai/report-approve', {method: 'POST'}).then(function(r){ return r.json(); })
+    var url = '/ai/report-approve' + (needConfirm ? '?confirm_unfinished=1' : '');
+    fetch(url, {method: 'POST'}).then(function(r){ return r.json(); })
       .then(function(d){
         if (d && d.ok){
-          /* ★ 与按钮入口同一个地址拼法：带上真正起跑的四颗通道。
-             原来这里跳裸 /ai/run，进度页拿不到通道、看着像出错（2026-10-26）。 */
-          window.location.href = aiRunHref(d.a ? d
-              : {a: p.ch_a, b: p.ch_b, c: p.ch_c, d: p.ch_d});
+          window.location.href = aiRunHref(d.ds_a ? d
+              : {ds_a: p.ds_a, ds_b: p.ds_b, ds_c: p.ds_c, ds_d: p.ds_d});
           return;
         }
         go.disabled = false; go.textContent = "开始生成";

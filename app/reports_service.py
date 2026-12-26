@@ -16,6 +16,8 @@ from datetime import datetime
 from pathlib import Path
 
 from dataset_info import human_ts, page, short_channels
+import data_contract
+import report_datasets
 
 # 批次 7：通道名统一格式（拒绝空白、`/`、`\`、`..`、`&`、引号、控制字符等）。
 CHANNEL_RE = re.compile(r"[0-9A-Za-z][0-9A-Za-z-]*")
@@ -27,6 +29,18 @@ def _valid_channel(value) -> bool:
 
 def _channel_format_error() -> str:
     return "通道格式不合法：只允许字母、数字和连字符，并以字母或数字开头。"
+
+
+def _dataset_format_error() -> str:
+    return "报告必须选择具体数据集（dataset_id），不能只给通道名；例如 neware_bts_188:27-188-10-1:263。"
+
+
+def _selection_segment(value) -> str:
+    """数据集 id → 产物名片段；旧通道名原样保留（历史兼容）。"""
+    text = str(value or "").strip()
+    if data_contract.parse_dataset_id(text):
+        return report_datasets.dataset_tag(text)
+    return text if _valid_channel(text) else ""
 
 # 报告产物的两个落点（进行中那份 / 正式数据集那份）。
 # ★ 唯一出处：报告页列文件、console.find_report() 与归档逻辑都按它找。
@@ -152,12 +166,14 @@ def archive_existing_reports(share_dir: Path | None, ch_a: str, ch_b: str,
       而文件名里的时间戳说的是"什么时候被归档的"，两者本来就不一定是同一秒。
     ★ 任何一步失败只打警告并跳过 —— 历史是增强，不该挡住出报告。
     """
+    vals = [ch_a, ch_b, ch_c, ch_d]
     if not share_dir or not ch_a or not ch_b:
         return []
-    if not all(_valid_channel(x) for x in (ch_a, ch_b, ch_c, ch_d) if x):
+    segs = [_selection_segment(x) for x in vals if x]
+    if len(segs) != len([x for x in vals if x]) or not all(segs):
         return []
     share = Path(share_dir)
-    nm = "_vs_".join([x for x in (ch_a, ch_b, ch_c, ch_d) if x])
+    nm = "_vs_".join(segs)
     stamp = datetime.now().strftime(ARCHIVE_TS_FMT)
     dest = _archive_dest_dir(share)
     made: list[Path] = []
@@ -380,129 +396,110 @@ def report_state(data_dir: Path) -> dict:
 
 REPORT_SOURCES = ("live", "official", "auto")
 
-def validate_report_choice(data_dir: Path, ch_a: str, ch_b: str,
-                           ch_c: str = "", ch_d: str = "",
-                           require_four: bool = False) -> tuple[bool, str]:
-    """报告四个通道的校验 —— **按钮入口与对话确认共用这一处**。
-
-    为什么要抽出来：原来 `/ai/run` 只查"空/重复/缺一对"，而对话确认还查
-    "通道真不真存在"。同一个选择走两条入口会得到不同结果（而且按钮那条会起一个
-    注定失败的任务）。现在两条路都先过这里，再看 report_start 的"一次只准一个"。
-
-    `require_four=True`：对话那条必须四颗（agent 登记时也要求四颗）；
-    按钮入口保留老的两通道调用（只给 a/b）可用 —— 历史流程仍合法。
-    """
-    raw_vals = [str(x or "") for x in (ch_a, ch_b, ch_c, ch_d)]
-    for x in raw_vals:
-        if x and not _valid_channel(x):
-            return False, _channel_format_error()
+def validate_report_choice(data_dir: Path, ds_a: str, ds_b: str,
+                           ds_c: str = "", ds_d: str = "",
+                           require_four: bool = False,
+                           allow_unfinished: bool = False) -> tuple[bool, str]:
+    """校验四份具体数据集：按钮入口与对话确认共用这一处。"""
+    raw_vals = [str(x or "") for x in (ds_a, ds_b, ds_c, ds_d)]
     vals = [x.strip() for x in raw_vals]
+    for x in vals:
+        if x and not data_contract.is_valid_dataset_id(x):
+            return False, _dataset_format_error()
     if not vals[0] or not vals[1]:
-        return False, "长循环那一对的两个通道都要选。"
+        return False, "长循环那一对的两份数据集都要选。"
     if bool(vals[2]) != bool(vals[3]):
-        return False, "倍率那一对的两个通道要么都选、要么都不选。"
+        return False, "倍率那一对的两份数据集要么都选、要么都不选。"
     if require_four and not (vals[2] and vals[3]):
-        return False, ("报告要四颗通道：长循环那对（实验样 / 对比样）"
+        return False, ("报告要四份数据集：长循环那对（实验样 / 对比样）"
                        "＋ 倍率那对（实验样 / 对比样）。")
     given = [x for x in vals if x]
     dup = sorted({x for x in given if given.count(x) > 1})
     if dup:
-        return False, f"四个通道不能重复：{'、'.join(dup)} 重复了。"
-    known = short_channels(data_dir)
-    bad = [x for x in given if x not in known]
-    if bad:
-        return False, (f"请求里的通道现在不可用（{'、'.join(bad)}）。"
-                       f"本实验室目前在用的通道是："
-                       f"{'、'.join(known) if known else '（一份数据都还没有）'}。")
+        return False, f"四份数据集不能重复：{'、'.join(dup)} 重复了。"
+    unfinished: list[str] = []
+    for did in given:
+        item = report_datasets.find(Path(data_dir), did)
+        if item is None or not item.get("dir_exists"):
+            return False, f"数据集不存在或已不可用：{did}"
+        cycles = item.get("cycles")
+        if isinstance(cycles, int) and cycles == 0:
+            return False, f"数据集还没有跑出任何一圈，不能出报告：{item.get('name') or did}"
+        if item.get("unfinished"):
+            unfinished.append(str(item.get("name") or did))
+    if unfinished and not allow_unfinished:
+        return False, ("所选数据集中有未完成的数据集（"
+                       + "、".join(unfinished)
+                       + "）。数据仍在增长，请确认后再生成。")
     return True, ""
 
-def report_start(data_dir: Path, share_dir: Path | None, ch_a: str, ch_b: str,
-                 source: str = "auto", ch_c: str = "", ch_d: str = "",
-                 requested_by: str = "") -> tuple[bool, str]:
-    """起一次「生成报告」。★ **一次只准一个** —— 它们共用同一个输出目录。
-
-    `requested_by`：这活儿是谁提的（空 = 人点的；"agent" = 首页助手登记、人点确认后才跑）。
-    它只写进状态文件（给审计与界面看），**不传给入口脚本**（那个位置只认 live/official/auto）。
-    """
-    for x in (ch_a, ch_b, ch_c, ch_d):
-        if x and not _valid_channel(x):
-            return False, _channel_format_error()
+def report_start(data_dir: Path, share_dir: Path | None, ds_a: str, ds_b: str,
+                 source: str = "auto", ds_c: str = "", ds_d: str = "",
+                 requested_by: str = "", allow_unfinished: bool = False
+                 ) -> tuple[bool, str]:
+    """按四份具体数据集起一次「生成报告」；同一时刻只准一个任务。"""
     if source not in REPORT_SOURCES:
-        # 宁可不跑，也不起一个注定失败的任务（入口脚本会直接 rc=2 退出）
         return False, f"内部错误：来源只能是 {'/'.join(REPORT_SOURCES)}，收到 {source!r}。"
+    ok, why = validate_report_choice(
+        Path(data_dir), ds_a, ds_b, ds_c, ds_d, allow_unfinished=allow_unfinished)
+    if not ok:
+        return False, why
     if not share_dir:
         return False, "没有配置共享目录（--share-dir），生成报告需要它。"
-    script = share_dir / "换通道出报告.sh"
+    script = Path(share_dir) / "换通道出报告.sh"
     if not script.exists():
         return False, f"找不到 {script}"
-    # ★ 服务端不许信任前端：空通道会让入口脚本带着空参数跑（起一个注定失败的任务）。
-    #   注意保持老调用方式可用：前两个必填，第三/四个 **要么都给要么都不给**（两通道流程仍然合法）。
-    #   文案面向用户，不出现 a/b/c/d 这类内部参数名。
-    if not ch_a or not ch_b:
-        return False, "至少要先选定两个通道（长循环那一对的实验样与对比样）。"
-    if bool(ch_c) != bool(ch_d):
-        return False, "倍率那一对的两个通道要么都选、要么都不选（现在只选了一个）。"
-    _given = [x for x in (ch_a, ch_b, ch_c, ch_d) if x]
-    if len(set(_given)) != len(_given):
-        return False, "四个通道不能重复：同一个通道不能既是实验样又是对比样。"
-    # TODO（本轮有意未做）：还没校验"通道在不在 manifest 里"。现在只要有 4 个不重复的
-    #   非空字符串就放行，于是 a=不存在的通道 也会起一个注定失败的任务。
-    #   该补：起进程前用 load_manifest(data_dir) 取真实通道集合（short_channel），
-    #   逐个校验 _given ⊆ 该集合，不在就 return False 并点名是哪个通道；
-    #   另需挡掉 10 1 这类带空格/分隔符的注入式输入（按 \s 和 & 拒绝或先 normalize）。
+    parsed = [data_contract.parse_dataset_id(x) for x in (ds_a, ds_b, ds_c, ds_d) if x]
+    ch = [report_datasets._short_channel(p["channel"]) for p in parsed]
+    ch_a, ch_b = ch[0], ch[1]
+    ch_c, ch_d = (ch[2], ch[3]) if len(ch) >= 4 else ("", "")
     st = report_state(data_dir)
     if st.get("state") == "running":
         return False, (f"已经有一个报告任务在跑（{st.get('ch_a')} vs {st.get('ch_b')}，"
                        f"开始于 {human_ts(st.get('started_at'))}）—— 等它跑完再点。")
     log_p, state_p = report_paths(data_dir)
     log_p.parent.mkdir(parents=True, exist_ok=True)
-    # ★ 历史报告：新任务会覆盖同名 canonical，先把**现在这份**留成带时间戳的归档。
-    #   放在真正 Popen 之前（覆盖发生在新任务里）；归档失败只告警、不阻止出报告。
     try:
-        archive_existing_reports(share_dir, ch_a, ch_b, ch_c, ch_d)
-    except Exception as exc:   # 历史是增强，任何意外都不该让"生成报告"起不来
+        archive_existing_reports(share_dir, ds_a, ds_b, ds_c, ds_d)
+    except Exception as exc:   # noqa: BLE001
         print(f"[WARN] 历史报告归档异常（不影响本次生成）：{exc}", file=sys.stderr)
-    # ★ PYTHONUNBUFFERED：不缓冲，否则日志会憋到最后一次性冒出来，进度就白做了
     env = dict(os.environ, PYTHONUNBUFFERED="1")
-    # 对②（倍率那对）用环境变量传下去，不动位置参数
-    if ch_c:
-        env["CH_C"] = ch_c
-    if ch_d:
-        env["CH_D"] = ch_d
-    # ★ 默认图例名 = 角色名（用户 2026-10-09 拍板）。两对必须不同，否则 vs 名撞车
+    if ds_c:
+        env["CH_C"] = ds_c
+    if ds_d:
+        env["CH_D"] = ds_d
+    env["DATASET_A"] = ds_a
+    env["DATASET_B"] = ds_b
+    if ds_c:
+        env["DATASET_C"] = ds_c
+    if ds_d:
+        env["DATASET_D"] = ds_d
     env.setdefault("LABEL_A", "长循环实验样")
     env.setdefault("LABEL_B", "长循环对比样")
     env.setdefault("LABEL_C", "倍率实验样")
     env.setdefault("LABEL_D", "倍率对比样")
     with open(log_p, "w", encoding="utf-8") as fh:
         try:
-            # ★ 2026-10-09：用一层 shell 包住 —— 跑完把**收尾标记**写进日志。
-            #   为什么不用 pid 判断：父进程不回收子进程，子进程会变僵尸，
-            #   而 os.kill(pid,0) 对僵尸**返回成功** → 状态永远卡在 running
-            #   （实测：报告早跑完了、界面却一直"进行中"、还不让点第二次）。
             cmd = '"$1" "$2" "$3" "$4" ; rc=$? ; printf "\n[DONE] rc=%s\n" "$rc" >> "$5"'
-            # ★ 用**绝对路径**的 bash（盒子/Linux 上 which("bash") = /bin/bash，语义不变）。
-            #   为什么不能只写 "bash"：在 Windows 上由原生进程按**裸名**拉起 Git-Bash 时，
-            #   它会把 `-c` 之后的定位参数整段丢掉（实测 $1..$5 全空 → 脚本根本没被执行、
-            #   日志里只有 ": command not found"），于是本地自检永远起不来任务。
-            #   给 argv[0] 一个路径就正常了；找不到就退回裸名（与原来一致，不新增失败面）。
             _bash = shutil.which("bash") or "bash"
             proc = subprocess.Popen([_bash, "-c", cmd, "run", str(script),
-                                    ch_a, ch_b, source, str(log_p)],
+                                    ds_a, ds_b, source, str(log_p)],
                                     cwd=str(share_dir), stdout=fh,
                                     stderr=subprocess.STDOUT, env=env,
                                     start_new_session=True)
         except OSError as exc:
             return False, f"起不来：{exc}"
     state_p.write_text(json.dumps({
-        "state": "running", "pid": proc.pid, "ch_a": ch_a, "ch_b": ch_b,
-        "ch_c": ch_c, "ch_d": ch_d,   # 对②（倍率那对）；报告升级成两对后就会用上
+        "state": "running", "pid": proc.pid,
+        "ch_a": ch_a, "ch_b": ch_b, "ch_c": ch_c, "ch_d": ch_d,
+        "ds_a": ds_a, "ds_b": ds_b, "ds_c": ds_c, "ds_d": ds_d,
+        "dataset_ids": [x for x in (ds_a, ds_b, ds_c, ds_d) if x],
+        "allow_unfinished": bool(allow_unfinished),
         "source": source,
-        # 谁提的：空 = 人在页面上点的；"agent" = 首页助手登记、人点确认后才跑
         "requested_by": requested_by,
         "started_at": datetime.now().isoformat(timespec="seconds"),
     }, ensure_ascii=False, indent=1), encoding="utf-8")
-    return True, f"已开始：{ch_a} vs {ch_b}"
+    return True, f"已开始：{ch_a} / {parsed[0]['testid']} vs {ch_b} / {parsed[1]['testid']}"
 
 def report_status(data_dir: Path, share_dir: Path | None, since: int = 0) -> dict:
     """状态 + 当前阶段 + 日志**新增**的行（网页每秒拉一次，不重复传旧行）。"""
@@ -542,11 +539,19 @@ def report_status(data_dir: Path, share_dir: Path | None, since: int = 0) -> dic
     #   根本没产出（或产出是半成品），却会让前端亮出"打开报告"，点开是**上一轮**那份同名旧报告
     #   （演示时会被当成刚生成的）。
     if share_dir and st.get("state") == "done":
-        # 与 _serve_report 的兜底保持一致（**同一个 find_report**）：
-        # 否则"报告明明出好了、按钮却不出来"（两边规则不一致就会这样）。
-        _p = find_report(share_dir, st.get("ch_a") or "", st.get("ch_b") or "",
-                         st.get("ch_c") or "", st.get("ch_d") or "")
+        _seg = []
+        for _role in ("a", "b", "c", "d"):
+            _ds = str(st.get("ds_" + _role) or "").strip()
+            _seg.append(report_datasets.dataset_tag(_ds) if _ds else str(st.get("ch_" + _role) or ""))
+        st["selection_segments"] = [x for x in _seg if x]
+        _p = find_report(share_dir, *_seg)
         st["report"] = _p is not None
+    elif st.get("state") != "idle":
+        _seg = []
+        for _role in ("a", "b", "c", "d"):
+            _ds = str(st.get("ds_" + _role) or "").strip()
+            _seg.append(report_datasets.dataset_tag(_ds) if _ds else str(st.get("ch_" + _role) or ""))
+        st["selection_segments"] = [x for x in _seg if x]
     return st
 
 
@@ -577,7 +582,7 @@ def serve_report(h, a: str, b: str, c: str = "", d: str = "",
 
 
 
-def serve_report_raw(h, name: str, dl: bool = False):
+def serve_report_raw(h, name: str, dl: bool = False):  # noqa: D401
     """按**文件名**发一份报告（历史归档用；`GET /report/raw?name=…`）。
 
     ★ 为什么不走 find_report：归档名里带时间戳，通道还原不回去；而 find_report

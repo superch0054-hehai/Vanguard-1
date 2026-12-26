@@ -357,7 +357,11 @@ def resolve_dataset(root: Path, dataset_id) -> tuple[dict | None, Path | None]:
         return rec, ddir
 
     # manifest 里没有：只接受「通道能派生出同一个 instrument」的 live/正式目录。
-    known = data_contract.instrument_for_channel(channel, devices=devices)
+    parts = str(channel or "").split("-")
+    devtype = int(parts[0]) if len(parts) == 4 and parts[0].isdigit() else None
+    devid = int(parts[1]) if len(parts) == 4 and parts[1].isdigit() else None
+    known = data_contract.instrument_for_channel(
+        channel, devices=devices, devtype=devtype, devid=devid)
     if not known or known != instrument:
         return None, None
     return None, _bucket_dir(root, channel, testid)

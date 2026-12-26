@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 
 from analysis_data import value as measurement_value
+import data_contract
 import figures as F
 from report_pack_spec import BASELINE_CYCLE, DQDV_CYCLES
 from report_pack_stats import peaks
@@ -47,13 +48,28 @@ def _load_cell(data_dir: Path, channel: str, mass_mg: float,
     testid：指定用哪一个测试。不给就取**最新的那个**（= 该通道当前在跑的测试）。
     """
     mass_g = mass_mg / 1000.0
+    requested_dataset_id = ""
+    parsed_ds = data_contract.parse_dataset_id(channel)
+    if parsed_ds:
+        requested_dataset_id = channel
+        channel = parsed_ds["channel"]
+        if testid is None:
+            testid = parsed_ds["testid"]
+        elif str(testid) != parsed_ds["testid"]:
+            return {"error": "数据集 ID 与 testid 参数不一致"}
+    if testid is not None and str(testid).strip().isdigit():
+        testid = int(str(testid).strip())
     # 先按来源筛掉不看的那些根，再在剩下的根里找 —— 否则会出现
     # "live 里明明有 264、却因为在 official 里找不到而误报没有"（2026-10-04 实测踩到）。
     from source_binding import read_binding, table_path, registered_records, registered_directory
-    registered = [r for r in registered_records(data_dir) if r.get("source_binding")
-                  and (r.get("dataset_id") == channel or
-                       (str(r.get("channel")) == channel and
-                        (testid is None or str(r.get("testid")) == str(testid))))]
+    if requested_dataset_id:
+        registered = [r for r in registered_records(data_dir)
+                      if r.get("source_binding") and r.get("dataset_id") == requested_dataset_id]
+    else:
+        registered = [r for r in registered_records(data_dir) if r.get("source_binding")
+                      and (r.get("dataset_id") == channel or
+                           (str(r.get("channel")) == channel and
+                            (testid is None or str(r.get("testid")) == str(testid))))]
     if registered:
         registered.sort(key=lambda r: str(r.get("collected_at") or ""), reverse=True)
         rec = registered[0]
@@ -105,8 +121,12 @@ def _load_cell(data_dir: Path, channel: str, mass_mg: float,
         if source in ("live", "official"):
             cands = [c for c in cands if c[1] == source]
         if testid is not None and not cands:
+            if requested_dataset_id:
+                return {"error": f"数据集不存在或已不可用：{requested_dataset_id}"}
             return {"error": f"该通道没有 testid={testid}（可选：{sorted(set(avail))}）"}
         if not cands:
+            if requested_dataset_id:
+                return {"error": f"数据集不存在或已不可用：{requested_dataset_id}"}
             return {}
         # live（进行中的新数据）优先；否则正式
         dd = next((c[0] for c in cands if c[1] == "live"), cands[0][0])
@@ -310,6 +330,7 @@ def _load_cell(data_dir: Path, channel: str, mass_mg: float,
 
     return {
         "dir": str(dd), "kind": kind, "testid": cands[0][2] if cands else None,
+        "channel": channel, "dataset_id": requested_dataset_id,
         "v_min": v_min, "v_max": v_max,
         "cs": cs, "effective_cycles": len(trend),
         # 画图用的逐圈序列：**与趋势/指标同一套圈**（进行中数据的末圈被截断，

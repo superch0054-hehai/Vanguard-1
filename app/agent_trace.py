@@ -33,7 +33,7 @@ TOOL_ARG_KEYS = (
     "channel", "testid", "dataset_id", "instrument",
     "from_cycle", "to_cycle", "limit", "since", "until",
     "kind", "scope", "query",
-    "ch_a", "ch_b", "ch_c", "ch_d",
+    "ch_a", "ch_b", "ch_c", "ch_d", "ds_a", "ds_b", "ds_c", "ds_d",
 )
 EXCERPT_LIMIT = 500
 

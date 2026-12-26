@@ -129,18 +129,19 @@ TOOLS = (
     },
     {
         "name": "lab_request_report",
-        "description": ("请求平台生成一份 SOH 分析报告。**一份报告要四颗通道（两条对）**："
-                        "长循环那对（ch_a 实验样 / ch_b 对比样）＋ 倍率那对（ch_c 实验样 / ch_d 对比样）。"
+        "description": ("向平台登记生成一份 SOH 分析报告。**必须传四份具体数据集的 dataset_id**"
+                        "（先查 lab_query_datasets / lab_list_datasets，不要传通道名）："
+                        "长循环那对（ds_a 实验样 / ds_b 对比样）＋ 倍率那对（ds_c 实验样 / ds_d 对比样）。"
                         "只登记请求，**不会立刻开跑** —— 使用者在页面上点确认后才开始。"),
         "inputSchema": {
             "type": "object",
             "properties": {
-                "ch_a": {"type": "string", "description": "长循环 · 实验样 通道短名，例如 10-1"},
-                "ch_b": {"type": "string", "description": "长循环 · 对比样 通道短名，例如 10-2"},
-                "ch_c": {"type": "string", "description": "倍率 · 实验样 通道短名，例如 10-3"},
-                "ch_d": {"type": "string", "description": "倍率 · 对比样 通道短名，例如 10-4"},
+                "ds_a": {"type": "string", "description": "长循环 · 实验样 的 dataset_id"},
+                "ds_b": {"type": "string", "description": "长循环 · 对比样 的 dataset_id"},
+                "ds_c": {"type": "string", "description": "倍率 · 实验样 的 dataset_id"},
+                "ds_d": {"type": "string", "description": "倍率 · 对比样 的 dataset_id"},
             },
-            "required": ["ch_a", "ch_b", "ch_c", "ch_d"],
+            "required": ["ds_a", "ds_b", "ds_c", "ds_d"],
             "additionalProperties": False,
         },
         # ★ 它**不是只读**（会写一条待确认请求）—— 如实标 true 会让客户端以为没副作用。
@@ -151,8 +152,8 @@ TOOLS = (
         #   若按注解推成 ask，QwenPaw 会**阻塞等 300 秒**（实测）⇒ 演示先卡住再报连不上。
         #   所以这里的 allow 不是"放松"，是"把闸门放在正确的地方"（我们页面上那一下）。
         "policy_effect": "allow",
-        "handler": lambda root, args: tool_request_report(root, args.get("ch_a", ""), args.get("ch_b", ""),
-                                                           args.get("ch_c", ""), args.get("ch_d", "")),
+        "handler": lambda root, args: tool_request_report(root, args.get("ds_a", ""), args.get("ds_b", ""),
+                                                           args.get("ds_c", ""), args.get("ds_d", "")),
     },
     {
         "name": "lab_facts_lookup",

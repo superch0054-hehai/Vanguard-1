@@ -7,6 +7,8 @@ from ui.qa_css import CHAT_P2_CSS
 from ui.qa_js import home_js
 from ui.shell import BRAND, SUB, _c, _esc, _icon, shell
 
+import report_datasets
+
 # ============================================================================
 # ② 内容常量与聊天契约：界面上"说什么"全集中在这一块（改一处即全改）
 # ============================================================================
@@ -20,8 +22,8 @@ from ui.shell import BRAND, SUB, _c, _esc, _icon, shell
 #     reports→/reports 这条路由已落地。
 ACTIONS = [
     {"id": "report", "title": "生成 SOH 分析报告",
-     "desc": "读取最新数据 → 计算指标 → 大模型撰写判断 → 校验 → 生成完整报告。约 1~2 分钟，过程可见。",
-     "href": "#pick", "primary": True},
+     "desc": "选择设备与具体数据集 → 计算指标 → 大模型撰写判断 → 校验 → 生成完整报告。约 1~2 分钟，过程可见。",
+     "href": "/neware/reports/new", "primary": True},
     {"id": "data", "title": "电池数据总览",
      "desc": "逐圈曲线、容量与库伦效率", "href": "/neware/datasets/neware"},
     {"id": "live", "title": "运行台",
@@ -155,7 +157,7 @@ def _card_body(a: dict, primary: bool, can_run: bool = True) -> str:
         return (f"<a class='{cls}' data-action='{_esc(a['id'])}' href='{_esc(a['href'])}'>"
                 f"<div class='aicardtop'>{head}{body}</div></a>")
     if can_run:
-        btn = "<button type='button' class='aibtn' onclick='aiPick()'>开始分析</button>"
+        btn = (f"<a class='aibtn' href='{_esc(a['href'])}'>去生成报告</a>")
     else:
         btn = ("<button type='button' class='aibtn' disabled "
                "title='还没有采集到任何数据，无法开始分析'"
@@ -217,7 +219,11 @@ def render_ai_home(root: Path, share_dir) -> bytes:
     smalls = [a for a in ACTIONS if not a.get("primary")]
     # ★ 浮层有没有内容 == 有没有可选通道 == 能不能开跑。算一次、两处共用
     #   （不能再"卡片按钮无条件可点、浮层却可能是空串" —— 点下去会静默抛 TypeError）。
-    _panel = pick_panel(root)
+    _panel = ""
+    try:
+        _can_report = any(x.get("selectable") for x in report_datasets.device_cards(root))
+    except Exception:  # noqa: BLE001
+        _can_report = False
     body = (
         # ★ P2：左侧会话面板 + 右侧聊天主区。主区里的 ID/顺序/文案保持原样，只加外壳。
         f"<div class='aichat'>"
@@ -257,7 +263,7 @@ def render_ai_home(root: Path, share_dir) -> bytes:
         # ★ 快捷操作整块（标题 + 卡）包一层：**一开始聊就把它们收起来** ——
         #   否则那四张卡与回答下边的指路按钮重复（同一次反馈里的第 2 条）。
         f"<div id='aiquick'><div class='aisec-t'>快捷操作</div>"
-        f"<div class='aicards'>{_card_body(primary, True, bool(_panel))}"
+        f"<div class='aicards'>{_card_body(primary, True, _can_report)}"
         f"<div class='aiside3'>{''.join(_card_body(a, False) for a in smalls)}</div>"
         f"</div></div>"
         f"{_panel}"

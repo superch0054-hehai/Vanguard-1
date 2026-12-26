@@ -437,8 +437,11 @@ def main():
     # 产物名带上"本次选择"，一眼可辨是哪两颗的报告（不靠目录区分）
     sel = ctx.get("selection") or {}
     # ★ 2026-10-09：产物名带**全部**通道（四通道报告）—— 身份放文件名，不靠目录
-    _s = [sel.get(k) for k in ("short_a", "short_b", "short_c", "short_d")]
-    _s = [x for x in _s if x]
+    _s = []
+    for _role in ("a", "b", "c", "d"):
+        _seg = sel.get("tag_" + _role) or sel.get("short_" + _role)
+        if _seg:
+            _s.append(_seg)
     tag = ("_" + "_vs_".join(_s)) if _s else ""
     if ctx.get("data_source") == "official":
         name = f"SOH分析报告{tag}-正式数据集.html"

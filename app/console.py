@@ -787,6 +787,15 @@ class Handler(BaseHTTPRequestHandler):
             jobs = _donghua_json("/api/jobs")
             self._send(reports_donghua.render(Path(self.data_dir),
                                               jobs is not None, jobs))
+        elif path == "/neware/reports/new":
+            from ui import report_new
+            _inst = (q.get("instrument") or "").strip()
+            if _inst:
+                self._send(report_new.render_device(
+                    Path(self.data_dir), self.share_dir, _inst))
+            else:
+                self._send(report_new.render_picker(
+                    Path(self.data_dir), self.share_dir))
         elif path == "/neware/reports":
             from ui.pages import reports as ui_reports
             self._send(ui_reports.render(Path(self.data_dir), self.share_dir))
@@ -963,49 +972,46 @@ class Handler(BaseHTTPRequestHandler):
             serve_donghua_form(self, True)
             return
         if u0.path == "/ai/run":
-            # ★ 首页浮层确认后走这里：与 /report/start 同一个 report_start()，
-            #   校验与"一次只准一个"的规矩完全共用（不另起一套）。
-            _a, _b = q0.get("a", "").strip(), q0.get("b", "").strip()
-            _c, _d = q0.get("c", "").strip(), q0.get("d", "").strip()
-            # ★ 两个入口（这里 / 对话确认）共用同一套通道校验；否则同一个请求
-            #   走按钮能起、走对话被拒，或者反过来（2026-10-26 用户要求一致）。
-            _vok, _vmsg = validate_report_choice(self.data_dir, _a, _b, _c, _d)
+            _ds = [q0.get(k, "").strip() for k in ("ds_a", "ds_b", "ds_c", "ds_d")]
+            _allow = q0.get("confirm_unfinished", "").strip().lower() in ("1", "true", "yes")
+            _vok, _vmsg = validate_report_choice(
+                self.data_dir, *_ds, allow_unfinished=_allow)
             if not _vok:
                 self._json({"ok": False, "msg": _vmsg})
                 return
             ok, msg = report_start(self.data_dir, self.share_dir,
-                                   _a, _b, "auto", _c, _d)
-            # ★ 成功时把真正起跑的四个通道回给前端：两个入口都据此拼同一个
-            #   /ai/run?a=..&b=..&c=..&d=..，不再各自拼（对话那条曾漏参数）。
+                                   _ds[0], _ds[1], "auto", _ds[2], _ds[3],
+                                   allow_unfinished=_allow)
             payload = {"ok": ok, "msg": msg}
             if ok:
-                payload.update({"a": _a, "b": _b, "c": _c, "d": _d})
+                payload.update({"ds_a": _ds[0], "ds_b": _ds[1],
+                                "ds_c": _ds[2], "ds_d": _ds[3]})
             self._json(payload)
             return
         if u0.path == "/ai/report-approve":
-            # ★★ 人点了「开始生成」——**这才是真正开跑的唯一入口**（agent 那条路到不了这里）。
-            #   通道一律**重新校验**（不信任请求文件里的东西）：拿 mcp_actions 那套规则再验一遍，
-            #   通过才交给 report_start（它还有自己的校验 + 一次只准一个）。
             pend = mcp_actions.read_pending(self.data_dir)
             if not pend:
                 self._json({"ok": False, "msg": "这个请求已经处理过了（或已过期）。"})
                 return
-            # ★ 四颗都要：两条对（长循环 a/b、倍率 c/d）—— 只给两颗会出一份**没有倍率那对**
-            #   的报告，而闸门抓不到（不是占位符）。实测踩过（用户一眼看出来的）。
-            four = [str(pend.get(k, "")).strip() for k in ("ch_a", "ch_b", "ch_c", "ch_d")]
-            # ★ 与按钮入口共用同一套校验（四颗、不重复、真存在）。
-            _vok, _vmsg = validate_report_choice(self.data_dir, *four, require_four=True)
+            four = [str(pend.get(k, "")).strip() for k in ("ds_a", "ds_b", "ds_c", "ds_d")]
+            _allow = q0.get("confirm_unfinished", "").strip().lower() in ("1", "true", "yes")
+            _vok, _vmsg = validate_report_choice(
+                self.data_dir, *four, require_four=True, allow_unfinished=_allow)
             if not _vok:
+                if pend.get("unfinished") and not _allow:
+                    self._json({"ok": False, "msg": _vmsg, "need_confirm": True})
+                    return
                 mcp_actions.clear_pending(self.data_dir)
                 self._json({"ok": False, "msg": _vmsg})
                 return
-            # ★ source 必须是入口脚本认的那三个值之一（否则它当场 rc=2）；谁提的另记
             ok, msg = report_start(self.data_dir, self.share_dir, four[0], four[1], "auto",
-                                   ch_c=four[2], ch_d=four[3], requested_by="agent")
+                                   ds_c=four[2], ds_d=four[3], requested_by="agent",
+                                   allow_unfinished=_allow)
             payload = {"ok": ok, "msg": msg}
             if ok:
                 mcp_actions.clear_pending(self.data_dir)
-                payload.update({"a": four[0], "b": four[1], "c": four[2], "d": four[3]})
+                payload.update({"ds_a": four[0], "ds_b": four[1],
+                                "ds_c": four[2], "ds_d": four[3]})
             self._json(payload)
             return
         if u0.path == "/ai/report-reject":
@@ -1036,15 +1042,16 @@ class Handler(BaseHTTPRequestHandler):
             self._mcp()
             return
         if u0.path == "/report/start":
-            _a, _b = q0.get("a", "").strip(), q0.get("b", "").strip()
-            _c, _d = q0.get("c", "").strip(), q0.get("d", "").strip()
-            _vok, _vmsg = validate_report_choice(self.data_dir, _a, _b, _c, _d)
+            _ds = [q0.get(k, "").strip() for k in ("ds_a", "ds_b", "ds_c", "ds_d")]
+            _allow = q0.get("confirm_unfinished", "").strip().lower() in ("1", "true", "yes")
+            _vok, _vmsg = validate_report_choice(
+                self.data_dir, *_ds, allow_unfinished=_allow)
             if not _vok:
                 self._json({"ok": False, "msg": _vmsg})
                 return
-            ok, msg = report_start(self.data_dir, self.share_dir, _a, _b,
+            ok, msg = report_start(self.data_dir, self.share_dir, _ds[0], _ds[1],
                                    q0.get("source", "auto").strip() or "auto",
-                                   _c, _d)
+                                   _ds[2], _ds[3], allow_unfinished=_allow)
             self._json({"ok": ok, "msg": msg})
             return
         if urlparse(self.path).path != "/refresh":

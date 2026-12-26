@@ -2,7 +2,11 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
+import data_contract
+import dataset_info
+import report_datasets
 from .css import RUN_CSS
 from .shell import _c, _esc
 
@@ -305,10 +309,14 @@ function aiFigFlush(){                           /* 点一下图区：不等节�
 }
 function aiLinks(st){                  /* 复用既有的 /report/file?a=&b=&c=&d=（下载加 dl=1） */
   var q = new URLSearchParams(location.search);
-  var u = '/report/file?a=' + encodeURIComponent(q.get('a') || '')
-        + '&b=' + encodeURIComponent(q.get('b') || '')
-        + '&c=' + encodeURIComponent(q.get('c') || '')
-        + '&d=' + encodeURIComponent(q.get('d') || '');
+  var seg = (st && st.selection_segments) || [];
+  var vals = ['a','b','c','d'].map(function(k, i){
+    return seg[i] || q.get(k) || '';
+  });
+  var u = '/report/file?a=' + encodeURIComponent(vals[0])
+        + '&b=' + encodeURIComponent(vals[1])
+        + '&c=' + encodeURIComponent(vals[2])
+        + '&d=' + encodeURIComponent(vals[3]);
   var el = document.getElementById('ailink');
   if (el) el.innerHTML = "<a class='btn' href='" + u + "' target='_blank'>▶ 打开报告</a>"
                        + "<a class='btn ghost' href='" + u + "&amp;dl=1'>⬇ 下载报告</a>";
@@ -478,13 +486,24 @@ _METRIC_ROWS = (("循环数", "cycle_count", 0),
 
 
 def _soh_by_channel(root: Path, chs: list[str]) -> dict:
-    """{短通道名: console.channel_soh(...)}。
-
-    ★ 走 channel_soh（该通道**当前**那份数据集、现算），不是"manifest 第一条匹配的" ——
-      一个通道历史上有很多次测试，第一条是最老那份（见 metrics_rows 的注释）。
-    """
+    """{选择项: SOH}；项可以是短通道名或具体 dataset_id。"""
     c = _c()
-    return {short: c.channel_soh(root, short) for short in chs}
+    out = {}
+    for col in chs:
+        if not data_contract.parse_dataset_id(col):
+            out[col] = c.channel_soh(root, col)
+            continue
+        try:
+            _rec, ddir = dataset_info.resolve_dataset(Path(root), col)
+            if ddir is None or not (Path(ddir) / "steps.csv").exists():
+                out[col] = {}
+                continue
+            rows = dataset_info.load_steps(Path(ddir) / "steps.csv")
+            out[col] = dataset_info.soh_preview(
+                rows, finished=dataset_info.bucket_finished(Path(ddir))) if rows else {}
+        except (OSError, ValueError, TypeError):
+            out[col] = {}
+    return out
 
 
 def metrics_rows(root: Path, chs: list[str]) -> list[list[str]]:
@@ -522,13 +541,30 @@ def metrics_rows(root: Path, chs: list[str]) -> list[list[str]]:
 
 
 def dataset_labels(root: Path, chs: list[str]) -> str:
-    """表头那句"数据取自哪一份" —— 一个通道有好几个数据集，必须说清用的是哪一个。"""
+    """表头那句"数据取自哪一份" —— 必须说清用的是哪一个数据集。"""
     c = _c()
     parts = []
     for s in chs:
+        if data_contract.parse_dataset_id(s):
+            item = report_datasets.find(root, s)
+            parts.append((f"{item['short_channel']}/{item['testid']}"
+                          if item else s))
+            continue
         d = c.latest_dataset(root, s)
         parts.append(f"{s}/{d.name.split('=')[-1]}" if d else f"{s}/—")
     return "、".join(parts)
+
+
+def _col_title(root: Path, col: str) -> str:
+    if data_contract.parse_dataset_id(col):
+        item = report_datasets.find(Path(root), col)
+        if item:
+            return f"{item['short_channel']} / {item['testid']}"
+        parsed = data_contract.parse_dataset_id(col)
+        parts = str(parsed["channel"]).split("-")
+        short = "-".join(parts[-2:]) if len(parts) >= 2 else parsed["channel"]
+        return f"{short} / {parsed['testid']}"
+    return col
 
 
 def metrics_html(root: Path, chs: list[str]) -> str:
@@ -541,7 +577,7 @@ def metrics_html(root: Path, chs: list[str]) -> str:
     if not cols:
         return ""
     rows = metrics_rows(root, cols)
-    head = "".join(f"<th>{_esc(s)}</th>" for s in cols)
+    head = "".join(f"<th>{_esc(_col_title(root, s))}</th>" for s in cols)
     body = "".join(
         "<tr><th>" + _esc(r[0]) + "</th>"
         + "".join(f"<td data-cell='{_esc(r[0])}|{_esc(cols[i])}'>{_esc(v)}</td>"
@@ -561,8 +597,24 @@ def render_ai_run(root: Path, share_dir, query: dict) -> bytes:
       （用户拍板只留取消）。
     ★ 第 2 段（「数据解析 · 计算指标」）里放**四颗电芯关键指标表**，跑到那一步才显示。
     """
-    chs = [query.get(k, "") for k in ("a", "b", "c", "d")]
-    shown = " vs ".join(_esc(x) for x in chs if x)
+    ds_vals = [query.get("ds_" + k, "") for k in ("a", "b", "c", "d")]
+    if any(ds_vals):
+        labels = []
+        chs = []
+        for did in ds_vals:
+            if not did:
+                continue
+            item = report_datasets.find(root, did)
+            if item:
+                labels.append(report_datasets.option_label(item))
+                chs.append(did)
+            else:
+                labels.append(did)
+                chs.append(did)
+        shown = " vs ".join(_esc(x) for x in labels if x)
+    else:
+        chs = [query.get(k, "") for k in ("a", "b", "c", "d")]
+        shown = " vs ".join(_esc(x) for x in chs if x)
 
     def _out(i: int) -> str:
         """第 i 个模块的**产出区**（1-based）。别的模块暂时没有静态产出。"""

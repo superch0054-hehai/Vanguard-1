@@ -90,7 +90,7 @@ ASSETS="$(ls assets/echarts.min.js assets/battery_grid_web.html 2>/dev/null)"
 APP_UI="$(find app/ui -name '*.py' 2>/dev/null | sort)"
 ASSETS_UI="$(find assets/ui -type f 2>/dev/null | sort)"
 ROOT_FILES="VERSION"
-SHARE_TOOLS_PY="app/analysis_profile.py app/analysis_v2.py app/source_coverage.py app/source_binding.py app/data_paths.py app/probe.py app/figures.py app/figures_spec.py app/figures_data.py app/figures_charts.py app/figures_mpl.py app/report_pack.py app/report_pack_spec.py app/report_pack_context.py app/report_pack_stats.py app/report_pack_cells.py app/report_pack_blocks.py app/report_build.py app/paths.py app/analysis_data.py app/measurement_contract.py app/normalized.py app/data_contract.py app/data_quality.py app/validate.py"
+SHARE_TOOLS_PY="app/analysis_profile.py app/analysis_v2.py app/source_coverage.py app/source_binding.py app/data_paths.py app/probe.py app/figures.py app/figures_spec.py app/figures_data.py app/figures_charts.py app/figures_mpl.py app/report_datasets.py app/report_pack.py app/report_pack_spec.py app/report_pack_context.py app/report_pack_stats.py app/report_pack_cells.py app/report_pack_blocks.py app/report_build.py app/paths.py app/analysis_data.py app/measurement_contract.py app/normalized.py app/data_contract.py app/data_quality.py app/validate.py"
 # 共享报告工具使用离线标准读取；不复制设备连接与控制模块。
 SHARE_ADAPTERS="app/adapters/__init__.py app/adapters/base.py app/adapters/mapping.py app/adapters/neware_csv.py app/adapters/registry.py"
 # 递归实际上传的源目录/文件；清单同时用于核对，避免整目录 scp 留下未核对的深层文件。

@@ -104,30 +104,43 @@ fi
 
 # ── 建包 ────────────────────────────────────────────────────────────────────
 echo "── ① 重建任务包 ──"
-ARGS=(--ch-a "$CH_A" --ch-b "$CH_B" --source "$SRC"
-      --data-dir "$DATA" --scaffold-dir "$SCAF" --compose refresh --out "$TASK")
+ARGS=(--source "$SRC" --data-dir "$DATA" --scaffold-dir "$SCAF"
+      --compose refresh --out "$TASK")
+# 四份数据都用 dataset_id 精确定位（由页面/对话确认时写死，不再在取数时猜最新）。
+# 旧式手工命令只给通道名仍可用：入口处解析成具体 bucket 并显式传 --testid。
+_add_slot() {
+  local role="$1" entry="$2" tid="$3" label="$4"
+  local chflag="--ch-$role" dsflag="--dataset-$role" tidflag="--testid-$role"
+  local labflag="--label-$role"
+  if [ -n "$label" ]; then ARGS+=("$labflag" "$label"); fi
+  case "$entry" in
+    *:*)
+      ARGS+=("$dsflag" "$entry")
+      ;;
+    *)
+      ARGS+=("$chflag" "$entry")
+      if [ -n "$tid" ]; then ARGS+=("$tidflag" "$tid"); fi
+      ;;
+  esac
+}
+_add_slot a "$CH_A" "${TESTID_A:-}" "${LABEL_A:-}"
+_add_slot b "$CH_B" "${TESTID_B:-}" "${LABEL_B:-}"
 # 活性物质质量：只有显式给了 MASS_MG 才传；不传时 report_build 用默认 2 mg，
 # 但会把来源标成 default-2mg（报告里写清“未提供、暂算”），不再假装是实测值。
 [ -n "${MASS_MG:-}" ] && ARGS+=(--mass-mg "$MASS_MG")
-# 样品名：给了才传。不给时程序会判定"体系未知"并把 12 处字段留空（那正是闸门④要报的）
-[ -n "${LABEL_A:-}" ] && ARGS+=(--label-a "$LABEL_A")
-[ -n "${LABEL_B:-}" ] && ARGS+=(--label-b "$LABEL_B")
-# 指定用哪个测试（默认最新那个 = 当前在跑的）。★ 一个通道可能有多个测试：
-# 换测试之后，最新那个可能才刚起、一圈都没有 —— 那时默认会**报错**而不是交空报告；
-# 想用上一轮的数据就显式给：TESTID_A=263 TESTID_B=264 bash 换通道出报告.sh 10-1 10-2
-[ -n "${TESTID_A:-}" ] && ARGS+=(--testid-a "$TESTID_A")
-[ -n "${TESTID_B:-}" ] && ARGS+=(--testid-b "$TESTID_B")
-# ★ 2026-10-09：对②（倍率那对）—— 用环境变量传，不动位置参数
-[ -n "${CH_C:-}" ] && ARGS+=(--ch-c "$CH_C")
-[ -n "${CH_D:-}" ] && ARGS+=(--ch-d "$CH_D")
-[ -n "${LABEL_C:-}" ] && ARGS+=(--label-c "$LABEL_C")
-[ -n "${LABEL_D:-}" ] && ARGS+=(--label-d "$LABEL_D")
+# 对②（倍率那对）—— 由页面/对话入口用环境变量传具体 dataset_id（或兼容旧通道名）
+if [ -n "${CH_C:-}" ] || [ -n "${DATASET_C:-}" ]; then
+  _add_slot c "${DATASET_C:-${CH_C:-}}" "${TESTID_C:-}" "${LABEL_C:-}"
+fi
+if [ -n "${CH_D:-}" ] || [ -n "${DATASET_D:-}" ]; then
+  _add_slot d "${DATASET_D:-${CH_D:-}}" "${TESTID_D:-}" "${LABEL_D:-}"
+fi
 # 变量（进表 1 与 4.2 机制段）。不填则用 report_pack 里本批的默认值（PBSF 1 wt%）
 [ -n "${VARIABLE:-}" ] && ARGS+=(--variable "$VARIABLE")
 [ -n "${DOSAGE:-}" ] && ARGS+=(--dosage "$DOSAGE")
 if [ -n "${LABEL_A:-}" ]; then
-  echo "  本次对比：${LABEL_A} vs ${LABEL_B:-${LABEL_A}}（通道 $(_short "$CH_A") / $(_short "$CH_B")）"
-  [ -n "${CH_C:-}" ] && echo "  倍率对比：${LABEL_C:-} vs ${LABEL_D:-}（通道 $(_short "$CH_C") / $(_short "$CH_D")）"
+  echo "  本次对比：${LABEL_A} vs ${LABEL_B:-${LABEL_A}}（数据集 $CH_A / $CH_B）"
+  [ -n "${CH_C:-}" ] && echo "  倍率对比：${LABEL_C:-} vs ${LABEL_D:-}（数据集 $CH_C / $CH_D）"
 else
   echo "  ⚠️  未给样品名（LABEL_A/LABEL_B）—— 体系/变量信息会缺失（见闸门④）"
 fi

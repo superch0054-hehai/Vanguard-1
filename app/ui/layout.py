@@ -28,6 +28,7 @@ NAV_TREE = [
         {"label": "新威 214（80 通道）", "href": "/neware/datasets/neware214"},
         {"label": "东华", "href": "/neware/datasets/donghua"},
     ]},
+    {"key": "new_report", "label": "生成报告", "href": "/neware/reports/new", "icon": "report"},
     {"key": "reports", "label": "报告", "icon": "report", "children": [
         {"label": "新威", "href": "/neware/reports"},
         {"label": "东华", "href": "/neware/reports/donghua"},
@@ -157,8 +158,9 @@ def search_dialog() -> str:
         ("数据集 · 新威 8 通道", "/neware/datasets/neware", "老设备 27-188-* 的采集数据"),
         ("数据集 · 新威 214", "/neware/datasets/neware214", "80 通道设备的归档数据（本期通常为空）"),
         ("数据集 · 东华", "/neware/datasets/donghua", "CV / EIS / LSV 目录"),
-        ("报告 · 新威", "/neware/reports", "已生成的 SOH 报告"),
-        ("报告 · 东华", "/neware/reports/donghua", "表征报告任务"),
+        ("生成报告", "/neware/reports/new", "选择设备与具体数据集生成报告"),
+        ("报告库 · 新威", "/neware/reports", "已生成的 SOH 报告"),
+        ("报告库 · 东华", "/neware/reports/donghua", "表征报告任务"),
     ]
     rows = "".join(
         f'<a class="ui-search-item" href="{c.esc(href)}" data-search="{c.esc(label + " " + desc)}">'

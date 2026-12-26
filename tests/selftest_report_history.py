@@ -23,6 +23,7 @@
 """
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
@@ -387,6 +388,19 @@ def test_start_wiring(c: Checker) -> None:
     try:
         data = root / "data"
         data.mkdir()
+        lines = []
+        for ch, tid in (("27-188-10-1", "447"), ("27-188-10-2", "448")):
+            d = data / f"channel={ch}" / f"testid={tid}"
+            d.mkdir(parents=True)
+            lines.append(json.dumps({
+                "key": f"{ch}|{tid}", "channel": ch, "devtype": 27, "devid": 188,
+                "testid": tid, "barcode": "", "upload_complete": True,
+                "collected_at": "2026-12-16T00:00:00", "dir": str(d),
+                "soh": {"available": True, "cycle_count": 10},
+            }, ensure_ascii=False))
+        (data / "manifest.jsonl").write_text("\n".join(lines) + "\n", encoding="utf-8")
+        ds_a = "neware_bts_188:27-188-10-1:447"
+        ds_b = "neware_bts_188:27-188-10-2:448"
         share, live, formal = new_share(root)
         sentinel = share / "sentinel.txt"
         script = share / "换通道出报告.sh"
@@ -397,15 +411,15 @@ def test_start_wiring(c: Checker) -> None:
         except OSError:
             pass
         html = "<!doctype html><html><body><h1>起任务前那份</h1></body></html>"
-        canon = live / "SOH分析报告_10-1_vs_10-2.html"
+        canon = live / "SOH分析报告_188-10-1t447_vs_188-10-2t448.html"
         canon.write_text(html, encoding="utf-8")
 
-        ok, msg = console.report_start(data, share, "10-1", "10-2")
+        ok, msg = console.report_start(data, share, ds_a, ds_b)
         c.ok(ok is True, "起任务成功（假入口脚本）", msg)
         c.ok(canon.is_file() and canon.read_text(encoding="utf-8") == html,
              "canonical 没被删、没被改写")
-        arcs = [p for p in formal.glob("SOH分析报告_10-1_vs_10-2_*.html")
-                if TS_RE.match(p.name)]
+        arcs = [p for p in formal.glob("SOH分析报告_188-10-1t447_vs_188-10-2t448_*.html")
+                if re.search(r"_\d{8}_\d{6}(?:~\d+)?\.html$", p.name)]
         c.ok(len(arcs) == 1, "★ report_start 真的在起任务前归档了（1 份）",
              str([p.name for p in arcs]))
         if arcs:

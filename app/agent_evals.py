@@ -396,7 +396,7 @@ def main(argv=None) -> int:
     _pend = mcp_actions.read_pending(data_dir)
     if _pend:
         mcp_actions.clear_pending(data_dir)
-        print(f"（清掉评测过程留下的待确认请求：{_pend.get('ch_a')} vs {_pend.get('ch_b')}）",
+        print(f"（清掉评测过程留下的待确认请求：{_pend.get('ds_a')} vs {_pend.get('ds_b')}）",
               file=human)
 
     if args.out:

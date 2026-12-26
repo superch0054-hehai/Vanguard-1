@@ -243,6 +243,7 @@ a.aicard:hover{background:#ffffff;
 /* ★ 待确认条只在助手的请求到达时才显示。它是 flex 容器，会盖掉 hidden 属性带来的
    display:none —— 空壳会渲染成对话框下面一条蓝框长条（2026-10-26 截图发现）。 */
 .aiconfirm[hidden],.aiconfirm:empty{display:none}
+.aiunfin{color:var(--bad);margin-top:6px}
 /* 对话框与「快捷操作」之间只用一根细线分隔（原来那里是一条空蓝框长条） */
 #aiquick{border-top:1px solid var(--line);margin-top:18px}
 @media (max-width:640px){.aicards{grid-template-columns:1fr}}

@@ -102,7 +102,7 @@ def build_global_context(labels: dict[str, str], cells: dict[str, dict],
     # ★ 唯一收口点：先把标签归一（角色名 → 规范样品名）。页面启动路径与命令行
     #   路径因此得到同一套 system 信息 —— 不许在下游再按名字猜一次。
     labels = canonical_labels(labels)
-    chs = sorted(labels)
+    chs = list(labels)
     # ★ 对照/实验按**角色**判，不按通道座次（两条启动路径的 A/B 位置相反）
     kc1, ke1 = _control_exp_keys(labels, chs[:2])
     kc2, ke2 = _control_exp_keys(labels, chs[2:4])
@@ -132,9 +132,11 @@ def build_global_context(labels: dict[str, str], cells: dict[str, dict],
             "type": (variable_type or DEFAULT_VARIABLE) if (variable_type or not std_q)
                     else "电解液添加剂（含氟分子 PBSF，1 wt%）",
             "control_short": labels.get(kc1, kc1),
-            "control_name": (f"通道 {kc1}（{labels[kc1]}）" if kc1 else ""),
+            "control_name": (f"通道 {(cells.get(kc1) or {}).get('channel') or kc1}"
+                             f"（{labels[kc1]}）" if kc1 else ""),
             "experimental_short": labels.get(ke1, ke1),
-            "experimental_name": (f"通道 {ke1}（{labels[ke1]}）" if ke1 else ""),
+            "experimental_name": (f"通道 {(cells.get(ke1) or {}).get('channel') or ke1}"
+                                  f"（{labels[ke1]}）" if ke1 else ""),
             "experimental_dosage": dosage or DEFAULT_DOSAGE,
             # 对②（倍率那一对）的名字；同样按角色判对照/实验
             "pair2_control_short": labels.get(kc2, "") if kc2 else "",
