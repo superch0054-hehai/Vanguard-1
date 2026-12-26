@@ -235,8 +235,9 @@ def option_label(item: dict[str, Any]) -> str:
     barcode = str(item.get("barcode") or "").strip()
     name = barcode or item.get("name") or item.get("dataset_id")
     stamp = str(item.get("collected_at") or "").replace("T", " ")[:16]
-    parts = [str(name), f"{item.get('short_channel')} / {item.get('testid')}",
-             str(item.get("status") or ""), cyc]
+    base = f"{item.get('short_channel')} / {item.get('testid')}"
+    parts = [str(name)] if str(name) != base else []
+    parts += [base, str(item.get("status") or ""), cyc]
     if stamp:
         parts.append(stamp)
     return " · ".join(x for x in parts if x)
