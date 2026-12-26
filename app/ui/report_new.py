@@ -223,9 +223,11 @@ def render_picker(root: Path, share_dir=None) -> bytes:
             f"<small>{c.esc(card.get('description') or '')}</small>"
             f"<span class='rp-count'>{card.get('dataset_count', 0)} 份数据集</span>"
             f"</button>")
+    head = c.page_head(
+        "生成报告", "先选择设备，再进入该设备的报告生成页选择具体数据集",
+        c.btn("历史报告", "/neware/reports", "ghost"))
     body = (
-        f"{c.page_head('生成报告', '先选择设备，再进入该设备的报告生成页选择具体数据集',
-                       c.btn('历史报告', '/neware/reports', 'ghost'))}"
+        f"{head}"
         f"<div class='rp-devices' role='list'>{''.join(html_cards)}</div>"
         f"<div class='rp-bar'><span class='rp-pick' id='rpPicked'>请先选择一台设备</span>"
         f"<button type='button' class='rp-btn' id='rpConfirm' disabled>确定</button></div>"
@@ -270,9 +272,12 @@ def render_device(root: Path, share_dir, instrument_id: str) -> bytes:
             f"<div class='rp-warn' id='warn_{role}' hidden>"
             f"该数据集还在测试中（未完成），数据仍会增长；报告将反映生成时的数据，不一定是最终结果。</div>"
             f"</div>")
+    head = c.page_head(
+        "生成报告 · " + card["label"],
+        "为四个角色选择具体数据集，报告只读取你选中的那一份",
+        c.btn("返回选择设备", "/neware/reports/new", "ghost"))
     body = (
-        f"{c.page_head('生成报告 · ' + card['label'], '为四个角色选择具体数据集，报告只读取你选中的那一份',
-                       c.btn('返回选择设备', '/neware/reports/new', 'ghost'))}"
+        f"{head}"
         f"<div class='rp-roles'>{''.join(blocks)}</div>"
         f"<div class='rp-bar'><span class='rp-msg' id='rpMsg'>请为四个角色分别选择具体数据集</span>"
         f"<button type='button' class='rp-btn' id='rpSubmit' disabled>开始生成报告</button></div>"
