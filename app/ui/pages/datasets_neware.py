@@ -31,9 +31,26 @@ def _cycles(rec: dict) -> str:
     return "—"
 
 
-def render(root: Path, share_dir=None) -> bytes:
-    rows_data = sorted(vm.manifest_for(root, INSTRUMENT_ID),
-                       key=lambda r: str(r.get("collected_at") or ""), reverse=True)
+def render(root: Path, share_dir=None, state: str = "") -> bytes:
+    state = str(state or "").strip().lower()
+    if state not in ("finished", "running"):
+        state = "all"
+    all_rows = sorted(vm.all_records(root, INSTRUMENT_ID),
+                      key=lambda r: str(r.get("collected_at") or ""), reverse=True)
+    finished_n = sum(1 for r in all_rows if r.get("upload_complete"))
+    running_n = len(all_rows) - finished_n
+    if state == "finished":
+        rows_data = [r for r in all_rows if r.get("upload_complete")]
+    elif state == "running":
+        rows_data = [r for r in all_rows if not r.get("upload_complete")]
+    else:
+        rows_data = all_rows
+    filt = (c.btn(f"全部 {len(all_rows)}", "/neware/datasets/neware",
+                  "primary" if state == "all" else "ghost")
+            + c.btn(f"已采完 {finished_n}", "/neware/datasets/neware?state=finished",
+                    "primary" if state == "finished" else "ghost")
+            + c.btn(f"采集中 {running_n}", "/neware/datasets/neware?state=running",
+                    "primary" if state == "running" else "ghost"))
     if rows_data:
         rows = []
         for rec in rows_data:
@@ -64,6 +81,6 @@ def render(root: Path, share_dir=None) -> bytes:
                + c.btn("去设备", "/neware/devices/bts", "primary"))
     body = f"""
 {c.page_head("数据集 · 新威 8 通道", "只读界面：老设备（27-188-*）的采集数据只读，不会对测试机发命令；点一行看逐圈曲线和工步", actions)}
-<div class="section-head"><h2>全部数据集</h2><span class="count">{len(rows_data)} 个</span></div>
+{c.section_head("全部数据集", f"{len(rows_data)} 个", filt)}
 {table}"""
     return layout.page(root, "数据集 · 新威 8 通道", body, "/neware/datasets/neware")

@@ -559,6 +559,9 @@ a.btn.ghost{background:transparent;color:var(--accent)}
     inset 0 1px 0 #fff}
 .chart-toolbar {display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:6px 0 14px}
 .chart-toolbar button {font-size:13px;padding:7px 12px;background:var(--panel);color:var(--fg);border-color:var(--line)}
+.chart-toolbar .chart-scale {display:inline-flex;align-items:center;gap:6px;font-size:13px;color:var(--mut)}
+.chart-toolbar .chart-scale select {font:inherit;font-size:13px;padding:6px 9px;border:1px solid var(--line);
+  border-radius:8px;background:var(--panel);color:var(--fg)}
 .chart-toolbar button:focus-visible {outline:3px solid var(--accent);outline-offset:3px}
 .chart-toolbar button[aria-pressed="true"] {border-color:var(--accent);background:var(--tint)}
 .chart-toolbar button[data-series][aria-pressed="false"] {opacity:.55;text-decoration:line-through}

@@ -93,11 +93,11 @@ def datasets(root: Path) -> list[dict]:
     为什么要筛 steps.csv：这一页的每一条曲线都来自工步层；没有 steps.csv 的桶
     点进来只会是一屏空图，不如不列（数据页仍然会列出它们，那是另一件事）。
     """
-    from dataset_info import find_dataset_dirs, load_manifest
+    from dataset_info import find_dataset_dirs
     from source_binding import table_path
 
     out = []
-    for rec in load_manifest(Path(root)):
+    for rec in vm.all_records(root):
         ddir = find_dataset_dirs(Path(root), rec)
         try:
             steps = table_path(ddir, "steps") if ddir else None

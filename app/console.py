@@ -729,7 +729,8 @@ class Handler(BaseHTTPRequestHandler):
                                         bool(_donghua_json("/api/health"))))
         elif path == "/neware/datasets/neware":
             from ui.pages import datasets_neware
-            self._send(datasets_neware.render(Path(self.data_dir), self.share_dir))
+            self._send(datasets_neware.render(Path(self.data_dir), self.share_dir,
+                                              q.get("state", "")))
         elif path == "/neware/datasets/neware214":
             # 214 是独立板块：只列 27-214-* 的归档数据（本期 collect=none，通常为空）。
             from ui.pages import datasets_neware214

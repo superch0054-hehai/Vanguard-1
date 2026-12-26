@@ -45,10 +45,16 @@ CHAT_P2_CSS = """
 /* rail 自身可滚：任务组变长时不把设备/数据集/报告顶出视口 */
 .ui-rail{overflow-y:auto}
 /* 聊天列收窄居中：输入条不再横跨整个主区，消息阅读宽度也更舒服 */
-.qa-page{display:flex;flex-direction:column;min-height:calc(100vh - 190px);
-  width:100%;max-width:880px;margin:0 auto}
+.qa-page{display:flex;flex-direction:column;
+  height:calc(100vh - 56px - var(--sp-7) - var(--sp-3));
+  height:calc(100dvh - 56px - var(--sp-7) - var(--sp-3));
+  min-height:360px;width:100%;max-width:880px;margin:0 auto}
 .qa-page.new{justify-content:center}
 .qa-page.chat{justify-content:flex-start}
+.qa-head,.qa-composer{flex:0 0 auto}
+@media(max-width:900px){
+  .qa-page{height:calc(100dvh - 56px - 48px - var(--sp-6) - var(--sp-3));min-height:320px}
+}
 .qa-new-empty{text-align:center}
 .qa-hello{font-size:var(--fs-display);font-weight:650;color:var(--ink);
   line-height:var(--lh-title);margin-bottom:var(--sp-4)}

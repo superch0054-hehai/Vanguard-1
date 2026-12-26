@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import math
 import subprocess
 import sys
 from pathlib import Path
@@ -14,9 +15,9 @@ from soh_view import display_soh, display_note
 from figures import MASS_G, ce_never_healthy, cycles_of, sp_implausible
 from neware_client import STEPTYPE_NAMES
 from dataset_info import (
-    STEPS_PREVIEW_ROWS, VERSION, esc, find_dataset_dirs, human_dur, human_qty,
-    human_size, latest_status_age, load_manifest, load_status, page,
-    resolve_soh, retention_caveat,
+    STEPS_PREVIEW_ROWS, VERSION, bucket_only_records, esc, find_dataset_dirs,
+    human_dur, human_qty, human_size, latest_status_age, load_manifest,
+    load_status, page, resolve_soh, retention_caveat,
 )
 from ui import layout as ui_layout
 from ui.shell import human_ts
@@ -30,6 +31,24 @@ KEY_METRICS = [
     ("energy_efficiency_last_pct", "能量效率（末圈）", " %"),
     ("dcir_growth_pct", "DCIR 增长率", " %"),
 ]
+
+
+def _fmt_metric(value) -> str:
+    try:
+        return f"{float(value):.4g}"
+    except (TypeError, ValueError):
+        return ""
+
+
+def _nice_axis_max(value):
+    try:
+        v = float(value)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(v) or v <= 0:
+        return None
+    step = 10 ** (math.floor(math.log10(v)) - 1)
+    return round(math.ceil(v * 1.05 / step) * step, 6)
 
 def live_progress(root: Path) -> list[dict]:
     """读 live 区的水位文件，给「进行中的测试」栏目用。
@@ -287,6 +306,12 @@ def render_dataset(root: Path, rec: dict) -> bytes:
             continue
         if v is not None:
             metrics.append(f"<tr><td>{esc(label)}</td><td><b>{esc(v)}{unit}</b></td></tr>")
+    first_cap = soh.get("first_discharge_cap_mah")
+    if first_cap is not None:
+        metrics.append(f"<tr><td>首圈放电容量</td><td><b>{esc(_fmt_metric(first_cap))} mAh</b></td></tr>")
+    if cs and cs[0].get("dis_sp") is not None:
+        metrics.append("<tr><td>首圈放电比容量</td>"
+                       f"<td><b>{esc(_fmt_metric(cs[0]['dis_sp']))} mAh/g</b></td></tr>")
 
     if steps:
         rows_html = []
@@ -356,6 +381,23 @@ def render_dataset(root: Path, rec: dict) -> bytes:
                   for r in cs]
             dcir = [[r["cycle"], round(r["dcir_mohm"], 1)]
                     for r in cs if r.get("dcir_mohm")]
+            cap_vals = [float(r["dis_sp"]) for r in cs
+                        if isinstance(r.get("dis_sp"), (int, float))]
+            later_rows = [r for r in cs if int(r.get("cycle") or 0) > 1
+                          and isinstance(r.get("dis_sp"), (int, float))]
+            cap_max_all = _nice_axis_max(max(cap_vals)) if cap_vals else None
+            cap_max_later = (_nice_axis_max(max(float(r["dis_sp"]) for r in later_rows))
+                             if later_rows else None)
+            later_from = int(later_rows[0]["cycle"]) if later_rows else None
+            scale_cfg = {"all": cap_max_all, "later": cap_max_later,
+                         "laterFrom": later_from}
+            later_disabled = "" if cap_max_later is not None else " disabled"
+            y_cap = {"type": "value", "name": "放电比容量 (mAh/g)",
+                     "nameLocation": "middle", "nameGap": 56,
+                     "min": 0,
+                     "splitLine": {"lineStyle": {"color": "#eeeeee"}}}
+            if cap_max_all is not None:
+                y_cap["max"] = cap_max_all
             opt_main = {
                 "tooltip": {"trigger": "axis"},
                 "legend": {"data": ["放电比容量", "库仑效率"], "top": 6, "right": 10},
@@ -365,9 +407,7 @@ def render_dataset(root: Path, rec: dict) -> bytes:
                 "xAxis": {"type": "value", "name": "循环号", "minInterval": 1,
                           "nameLocation": "middle", "nameGap": 32},
                 "yAxis": [
-                    {"type": "value", "name": "放电比容量 (mAh/g)",
-                     "nameLocation": "middle", "nameGap": 56,
-                     "splitLine": {"lineStyle": {"color": "#eeeeee"}}},
+                    y_cap,
                     {"type": "value", "name": "库仑效率 (%)",
                      "nameLocation": "middle", "nameGap": 56, "min": 0, "max": 110},
                 ],
@@ -443,6 +483,11 @@ def render_dataset(root: Path, rec: dict) -> bytes:
 <div class="chart-panel">
  <div id="chart-controls" hidden>
   <div class="chart-toolbar" role="group" aria-label="图表缩放控制">
+   <label class="chart-scale">容量轴
+    <select id="chart-scale" aria-label="容量轴量程">
+     <option value="all">全部（含首圈）</option>
+     <option value="later"{later_disabled}>第 2 圈起</option>
+    </select></label>
    <button id="chart-select" type="button" aria-pressed="false">框选缩放</button>
    <button id="chart-reset" type="button">恢复全部循环</button>
    <span id="chart-range" class="muted"></span>
@@ -485,6 +530,7 @@ def render_dataset(root: Path, rec: dict) -> bytes:
   const minCycle = mainOption.series[0].data[0][0];
   const maxCycle = mainOption.series[0].data.slice(-1)[0][0];
   const hasDcir = dcirOption.series[0].data.length > 0;
+  const scaleCfg = {json.dumps(scale_cfg, ensure_ascii=False)};
   function decorate(option, index) {{
     option.color = index ? [colors[2]] : colors.slice(0,2);
     option.aria = {{enabled:true, decal:{{show:false}}}};
@@ -521,6 +567,12 @@ def render_dataset(root: Path, rec: dict) -> bytes:
       o.textStyle = {{color:darkMode.matches?'#c8d5e2':'#44556a'}};
       o.grid = {{left:narrow?54:78,right:narrow?54:80,top:52,bottom:86}};
       const axes = Array.isArray(o.yAxis)?o.yAxis:[o.yAxis];
+      if (!i) {{
+        const sel = document.getElementById('chart-scale');
+        const mode = sel ? sel.value : 'all';
+        const capMax = mode === 'later' && scaleCfg.later != null ? scaleCfg.later : scaleCfg.all;
+        if (capMax != null) axes[0].max = capMax;
+      }}
       axes.forEach((a,j) => {{
         a.name = narrow ? (i?'DCIR (mΩ)':j?'效率 (%)':'比容量 (mAh/g)') : (i?'DCIR (mΩ)':j?'库仑效率 (%)':'放电比容量 (mAh/g)');
         a.nameLocation = 'end'; a.nameGap = 20;
@@ -550,10 +602,26 @@ def render_dataset(root: Path, rec: dict) -> bytes:
   }}
   charts.forEach(c=>c.on('datazoom',updateRange));
   updateRange();
-  document.getElementById('chart-reset').onclick = () => {{
-    charts.forEach(c=>c.dispatchAction({{type:'dataZoom',start:0,end:100}}));
-    status.textContent = '已恢复全部循环；图例选择保持不变。';
+  const scaleSel = document.getElementById('chart-scale');
+  function applyScale(silent) {{
+    const mode = scaleSel ? scaleSel.value : 'all';
+    const later = mode === 'later' && scaleCfg.later != null && scaleCfg.laterFrom != null;
+    const max = later ? scaleCfg.later : scaleCfg.all;
+    if (max != null) charts[0].setOption({{yAxis:[{{max:max}}]}});
+    const lo = later ? scaleCfg.laterFrom : minCycle;
+    charts.forEach(c=>c.dispatchAction({{type:'dataZoom',startValue:lo,endValue:maxCycle}}));
     updateRange();
+    if (!silent) status.textContent = later
+      ? '容量轴已切到第 '+scaleCfg.laterFrom+' 圈起；切回「全部」可查看首圈容量。'
+      : '容量轴已包含全部圈（含首圈）。';
+  }}
+  if (scaleSel) scaleSel.onchange = () => applyScale(false);
+  document.getElementById('chart-reset').onclick = () => {{
+    if (scaleSel) scaleSel.value = 'all';
+    applyScale(true);
+    charts.forEach(c=>c.dispatchAction({{type:'dataZoom',start:0,end:100}}));
+    updateRange();
+    status.textContent = '已恢复全部循环；图例选择保持不变。';
   }};
   let selecting = false;
   const selectButton = document.getElementById('chart-select');
@@ -673,6 +741,10 @@ def show_dataset(h, channel: str, testid: str):
     rec = next((r for r in load_manifest(h.data_dir)
                 if str(r.get("channel")) == channel
                 and str(r.get("testid")) == testid), None)
+    if rec is None:
+        rec = next((r for r in bucket_only_records(Path(h.data_dir))
+                    if str(r.get("channel")) == channel
+                    and str(r.get("testid")) == testid), None)
     if rec is None:
         h._send(page("没找到", "<h1>没有这个数据集</h1>"
                                    "<p><a href='/ai'>回到首页</a></p>"), 404)

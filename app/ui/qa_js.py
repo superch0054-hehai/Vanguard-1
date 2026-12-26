@@ -303,7 +303,12 @@ function aiSessOpen(sid, title){
         m.appendChild(el);
       });
       aiStateSet('chat'); aiSessMark();
+      aiScrollBottom();
     }).catch(function(){});
+}
+function aiScrollBottom(){
+  var m = document.getElementById('aimsg');
+  if (m) m.scrollTop = m.scrollHeight || 0;
 }
 function aiSessMark(){
   var rows = document.querySelectorAll('#rail-list .rail-task');
@@ -404,9 +409,11 @@ function aiTurnNew(q){
   aiScrollEnd(turn);
   return {turn: turn, ans: ans, acts: acts, guard: guard, why: why};
 }
-/* 滚到最新一轮（容器/页面能滚即可；桩里没有 scrollIntoView 就退到 window.scrollTo） */
+/* 滚到最新一轮：会话区本身是滚动容器，优先直接滚到底；桩里没有 scrollHeight 时退回 scrollIntoView */
 function aiScrollEnd(el){
   try {
+    var m = document.getElementById('aimsg');
+    if (m && typeof m.scrollHeight === 'number'){ m.scrollTop = m.scrollHeight; return; }
     if (el && el.scrollIntoView){ el.scrollIntoView({block: 'end'}); return; }
     if (window.scrollTo && document.body){
       window.scrollTo(0, document.body.scrollHeight || 0);

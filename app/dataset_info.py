@@ -155,6 +155,70 @@ def _bucket_dir(root: Path, channel: str, testid: str) -> Path | None:
     return None
 
 
+def _read_bucket_progress(ddir: Path) -> dict:
+    try:
+        payload = json.loads((ddir / "progress.json").read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError, TypeError):
+        return {}
+    return payload if isinstance(payload, dict) else {}
+
+
+def bucket_only_records(root: Path) -> list[dict]:
+    """磁盘上存在、但 manifest 没登记的桶目录（含 live 区），按 manifest 同形返回。"""
+    root = Path(root)
+    out: list[dict] = []
+    seen: set[tuple[str, str]] = set()
+    for base in (root / "live", root):
+        if not base.is_dir():
+            continue
+        try:
+            chan_dirs = sorted(base.glob("channel=*"))
+        except OSError:
+            continue
+        for chan_dir in chan_dirs:
+            channel = chan_dir.name.split("=", 1)[1] if "=" in chan_dir.name else ""
+            if not channel or not chan_dir.is_dir():
+                continue
+            try:
+                tid_dirs = sorted(chan_dir.glob("testid=*"))
+            except OSError:
+                continue
+            for tid_dir in tid_dirs:
+                testid = tid_dir.name.split("=", 1)[1] if "=" in tid_dir.name else ""
+                if not testid or not tid_dir.is_dir():
+                    continue
+                key = (channel, testid)
+                if key in seen:
+                    continue
+                try:
+                    if not tid_dir.resolve().is_relative_to(root.resolve()):
+                        continue
+                except OSError:
+                    continue
+                seen.add(key)
+                parts = channel.split("-")
+                devtype = int(parts[0]) if len(parts) == 4 and parts[0].isdigit() else None
+                devid = int(parts[1]) if len(parts) == 4 and parts[1].isdigit() else None
+                prog = _read_bucket_progress(tid_dir)
+                finished = prog.get("finished")
+                out.append({
+                    "key": f"{channel}|{testid}",
+                    "channel": channel,
+                    "testid": testid,
+                    "devtype": devtype,
+                    "devid": devid,
+                    "instrument_id": data_contract.instrument_for_channel(
+                        channel, devtype=devtype, devid=devid),
+                    "barcode": "",
+                    "collected_at": str(prog.get("updated_at") or ""),
+                    "upload_complete": finished if isinstance(finished, bool) else False,
+                    "dir": str(tid_dir),
+                    "soh": {},
+                    "_bucket_only": True,
+                })
+    return out
+
+
 def _query_filters_echo(instrument, channel, testid, since, until, limit) -> dict:
     """回显生效筛选（空命中时正文用；只放给了的条件）。"""
     out: dict = {}

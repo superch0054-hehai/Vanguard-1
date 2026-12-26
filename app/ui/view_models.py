@@ -88,6 +88,34 @@ def manifest_for(root: Path, instrument_id: str) -> list[dict]:
             if instrument_id_of(rec) == instrument_id]
 
 
+def all_records(root: Path, instrument_id: str | None = None) -> list[dict]:
+    """manifest 记录 + 仅磁盘存在桶目录的补录记录；按设备/view 去重。"""
+    out: list[dict] = []
+    seen: set[tuple[str, str, str]] = set()
+
+    def take(rec: dict) -> None:
+        if not isinstance(rec, dict):
+            return
+        inst = str(rec.get("instrument_id") or "").strip() or instrument_id_of(rec)
+        if instrument_id and inst != instrument_id:
+            return
+        key = (inst, str(rec.get("channel") or ""), str(rec.get("testid") or ""))
+        if key in seen:
+            return
+        seen.add(key)
+        out.append(rec)
+
+    for rec in manifest(root):
+        take(rec)
+    try:
+        extra = _console().bucket_only_records(Path(root))
+    except Exception:  # noqa: BLE001 —— 补录失败不能让已有清单消失
+        extra = []
+    for rec in extra:
+        take(rec)
+    return out
+
+
 def soh_for(root: Path, rec: dict) -> dict:
     """展示层 SOH：有桶按只读快照现算，无桶/失败回退 manifest 缓存。"""
     try:

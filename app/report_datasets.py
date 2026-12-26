@@ -108,47 +108,34 @@ def _item_from_record(root: Path, rec: dict[str, Any]) -> dict[str, Any] | None:
 
 
 def _bucket_only_items(root: Path) -> list[dict[str, Any]]:
-    root = Path(root)
-    seen: set[tuple[str, str]] = set()
+    import dataset_info
+
     out: list[dict[str, Any]] = []
-    for base in (root / "live", root):
-        if not base.is_dir():
+    for rec in dataset_info.bucket_only_records(Path(root)):
+        channel = str(rec.get("channel") or "")
+        testid = str(rec.get("testid") or "")
+        instrument = str(rec.get("instrument_id") or "").strip()
+        did = data_contract.make_dataset_id(instrument, channel, testid)
+        if not data_contract.is_valid_dataset_id(did):
             continue
-        for chan_dir in sorted(base.glob("channel=*")):
-            channel = chan_dir.name.split("=", 1)[1]
-            for tid_dir in sorted(chan_dir.glob("testid=*")):
-                testid = tid_dir.name.split("=", 1)[1]
-                if not tid_dir.is_dir() or (channel, testid) in seen:
-                    continue
-                seen.add((channel, testid))
-                parts = channel.split("-")
-                devtype = int(parts[0]) if len(parts) == 4 and parts[0].isdigit() else None
-                devid = int(parts[1]) if len(parts) == 4 and parts[1].isdigit() else None
-                instrument = data_contract.instrument_for_channel(
-                    channel, devtype=devtype, devid=devid)
-                did = data_contract.make_dataset_id(instrument, channel, testid)
-                if not data_contract.is_valid_dataset_id(did):
-                    continue
-                progress = _progress(tid_dir)
-                finished = (bool(progress["finished"])
-                            if isinstance(progress.get("finished"), bool) else False)
-                short = _short_channel(channel)
-                out.append({
-                    "dataset_id": did,
-                    "instrument_id": instrument,
-                    "channel": channel,
-                    "short_channel": short,
-                    "testid": testid,
-                    "barcode": "",
-                    "name": f"{short} / {testid}",
-                    "finished": finished,
-                    "unfinished": not finished,
-                    "status": "已结束" if finished else "进行中",
-                    "cycles": None,
-                    "collected_at": str(progress.get("updated_at") or ""),
-                    "version": str(progress.get("updated_at") or ""),
-                    "dir_exists": True,
-                })
+        finished = bool(rec.get("upload_complete"))
+        short = _short_channel(channel)
+        out.append({
+            "dataset_id": did,
+            "instrument_id": instrument,
+            "channel": channel,
+            "short_channel": short,
+            "testid": testid,
+            "barcode": "",
+            "name": f"{short} / {testid}",
+            "finished": finished,
+            "unfinished": not finished,
+            "status": "已结束" if finished else "进行中",
+            "cycles": None,
+            "collected_at": str(rec.get("collected_at") or ""),
+            "version": str(rec.get("collected_at") or ""),
+            "dir_exists": True,
+        })
     return out
 
 

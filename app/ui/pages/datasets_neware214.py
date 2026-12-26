@@ -34,7 +34,7 @@ def _cycles(rec: dict) -> str:
 
 
 def render(root: Path, share_dir=None) -> bytes:
-    rows_data = sorted(vm.manifest_for(root, INSTRUMENT_ID),
+    rows_data = sorted(vm.all_records(root, INSTRUMENT_ID),
                        key=lambda r: str(r.get("collected_at") or ""), reverse=True)
     if rows_data:
         rows = []

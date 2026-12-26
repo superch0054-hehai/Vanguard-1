@@ -22,6 +22,7 @@ import ast
 import json
 import re
 import shutil
+import subprocess
 import tempfile
 import threading
 import urllib.error
@@ -1093,6 +1094,136 @@ def test_real_244_detail_golden(c: Checker) -> None:
              "R4 real-244 成功页无锁残留")
 
 
+def _scale_cfg(html: str) -> dict | None:
+    for line in html.splitlines():
+        s = line.strip()
+        if s.startswith("const scaleCfg ="):
+            raw = s[len("const scaleCfg ="):].strip().rstrip(";")
+            try:
+                return json.loads(raw)
+            except ValueError:
+                return None
+    return None
+
+
+def test_first_cycle_axis_and_scale(c: Checker) -> None:
+    with temp_root("detail_snap_first_cycle_") as tmp:
+        write_bucket(tmp, steps=cycle_steps(6, first_mult=3.0),
+                     progress_bytes=progress(True, rows=12), soh=None,
+                     step_count=12)
+        rec = load_rec(tmp)
+        c.ok(rec is not None, "首圈夹具记录在")
+        if rec is None:
+            return
+        html = views_home.render_dataset(tmp, rec).decode("utf-8")
+        opt = _main_option(html)
+        cap = (opt or {}).get("series", [{}])[0].get("data", [])
+        ymax = ((opt or {}).get("yAxis") or [{}])[0].get("max")
+        peak = max((pt[1] for pt in cap if isinstance(pt[1], (int, float))), default=0)
+        c.ok(cap and cap[0][0] == 1 and cap[0][1] > cap[1][1] * 2,
+             "首圈容量夹具确实高于后续圈（化成峰）")
+        c.ok(isinstance(ymax, (int, float)) and ymax >= peak,
+             "★ 容量轴上限显式覆盖首圈峰值（不把首圈截掉）",
+             f"peak={peak} ymax={ymax}")
+        c.ok('id="chart-scale"' in html and "全部（含首圈）" in html
+             and "第 2 圈起" in html,
+             "★ 图表提供「容量轴量程」下拉（含首圈 / 第 2 圈起）")
+        cfg = _scale_cfg(html)
+        c.ok(isinstance(cfg, dict)
+             and cfg.get("all") is not None and cfg.get("later") is not None
+             and cfg["all"] >= peak and cfg["later"] < cfg["all"]
+             and cfg.get("laterFrom") == 2,
+             "★ 下拉两种量程都带真实上限（聚焦后段时不会裁错）", str(cfg))
+        c.ok("首圈放电容量" in html and "首圈放电比容量" in html,
+             "★ 关键指标直接列出首圈容量/比容量")
+        c.ok("chart-scale" in html and "applyScale" in html
+             and "scaleCfg.laterFrom" in html,
+             "★ 下拉切换逻辑接线（切到第 2 圈起会同步 x 范围与 y 上限）")
+        node = shutil.which("node")
+        if not node:
+            print("  SKIP  本机没有 node：跳过容量轴下拉 JS 运行时")
+            return
+        m = re.search(r"<script>\s*(// Local-only chart interactions.*?)</script>",
+                      html, re.S)
+        c.ok(m is not None, "详情页内联图表脚本可提取")
+        if m is None:
+            return
+        harness = r"""
+const fs=require('fs'), vm=require('vm');
+const code=fs.readFileSync(process.argv[2],'utf8');
+function el(id){ return {id, style:{}, hidden:false, textContent:'', value:'all', dataset:{},
+  clientWidth:800, parentElement:{}, _attrs:{},
+  setAttribute(k,v){this._attrs[k]=String(v)}, getAttribute(k){return this._attrs[k]||null},
+  addEventListener(){}}; }
+const ids={};
+['chart-status','chart-controls','ch-main','ch-dcir','dcir-empty','chart-range',
+ 'chart-reset','chart-select','chart-scale'].forEach(id=>ids[id]=el(id));
+const doc={getElementById:id=>ids[id]||null, querySelectorAll:()=>[],
+  createElement:()=>({click(){}}), body:{}, documentElement:{}};
+const charts=[], calls=[];
+const echarts={
+  init(node){ const c={node,
+    setOption(o){calls.push({chart:charts.indexOf(c),type:'setOption',option:o});},
+    resize(){},
+    dispatchAction(a){calls.push({chart:charts.indexOf(c),type:'dispatchAction',action:a});},
+    on(){}, getOption(){return {dataZoom:[{start:0,end:100}],
+      yAxis:[{max:null},{max:110}]};}, getDataURL(){return '';}};
+    charts.push(c); return c; },
+  connect(){}, disconnect(){}
+};
+const win={echarts, matchMedia:()=>({matches:false, addEventListener(){}}), addEventListener(){}};
+const sandbox={window:win, document:doc, echarts, matchMedia:win.matchMedia,
+  ResizeObserver:class{constructor(f){this.f=f} observe(){}},
+  console, Number, Math, Array, Object, String, JSON};
+vm.runInNewContext(code, sandbox);
+ids['chart-scale'].value='later'; ids['chart-scale'].onchange();
+const afterLater=calls.splice(0);
+ids['chart-scale'].value='all'; ids['chart-scale'].onchange();
+const afterAll=calls.splice(0);
+ids['chart-scale'].value='later'; ids['chart-scale'].onchange(); calls.splice(0);
+ids['chart-reset'].onclick();
+const afterReset=calls.splice(0);
+console.log('RESULT '+JSON.stringify({afterLater,afterAll,afterReset,
+  status:ids['chart-status'].textContent, range:ids['chart-range'].textContent}));
+"""
+        tmp = Path(tempfile.mkdtemp(prefix="detail_chart_js_"))
+        try:
+            (tmp / "chart.js").write_text(m.group(1), encoding="utf-8")
+            (tmp / "harness.js").write_text(harness, encoding="utf-8")
+            r = subprocess.run([node, str(tmp / "harness.js"), str(tmp / "chart.js")],
+                               capture_output=True, text=True, encoding="utf-8",
+                               timeout=60)
+            c.ok(r.returncode == 0 and "RESULT " in (r.stdout or ""),
+                 "★ 容量轴下拉脚本在 Node 桩里可运行",
+                 f"rc={r.returncode} err={(r.stderr or '')[-300:]}")
+            if r.returncode == 0 and "RESULT " in (r.stdout or ""):
+                js = json.loads(r.stdout.split("RESULT ", 1)[1])
+                later_opt = [c_ for c_ in js["afterLater"]
+                             if c_["type"] == "setOption" and c_["chart"] == 0]
+                later_max = (((later_opt[-1]["option"].get("yAxis") or [{}])[0])
+                             .get("max") if later_opt else None)
+                zoom_later = [c_["action"] for c_ in js["afterLater"]
+                              if c_["type"] == "dispatchAction"
+                              and c_["action"].get("type") == "dataZoom"
+                              and c_["action"].get("startValue") == cfg["laterFrom"]]
+                all_opt = [c_ for c_ in js["afterAll"]
+                           if c_["type"] == "setOption" and c_["chart"] == 0]
+                all_max = (((all_opt[-1]["option"].get("yAxis") or [{}])[0])
+                           .get("max") if all_opt else None)
+                reset_opt = [c_ for c_ in js["afterReset"]
+                             if c_["type"] == "setOption" and c_["chart"] == 0]
+                reset_max = (((reset_opt[-1]["option"].get("yAxis") or [{}])[0])
+                             .get("max") if reset_opt else None)
+                c.ok(later_max == cfg["later"] and bool(zoom_later),
+                     "★ 切到第 2 圈起：容量轴上限变 later 且 x 轴从第 2 圈开始",
+                     f"max={later_max} zoom={zoom_later}")
+                c.ok(all_max == cfg["all"] and reset_max == cfg["all"],
+                     "★ 切回全部 / 点恢复：容量轴上限回到含首圈的全量上限",
+                     f"all={all_max} reset={reset_max}")
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
 def main() -> int:
     c = Checker()
     print(BAR)
@@ -1100,6 +1231,7 @@ def main() -> int:
     print(BAR)
     sections = [
         ("T1-1 跨时刻一致性", lambda: test_t1_cross_time_consistency(c)),
+        ("首圈容量纵轴与量程下拉", lambda: test_first_cycle_axis_and_scale(c)),
         ("T1-2 预存 collector.lock", lambda: test_t1_existing_lock(c)),
         ("T1-3 坏 progress / 坏 steps / 指标损坏",
          lambda: test_t1_bad_progress_and_steps(c)),

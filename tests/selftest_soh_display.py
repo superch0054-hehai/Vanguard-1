@@ -409,6 +409,42 @@ def test_pages(c: Checker) -> None:
         c.ok(html is not None and "88.0%" in html,
              "datasets_neware214 无桶回退缓存 88.0%", err)
 
+    with temp_root("soh_pages_history_") as root:
+        write_bucket(root, channel=CH1, testid="900",
+                     steps=make_steps(5, last_dis=0.00045),
+                     progress=progress_bytes(finished=True, steps_rows=10),
+                     write_manifest=False)
+        write_bucket(root, channel=CH2, testid="901",
+                     steps=make_steps(4), progress=progress_bytes(finished=False),
+                     write_manifest=False)
+        html, err = _html(datasets_neware.render, root)
+        c.ok(html is not None and "90.0%" in html and ">900<" in html
+             and ">901<" in html,
+             "★ 仅磁盘有桶（manifest 未登记）的历史/进行中数据也能在列表找到", err)
+        html_fin, err_fin = _html(
+            lambda: datasets_neware.render(root, None, "finished"))
+        c.ok(html_fin is not None and ">900<" in html_fin and ">901<" not in html_fin,
+             "★ 状态筛选「已采完」只列完成数据", err_fin)
+        html_run, err_run = _html(
+            lambda: datasets_neware.render(root, None, "running"))
+        c.ok(html_run is not None and ">901<" in html_run and ">900<" not in html_run,
+             "★ 状态筛选「采集中」只列进行中数据", err_run)
+        rec900 = next((r for r in dataset_info.bucket_only_records(root)
+                       if r["testid"] == "900"), None)
+        c.ok(rec900 is not None and rec900.get("upload_complete") is True,
+             "★ bucket_only_records 补录记录带完成状态")
+        if rec900 is not None:
+            detail = views_home.render_dataset(root, rec900).decode("utf-8")
+            c.ok("数据集详情" in detail and "90.0 %" in detail,
+                 "★ 补录的历史数据集可打开详情页（不只列表可见）")
+        import ui_analysis
+        analysis = ui_analysis.datasets(root)
+        c.ok(any(str(r.get("testid")) == "900" for r in analysis),
+             "★ 分析工作台数据集枚举也包含补录的历史桶")
+        only188 = vm.all_records(root, "neware_bts_188")
+        c.ok(sorted(str(r.get("testid")) for r in only188) == ["900", "901"],
+             "★ all_records 按设备过滤且不重复", str([r.get("testid") for r in only188]))
+
 
 def test_view_models(c: Checker) -> None:
     print(BAR); print("③ view_models.derive_experiments / today recent"); print(BAR)

@@ -3326,7 +3326,7 @@ function boot(frames, opts) {
   function makeEl(id) {
     const el = {
       id: id || '', tagName: 'DIV', children: [], className: '', style: {},
-      scrollHeight: 0,                    /* 输入框自适应高度用（真 DOM 由排版算） */
+      scrollHeight: 0, scrollTop: 0,       /* 输入框自适应高度 / 会话区滚动用 */
       appendChild: (c) => { try { c.parentNode = el; } catch (e) {}
                             el.children.push(c); return c; },
       _attrs: {},
@@ -3370,6 +3370,7 @@ function boot(frames, opts) {
     return el;
   }
   const box0 = makeEl('aimsg'); els.aimsg = box0;
+  els.aimsg.scrollHeight = 900;
   els.aigq = makeEl('aigq'); els.aigq.value = '10-2 的容量保持率是多少';
   els.aiquick = makeEl('aiquick');
   els.aiconfirm = makeEl('aiconfirm');   /* 待确认条（服务端渲染的空壳） */      /* 服务端渲染的"快捷操作"整块（聊天时收起） */
@@ -3597,6 +3598,8 @@ const out = {};
   out.boot_recent = {
     cls: h.els['qa-page'].className,
     title: h.els['qa-head'].textContent,
+    scroll_top: h.els.aimsg.scrollTop,
+    scroll_height: h.els.aimsg.scrollHeight,
     head_hidden: !!h.els['qa-head'].hidden,
     empty_hidden: !!h.els['qa-empty'].hidden,
     msgs: (h.els.aimsg.children || []).map((x) => ({ cls: String(x.className || ''),
@@ -4019,6 +4022,13 @@ def test_home_js_ask_behaviour() -> int:
          "★★ 进入平台默认打开最近会话（chat 态）", _br["cls"])
     c.ok(_br["title"] == "旧问题" and _br["head_hidden"] is False,
          "★ 自动打开的会话标题取会话 title", repr(_br["title"]))
+    c.ok(_br["scroll_top"] == _br["scroll_height"] and _br["scroll_top"] > 0,
+         "★★ 打开历史会话自动滚到最新消息（按到底部）",
+         f"scrollTop={_br['scroll_top']} / scrollHeight={_br['scroll_height']}")
+    from ui.qa_css import CHAT_P2_CSS
+    c.ok(".qa-page{" in CHAT_P2_CSS and "100dvh" in CHAT_P2_CSS
+         and ".qa-msgs{flex:1 1 auto;min-height:0;overflow:auto" in CHAT_P2_CSS,
+         "★ 任务页高度约束在视口内、消息区内部滚动、输入框常驻可见", "")
     c.ok([m["text"] for m in _br["msgs"]] == ["旧问题", "旧回答"]
          and any("aiuser" in m["cls"] for m in _br["msgs"])
          and any("aiassistant" in m["cls"] for m in _br["msgs"]),
