@@ -1,0 +1,14 @@
+{
+  "enabled": true,
+  "source": "ssh",
+  "ssh_host": "192.0.2.10",
+  "ssh_port": 22,
+  "ssh_user": "dhbox",
+  "ssh_key": "~/.ssh/id_rsa_pc",
+  "remote_root": "D:\\测试数据\\HK",
+  "include_suffixes": [".dhsln", ".dat", ".txt"],
+  "exclude_dirs": ["Projects"],
+  "stability_s": 45,
+  "poll_timeout_s": 30,
+  "log_level": "INFO"
+}
