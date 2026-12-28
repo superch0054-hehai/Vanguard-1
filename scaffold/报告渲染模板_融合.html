@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="color-scheme" content="light">
-<title>多源数据关联分析报告</title>
+<title>多源数据融合分析报告</title>
 <style>
 /* 式样 2.0 版式：A4；左右边距 3.17cm、上下 2.54cm；Times New Roman + 宋体；
    正文 12pt；章节标题 14pt 加粗；主标题 16pt；表格 4 张；图 8 个图位。
@@ -46,9 +46,10 @@ h1.doc-title{
   line-height:1.5;
   margin:0 0 .25em;
 }
-p{margin:0 0 .45em;text-indent:2em;text-align:justify;line-height:1.5}
-p.doc-subtitle{text-indent:0;text-align:center;font-size:12pt;margin:.1em 0 .35em}
-p.doc-line{text-indent:0;text-align:center;font-size:12pt;margin:.1em 0}
+p{margin:0 0 .45em;text-indent:0;text-align:justify;line-height:1.5}
+p.doc-subtitle{text-indent:0;text-align:left;font-size:12pt;margin:.1em 0 .25em}
+p.doc-line{text-indent:0;text-align:left;font-size:12pt;margin:.1em 0}
+header.report-title-block{margin-bottom:1.1em}
 p.table-cap{text-indent:0;text-align:center;font-size:10.5pt;font-weight:bold;margin:.4em 0 .3em}
 p.fig-footnote{
   text-indent:0;
@@ -69,14 +70,15 @@ div.footnote{
   border-top:.5pt solid #999;
   border-bottom:.5pt solid #999;
 }
-ol.goal-list{margin:.2em 0 .7em 2.2em;padding:0}
-ol.goal-list li{margin:.25em 0;text-align:justify;line-height:1.5}
+div.footnote.param-sources{margin-top:1em}
+div.goal-list{margin:.2em 0 .7em;padding:0}
+div.goal-list p{margin:.25em 0;text-align:justify;line-height:1.5;text-indent:0}
 div.block{margin:0}
 div.ai-text p{margin-top:.4em}
 table.report-table{
   width:100%;
   border-collapse:collapse;
-  font-size:10.5pt;
+  font-size:12pt;
   line-height:1.45;
   margin:.2em 0 .9em;
   table-layout:fixed;
@@ -92,9 +94,10 @@ table.report-table td{
   text-align:left;
 }
 table.report-table th{
-  font-weight:bold;
+  font-weight:normal;
   text-align:center;
-  background:#F2F2F2;
+  color:#FFFFFF;
+  background:#244A78;
 }
 table.report-table td.c-l{font-weight:bold}
 div.table-block{margin:.2em 0 .8em}
@@ -151,49 +154,49 @@ p.doc-foot{
 <h1 class="sec unnumbered" id="sec-main-table">主要数据结论一览</h1>
 <!--BLOCK:TBL_MAIN-->
 
-<h1 class="sec" id="sec-1">1　实验目的</h1>
+<h1 class="sec" id="sec-1">1实验目的</h1>
 <!--BLOCK:1.1-->
 <!--BLOCK:1.2-->
 
-<h1 class="sec" id="sec-2">2　实验方法与数据匹配说明</h1>
+<h1 class="sec" id="sec-2">2实验方法与数据匹配说明</h1>
 <!--BLOCK:2.1-->
 <!--BLOCK:2.2-->
 <!--BLOCK:TBL_2_3-->
 
-<h1 class="sec" id="sec-3">3　测试结果与多源数据分析</h1>
+<h1 class="sec" id="sec-3">3测试结果与多源数据分析</h1>
 <!--BLOCK:3.1-->
 <!--BLOCK:3.2-->
 <!--BLOCK:3.3-->
 <!--BLOCK:3.4-->
 <!--BLOCK:TBL_3_5-->
 
-<h1 class="sec" id="sec-4">4　综合结论与机制判断</h1>
-<h2 class="sec" id="sec-4-1">4.1　核心电化学性能结论</h2>
+<h1 class="sec" id="sec-4">4综合结论与机制判断</h1>
+<h2 class="sec" id="sec-4-1">4.1核心电化学性能结论</h2>
 <!--BLOCK:4.1_1-->
 <!--BLOCK:4.1_2-->
 <!--BLOCK:4.1_3-->
-<h2 class="sec" id="sec-4-2">4.2　电化学特性结论</h2>
+<h2 class="sec" id="sec-4-2">4.2电化学特性结论</h2>
 <!--BLOCK:4.2_1-->
 <!--BLOCK:4.2_2-->
 <!--BLOCK:4.2_3-->
 <!--BLOCK:4.2_4-->
 <!--BLOCK:4.3_1-->
 <!--BLOCK:4.3_2-->
-<h2 class="sec" id="sec-4-4">4.4　后续验证建议</h2>
+<h2 class="sec" id="sec-4-4">4.4后续验证建议</h2>
 <!--BLOCK:4.4_1-->
 <!--BLOCK:4.4_2-->
 <!--BLOCK:4.4_3-->
 <!--BLOCK:4.4_4-->
 <!--BLOCK:4.4_5-->
 
-<h1 class="sec" id="sec-5">5　总结与展望</h1>
-<h2 class="sec" id="sec-5-1">5.1　电化学测试整体总结</h2>
+<h1 class="sec" id="sec-5">5总结与展望</h1>
+<h2 class="sec" id="sec-5-1">5.1电化学测试整体总结</h2>
 <!--BLOCK:5.1_1-->
 <!--BLOCK:5.1_2-->
-<h2 class="sec" id="sec-5-2">5.2　应用判断</h2>
+<h2 class="sec" id="sec-5-2">5.2应用判断</h2>
 <!--BLOCK:5.2-->
 
-<h1 class="sec" id="sec-appendix">附录　数据来源与关键计算口径</h1>
+<h1 class="sec" id="sec-appendix">附录数据来源与关键计算口径</h1>
 <!--BLOCK:TBL_APPX-->
 
 <p class="doc-foot">—— 报告完 ——</p>

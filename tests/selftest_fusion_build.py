@@ -16,6 +16,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import shutil
@@ -102,6 +103,15 @@ def _read_json(path: Path):
     return json.loads(Path(path).read_text(encoding="utf-8"))
 
 
+def _dg_dict(d, *keys):
+    cur = d
+    for k in keys:
+        if not isinstance(cur, dict):
+            return None
+        cur = cur.get(k)
+    return cur
+
+
 def _start_job(data_dir: Path, payload: dict) -> Path:
     captured = []
     res = F.start_job(data_dir, payload, spawn=_spawn_stub(captured))
@@ -122,6 +132,108 @@ def _table_dims(html: str, bid: str):
     rows = re.findall(r"<tr>(.*?)</tr>", body.group(1) if body else "", re.S)
     cells = [len(re.findall(r"<td[^>]*>.*?</td>", r, re.S)) for r in rows]
     return len(headers), len(rows), cells
+
+
+def _table_text(html: str, bid: str) -> dict:
+    """提取表格表头文本与各单元格文本（用于式样对照断言）。"""
+    m = re.search(r'<table class="report-table" data-table="%s">(.*?)</table>'
+                  % re.escape(bid), html, re.S)
+    if not m:
+        return {"headers": [], "rows": [], "first_col": []}
+    seg = m.group(1)
+    head = re.search(r"<thead>(.*?)</thead>", seg, re.S)
+    headers = [re.sub(r"<[^>]+>", "", x) for x in re.findall(
+        r"<th>.*?</th>", head.group(1) if head else "", re.S)]
+    body = re.search(r"<tbody>(.*?)</tbody>", seg, re.S)
+    rows = []
+    for r in re.findall(r"<tr>(.*?)</tr>", body.group(1) if body else "",
+                        re.S):
+        cells = [re.sub(r"<[^>]+>", "", c) for c in re.findall(
+            r"<td[^>]*>.*?</td>", r, re.S)]
+        rows.append(cells)
+    return {"headers": headers, "rows": rows,
+            "first_col": [r[0] for r in rows if r]}
+
+
+STYLE_HEADINGS_COMMON = [
+    "报告摘要", "主要数据结论一览", "1实验目的", "1.1整体研究目标",
+    "1.2联合验证目标", "2实验方法与数据匹配说明", "3测试结果与多源数据分析",
+    "3.1初始界面反应与首圈效率", "3.2界面阻抗与循环性能",
+    "3.3动力学参数与倍率性能",
+    "3.4电压极化特征及氧化稳定性与电池性能", "4综合结论与机制判断",
+    "4.1核心电化学性能结论", "4.2电化学特性结论", "4.4后续验证建议",
+    "5总结与展望", "5.1电化学测试整体总结", "5.2应用判断",
+    "附录数据来源与关键计算口径",
+]
+STYLE_HEADINGS_NEWARE = [
+    "2.1新威电池测试体系",
+]
+STYLE_HEADINGS_DONGHUA = [
+    "2.2东华电化学测试体系",
+]
+STYLE_HEADINGS_FUSION = [
+    "2.3跨平台数据可比性边界", "3.5跨平台数据一致性汇总", "4.3联合机制判断",
+]
+SPACED_HEADINGS = [
+    "1　实验目的", "1.1　整体研究目标", "1.2　联合验证目标",
+    "2　实验方法与数据匹配说明", "2.1　新威电池测试体系",
+    "2.2　东华电化学测试体系", "2.3　跨平台数据可比性边界",
+    "3　测试结果与多源数据分析", "3.1　初始界面反应与首圈效率",
+    "3.2　界面阻抗与循环性能", "3.3　动力学参数与倍率性能",
+    "3.4　电压极化特征及氧化稳定性与电池性能",
+    "3.5　跨平台数据一致性汇总", "4　综合结论与机制判断",
+    "4.1　核心电化学性能结论", "4.2　电化学特性结论",
+    "4.3　联合机制判断", "4.4　后续验证建议", "5　总结与展望",
+    "5.1　电化学测试整体总结", "5.2　应用判断",
+    "附录　数据来源与关键计算口径",
+]
+
+
+def _headings_ok(c: Checker, html: str, prefix: str, extra: list) -> None:
+    need = list(STYLE_HEADINGS_COMMON) + list(extra)
+    missing = [h for h in need if h not in html]
+    c.ok(not missing, prefix + "章节/标题文字与式样 2.0 一致（编号与文字间无空格）",
+         str(missing))
+    spaced = [h for h in SPACED_HEADINGS if h in html]
+    c.ok(not spaced, prefix + "标题不含全角空格分隔", str(spaced))
+
+
+def _title_ok(c: Checker, html: str, sections: dict, prefix: str,
+              sources=("默认假设", "用户提供")) -> None:
+    title = sections.get("TITLE") or {}
+    c.ok(title.get("title_lines") == ["PBSF电化学性能", "多源数据融合分析报告"],
+         prefix + "TITLE 默认主标题折为式样 2 行", str(title.get("title_lines")))
+    c.ok('<h1 class="doc-title">PBSF电化学性能<br>多源数据融合分析报告</h1>'
+         in html, prefix + "HTML 主标题两行显示（16pt）")
+    c.ok('<p class="doc-subtitle">新威电池测试数据×东华电化学测试数据</p>'
+         in html, prefix + "TITLE 第 2 行为式样副标题")
+    c.ok("研究对象：钠离子电池醚类电解液PBSF添加剂（1 wt%）" in html,
+         prefix + "TITLE 第 3 行为式样研究对象句")
+    c.ok("对照体系：STD基础电解液" in html,
+         prefix + "TITLE 第 4 行为式样对照体系句")
+    c.ok("报告类型：" not in html, prefix + "TITLE 不再内联「报告类型：…」")
+    c.ok(len(title.get("param_sources") or []) == 19
+         and "参数来源：" in html
+         and all(s in html for s in sources),
+         prefix + "参数来源脚注保留（19 项、来源文案可查）")
+
+
+def _term_ok(c: Checker, html: str, sections: dict, prefix: str) -> None:
+    wrong = "库" + "伦"
+    texts = [html]
+    for sec in sections.values():
+        if isinstance(sec, dict):
+            texts.append(json.dumps(sec, ensure_ascii=False))
+    tpl = (ROOT / "scaffold" / "报告渲染模板_融合.html").read_text(
+        encoding="utf-8")
+    texts.append(tpl)
+    prompt_dir = ROOT / "scaffold" / "提示词_fusion"
+    for p in sorted(prompt_dir.glob("*")):
+        if p.is_file():
+            texts.append(p.read_text(encoding="utf-8"))
+    bad = [i for i, t in enumerate(texts) if wrong in t]
+    c.ok(not bad, prefix + "全文/模板/提示词无「%s」残留，统一为「库仑」" % wrong,
+         str(bad[:3]))
 
 
 def _figures(job_dir: Path) -> list:
@@ -192,12 +304,33 @@ def test_single_neware(c: Checker, data_dir: Path) -> None:
     c.ok(set(sec_files) == set(B.REQUIRED_BLOCKS["single_neware"]),
          "sections/*.json 覆盖单设备新威必需块（28 块）", str(len(sec_files)))
     html = (job_dir / "report.html").read_text(encoding="utf-8")
+    sections = {p.stem: _read_json(p)
+                for p in sorted((job_dir / "sections").glob("*.json"))}
     c.ok(all(('data-block="%s"' % bid) in html
              for bid in B.REQUIRED_BLOCKS["single_neware"]),
          "HTML 含单设备新威全部必需块 ID")
     c.ok(all(('data-block="%s"' % bid) not in html
              for bid in ("2.2", "TBL_2_3", "TBL_3_5", "4.3_1", "4.3_2")),
          "单设备新威不含跨设备块/缺失设备块（2.2/TBL_2_3/TBL_3_5/4.3_*）")
+    _headings_ok(c, html, "单设备新威：", STYLE_HEADINGS_NEWARE)
+    _title_ok(c, html, sections, "单设备新威：")
+    _term_ok(c, html, sections, "单设备新威：")
+    c.ok('<div class="goal-list"><p>' in html and "<ol" not in html
+         and len(re.findall(r"<p>", re.search(
+             r'data-block="1\.2">(.*?)</div>', html, re.S).group(1))) == 4,
+         "1.2 四条目标按式样无显式编号/无列表序号渲染")
+    c.ok(all(not (sections.get("4.4_%d" % i) or {}).get("prefix")
+             for i in range(1, 6))
+         and sections["4.1_1"].get("prefix") == "（1）"
+         and sections["4.2_1"].get("prefix") == "（1）",
+         "4.1/4.2 保留（1）..（4）编号前缀；4.4 无编号前缀")
+    bad_44 = []
+    for i in range(1, 6):
+        m = re.search(r'data-block="4\.4_%d">(.*?)</div>' % i, html, re.S)
+        seg = m.group(1) if m else ""
+        if not re.search(r"<p>", seg) or re.search(r"<p>\s*（", seg):
+            bad_44.append(i)
+    c.ok(not bad_44, "4.4 五条为无「（1）」前缀的独立段落", str(bad_44))
     c.ok("<!--BLOCK:" not in html and "{{" not in html and "}}" not in html
          and "TBD" not in html and "TODO" not in html and "待填" not in html,
          "HTML 无未替换占位/占位符")
@@ -274,12 +407,17 @@ def test_single_donghua(c: Checker, data_dir: Path, captured: dict) -> float:
     c.ok(set(sec_files) == set(B.REQUIRED_BLOCKS["single_donghua"]),
          "sections/*.json 覆盖单设备东华必需块（28 块）", str(len(sec_files)))
     html = (job_dir / "report.html").read_text(encoding="utf-8")
+    sections = {p.stem: _read_json(p)
+                for p in sorted((job_dir / "sections").glob("*.json"))}
     c.ok(all(('data-block="%s"' % bid) in html
              for bid in B.REQUIRED_BLOCKS["single_donghua"]),
          "HTML 含单设备东华全部必需块 ID")
     c.ok(all(('data-block="%s"' % bid) not in html
              for bid in ("2.1", "TBL_2_3", "TBL_3_5", "4.3_1", "4.3_2")),
          "单设备东华不含跨设备块/缺失设备块（2.1/TBL_2_3/TBL_3_5/4.3_*）")
+    _headings_ok(c, html, "单设备东华：", STYLE_HEADINGS_DONGHUA)
+    _title_ok(c, html, sections, "单设备东华：", sources=("默认假设", "数据集配置"))
+    _term_ok(c, html, sections, "单设备东华：")
     c.ok("数据来源表" not in html
          and html.count('data-table="TBL_MAIN"') == 1,
          "HTML 表格位置正常（TBL_MAIN 存在）")
@@ -367,12 +505,49 @@ def test_fusion(c: Checker, data_dir: Path, captured: dict) -> None:
     c.ok(set(sec_files) == set(B.REQUIRED_BLOCKS["fusion"]),
          "sections/*.json 覆盖融合全部 33 个块 ID", str(len(sec_files)))
     html = (job_dir / "report.html").read_text(encoding="utf-8")
+    sections = {p.stem: _read_json(p)
+                for p in sorted((job_dir / "sections").glob("*.json"))}
     c.ok(all(('data-block="%s"' % bid) in html
              for bid in B.REQUIRED_BLOCKS["fusion"]),
          "融合 HTML 含 §2.10/§8.2 全部块 ID")
     for bid in ("2.1", "2.2", "TBL_2_3", "TBL_3_5", "4.3_1", "4.3_2"):
         c.ok(('data-block="%s"' % bid) in html, "融合 HTML 含块 %s" % bid)
-    c.ok("4.3　联合机制判断" in html, "融合 HTML 含 4.3 联合机制判断标题")
+    c.ok("4.3联合机制判断" in html, "融合 HTML 含 4.3联合机制判断 标题（无全角空格）")
+    _headings_ok(c, html, "融合：", STYLE_HEADINGS_NEWARE +
+                 STYLE_HEADINGS_DONGHUA + STYLE_HEADINGS_FUSION)
+    _title_ok(c, html, sections, "融合：",
+              sources=("默认假设", "数据集配置", "用户提供"))
+    _term_ok(c, html, sections, "融合：")
+    prompt_dir = ROOT / "scaffold" / "提示词_fusion"
+    sysp = (prompt_dir / "_system_prompt.txt").read_text(encoding="utf-8")
+    block_prompts = [p for p in sorted(prompt_dir.glob("*.txt"))
+                     if p.name not in ("README.txt", "_system_prompt.txt")]
+    c.ok("逐字复制" in sysp and "6.48×10⁻¹³" in sysp
+         and "展示精度" in sysp and "有效数字不超过 6 位" in sysp,
+         "系统提示词硬化：数值逐字复制/不改写 + 展示精度规则")
+    c.ok("禁止推算新数" in sysp and "均接近 99.5%" in sysp
+         and "求平均" in sysp,
+         "系统提示词禁止求平均/折中/合并/推算新数值（含 99.43/99.68→99.5 反例）")
+    c.ok(len(block_prompts) == 27
+         and all("逐字复制" in p.read_text(encoding="utf-8")
+                 and "展示精度" in p.read_text(encoding="utf-8")
+                 and "求平均" in p.read_text(encoding="utf-8")
+                 for p in block_prompts),
+         "各块提示词含数值写法要求（展示精度/逐字复制/禁止推算）")
+    c.ok("首圈库仑效率" in html and "库仑效率" in html,
+         "融合 HTML 使用式样术语「首圈库仑效率」")
+    c.ok("（1）" in html and "（3）" in html and "（4）" in html,
+         "4.1/4.2 结论保留（1）..（4）编号前缀")
+    c.ok(not re.search(r'data-block="4\.4_\d">\s*<p>（', html),
+         "4.4 五条无「（1）」前缀")
+    # 3.x 程序段顺序/分段（式样 2.0）
+    for bid in ("3.1", "3.2", "3.3", "3.4"):
+        paras = (sections.get(bid) or {}).get("program_paragraphs") or []
+        c.ok(len(paras) == 3,
+             "融合 %s 程序段按式样分 3 段（如 3.1 首圈→LSV还原→LSV氧化）" % bid,
+             str(len(paras)))
+    c.ok("mAh·g⁻¹" in html and "mA·cm⁻²" in html and "mV·s⁻¹" in html,
+         "单位与式样一致（mAh·g⁻¹ / mA·cm⁻² / mV·s⁻¹）")
     dims = {
         "TBL_MAIN": _table_dims(html, "TBL_MAIN"),
         "TBL_2_3": _table_dims(html, "TBL_2_3"),
@@ -387,6 +562,69 @@ def test_fusion(c: Checker, data_dir: Path, captured: dict) -> None:
          "TBL_3_5 5 列 × 4 行", str(dims["TBL_3_5"]))
     c.ok(dims["TBL_APPX"] == (3, 6, [3, 3, 3, 3, 3, 3]),
          "TBL_APPX 3 列 × 6 行", str(dims["TBL_APPX"]))
+    # 4 张表表头/行名与式样 2.0 逐项对照
+    t_main = _table_text(html, "TBL_MAIN")
+    c.ok(t_main["headers"] == ["分析维度", "新威结果", "东华结果", "联合判断"]
+         and t_main["first_col"] == ["初始界面反应", "界面阻抗",
+                                     "动力学/倍率", "高电压稳定性"],
+         "TBL_MAIN 表头/行名对齐式样", str(t_main))
+    t_23 = _table_text(html, "TBL_2_3")
+    c.ok(t_23["headers"] == ["数据组合", "匹配程度", "本报告采用的分析方式"]
+         and t_23["first_col"] == [
+             "新威首圈CE/不可逆容量↔东华LSV还原",
+             "新威长循环↔东华EIS",
+             "新威倍率↔东华CV/Dapp",
+             "新威电池性能↔东华LSV氧化"],
+         "TBL_2_3 表头第3列=「本报告采用的分析方式」、4 行名对齐式样",
+         str(t_23))
+    t_35 = _table_text(html, "TBL_3_5")
+    c.ok(t_35["headers"] == ["关联维度", "新威证据", "东华证据",
+                             "一致性判断", "当前结论"]
+         and t_35["first_col"] == ["初始界面形成", "界面阻抗/循环",
+                                   "动力学/倍率", "氧化稳定性"],
+         "TBL_3_5 表头/行名对齐式样", str(t_35))
+    t_appx = _table_text(html, "TBL_APPX")
+    c.ok(t_appx["headers"] == ["数据模块", "来源数据",
+                               "本报告采用的关键数值/口径"]
+         and t_appx["first_col"] == [
+             "新威长循环", "新威倍率", "新威首圈/dQdV",
+             "东华 CV/Randles–Sevcik", "东华 EIS", "东华 LSV"],
+         "TBL_APPX 表头/6 行模块名对齐式样", str(t_appx))
+    # 附录 CV 行 K_a 与正文/TBL_MAIN/图 6 脚注统一为 mA 口径（避免 A 口径 0.217/0.209）
+    cv_fit_e = _dg_dict(metrics, "donghua", "cv", "groups",
+                        "experimental", "fit") or {}
+    cv_fit_c = _dg_dict(metrics, "donghua", "cv", "groups",
+                        "control", "fit") or {}
+    k_e = B._cv_k_ma(cv_fit_e, "anodic")
+    k_c = B._cv_k_ma(cv_fit_c, "anodic")
+    appx_cv_row = next((r for r in t_appx["rows"]
+                        if r and r[0] == "东华 CV/Randles–Sevcik"), [])
+    appx_cv_text = appx_cv_row[2] if len(appx_cv_row) > 2 else ""
+    expect_k = "K_a %s/%s" % (B._fmt(k_e, 1), B._fmt(k_c, 1))
+    old_k = "K_a %s/%s" % (
+        B._fmt((cv_fit_e.get("anodic") or {}).get("K"), 3),
+        B._fmt((cv_fit_c.get("anodic") or {}).get("K"), 3))
+    c.ok(k_e is not None and k_c is not None
+         and expect_k in appx_cv_text and old_k not in appx_cv_text
+         and expect_k in html,
+         "TBL_APPX 东华 CV 行 K_a 与正文/TBL_MAIN 同为 mA 口径（%s）" % expect_k,
+         "%s / old=%s" % (appx_cv_text[:160], old_k))
+    # TITLE 自定义回退（标题换行 / 标签回退）
+    pctx2, _ = B._normalize_params(inputs.get("params") or {})
+    pctx2["experimental_label"] = {"value": "PBSF-X", "source": "user",
+                                   "source_label": "用户提供"}
+    pctx2["control_label"] = {"value": "CTL-Y", "source": "user",
+                              "source_label": "用户提供"}
+    pctx2["report_title"] = {"value": "自定义\n双行标题", "source": "user",
+                             "source_label": "用户提供"}
+    secs2 = B._build_sections(job_dir, "fusion", inputs, pctx2, metrics, chart)
+    c.ok(secs2["TITLE"]["title_lines"] == ["自定义", "双行标题"]
+         and secs2["TITLE"]["research"] == "研究对象：PBSF-X"
+         and secs2["TITLE"]["control"] == "对照体系：CTL-Y",
+         "TITLE 自定义标题按换行/标签回退（无匹配则单行/回退标签）",
+         str(secs2["TITLE"]["title_lines"]))
+    c.ok(B._title_lines("自定义单行标题") == ["自定义单行标题"],
+         "TITLE 自定义无匹配标题保持单行")
     c.ok(html.count("<img ") == 8
          and all(("figures/%s" % f) in html for f in expected_figs),
          "融合 HTML 8 个图位与实际 figures/*.png 对应")
@@ -479,11 +717,80 @@ def test_validator_negative(c: Checker, data_dir: Path) -> None:
     metrics = _read_json(job_dir / "metrics.json")
     ce = metrics["neware"]["first_cycle"]["experimental"]["ce"]
     doc = json.loads(original)
-    doc["text"] = "首圈库伦效率约为 %.2f%%，与程序指标一致。" % ce
+    doc["text"] = "首圈库仑效率约为 %.2f%%，与程序指标一致。" % ce
     sum1.write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8",
                     newline="\n")
     errs = B.validate_job(job_dir, inputs)
     c.ok(errs == [], "正例：AI 段引用白名单内数字（%.2f%%）通过" % ce, str(errs))
+    restore()
+
+    # 3b) 术语错误（库+伦）→ 校验失败
+    doc = json.loads(original)
+    doc["text"] = "首圈库" + "伦效率与程序指标一致。"
+    sum1.write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8",
+                    newline="\n")
+    errs = B.validate_job(job_dir, inputs)
+    c.ok(any("术语" in e and "库仑" in e for e in errs),
+         "负例：AI 段使用错误术语 → 校验失败", str(errs[:3]))
+    restore()
+
+    # 3c) 按显示精度舍入匹配（科学计数法/小数；真实 3.3 现场文本）
+    cv_comp = ((metrics.get("donghua") or {}).get("cv") or {}).get(
+        "comparison") or {}
+    da_e = (cv_comp.get("Dapp_a") or {}).get("experimental")
+    da_c = (cv_comp.get("Dapp_a") or {}).get("control")
+    dc_e = (cv_comp.get("Dapp_c") or {}).get("experimental")
+    dc_c = (cv_comp.get("Dapp_c") or {}).get("control")
+    c.ok(all(isinstance(x, (int, float)) for x in (da_e, da_c, dc_e, dc_c)),
+         "用于舍入白名单测试的 Dapp 数值存在于 metrics.json",
+         str((da_e, da_c, dc_e, dc_c)))
+    wl = B._build_whitelist(metrics, inputs.get("params") or {})
+    c.ok(da_e is not None and any(
+        abs(w - da_e) <= abs(da_e) * 1e-9 for w in wl),
+        "白名单保留极小科学计数值（未被 round(...,12) 合并为 0）")
+    sci_text = (
+        "表观扩散系数 Dapp 在氧化与还原方向分别为 %s cm²·s⁻¹ 与 %s cm²·s⁻¹，"
+        "略高于 STD 体系的 %s cm²·s⁻¹ 与 %s cm²·s⁻¹。" % (
+            B._fmt_sci(da_e, 2), B._fmt_sci(dc_e, 2),
+            B._fmt_sci(da_c, 2), B._fmt_sci(dc_c, 2)))
+    sec33 = job_dir / "sections" / "3.3.json"
+    orig33 = sec33.read_text(encoding="utf-8")
+    doc = json.loads(orig33)
+    doc["ai_text"] = sci_text
+    sec33.write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8",
+                     newline="\n")
+    errs = B.validate_job(job_dir, inputs)
+    c.ok(errs == [], "正例：AI 段 3.3 科学计数法按显示精度舍入命中白名单",
+         "%s | %s" % (errs[:3], sci_text))
+    # 更低显示精度（2 位有效数字）同样通过：7.80×10⁻¹³ → 7.8×10⁻¹³
+    doc = json.loads(orig33)
+    doc["ai_text"] = sci_text.replace(
+        B._fmt_sci(dc_e, 2), B._fmt_sci(dc_e, 1))
+    sec33.write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8",
+                     newline="\n")
+    errs = B.validate_job(job_dir, inputs)
+    c.ok(errs == [], "正例：AI 段低显示精度（7.8×10⁻¹³）舍入匹配通过",
+         str(errs[:3]))
+    sec33.write_text(orig33, encoding="utf-8", newline="\n")
+
+    # 3d) 舍入匹配不弱化闸门：无关数字与邻近错误值仍失败
+    doc = json.loads(original)
+    doc["text"] = "数值 123.456% 与 999.9×10⁻¹³ 不应通过白名单。"
+    sum1.write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8",
+                    newline="\n")
+    errs = B.validate_job(job_dir, inputs)
+    joined = "；".join(errs)
+    c.ok(any("白名单外数字" in e for e in errs)
+         and "123.456" in joined and "9.999e-11" in joined,
+         "负例：舍入白名单下 123.456% 与 999.9×10⁻¹³ 仍失败", str(errs[:3]))
+    restore()
+    doc = json.loads(original)
+    doc["text"] = "表观扩散系数约为 7.81×10⁻¹³ cm²·s⁻¹。"
+    sum1.write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8",
+                    newline="\n")
+    errs = B.validate_job(job_dir, inputs)
+    c.ok(any("白名单外数字" in e for e in errs),
+         "负例：邻近错误值 7.81×10⁻¹³（3 位）仍失败", str(errs[:3]))
     restore()
 
     # 4) 缺少必需块
@@ -507,6 +814,282 @@ def test_validator_negative(c: Checker, data_dir: Path) -> None:
          "负例：TBL_MAIN 仅 3 行 → 校验失败", str(errs[:3]))
     tbl.write_text(saved_tbl, encoding="utf-8", newline="\n")
     c.ok(B.validate_job(job_dir, inputs) == [], "恢复后校验重新通过")
+
+    # 6) digest 展示精度归一（仅给 AI 的 digest；不改 metrics/程序段/表格/图）
+    pctx, _ = B._normalize_params(inputs.get("params") or {})
+    digest = B._metrics_digest(metrics, pctx, "fusion")
+    digest_json = json.dumps(digest, ensure_ascii=False)
+    dapp_dig = (digest.get("donghua") or {}).get("cv", {}).get(
+        "comparison", {}).get("Dapp_a") or {}
+    dapp_dig_c = (digest.get("donghua") or {}).get("cv", {}).get(
+        "comparison", {}).get("Dapp_c") or {}
+    c.ok(dapp_dig.get("experimental") == 6.48e-13
+         and dapp_dig.get("control") == 6.05e-13
+         and dapp_dig_c.get("experimental") == 7.8e-13
+         and dapp_dig_c.get("control") == 7.02e-13,
+         "digest 展示精度：Dapp 3 位有效数字（6.48e-13 / 6.05e-13 / 7.80e-13 / 7.02e-13）",
+         str((dapp_dig, dapp_dig_c)))
+    fit_e_dig = ((digest.get("donghua") or {}).get("cv", {}).get(
+        "groups", {}).get("experimental", {}).get("fit") or {}).get("anodic") or {}
+    fit_c_dig = ((digest.get("donghua") or {}).get("cv", {}).get(
+        "groups", {}).get("control", {}).get("fit") or {}).get("anodic") or {}
+    c.ok(fit_e_dig.get("K_ma") == 216.6 and fit_c_dig.get("K_ma") == 209.3,
+         "digest 展示精度：K_ma 216.6 / 209.3",
+         str((fit_e_dig.get("K_ma"), fit_c_dig.get("K_ma"))))
+    rct_dig = (((digest.get("donghua") or {}).get("eis", {}).get(
+        "groups", {}).get("experimental", {}).get("states", {}).get(
+            "0.1C-1", {}).get("mean") or {}).get("Rct"))
+    rmse_dig = ((digest.get("donghua") or {}).get("eis") or {}).get("max_rmse_rel")
+    c.ok(rct_dig == 1858.2 and rmse_dig == 0.0384,
+         "digest 展示精度：Rct 1858.2（1 位小数）/ max_rmse_rel 0.0384",
+         str((rct_dig, rmse_dig)))
+    c.ok(not re.search(r"\d+\.\d{7,}", digest_json)
+         and "6.484391021610677" not in digest_json
+         and "84.33285503176575" not in digest_json
+         and "-0.01832949991027514" not in digest_json,
+         "digest 不含 10+ 位原始长小数")
+    neg0 = B._normalize_display_numbers({"i": 76, "f": -0.0, "x": 6.484391e-13})
+    c.ok(neg0 == {"i": 76, "f": 0.0, "x": 6.48e-13}
+         and isinstance(neg0.get("i"), int)
+         and math.copysign(1.0, neg0.get("f")) > 0
+         and B._normalize_display_numbers({"s": "6.484391021610677e-13"})
+         == {"s": "6.484391021610677e-13"},
+         "digest 归一：-0.0→0.0、int/字符串/结构保持不变")
+
+    # 6b) AI 段展示精度：简洁数值通过；>6 位有效数字（即使数值在白名单内）失败
+    ce_val = metrics["neware"]["first_cycle"]["experimental"]["ce"]
+    display_text = (
+        "表观扩散系数 Dapp,a 为 6.48×10⁻¹³ cm²·s⁻¹，Rct 约为 291.1 Ω，"
+        "首圈库仑效率为 %.2f%%。" % ce_val)
+    doc = json.loads(original)
+    doc["text"] = display_text
+    sum1.write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8",
+                    newline="\n")
+    errs = B.validate_job(job_dir, inputs)
+    c.ok(errs == [], "正例：展示精度文本（2–4 位小数/3 位有效数字）通过校验",
+         str(errs[:3]))
+    restore()
+    raw_dapp = repr(da_e)
+    doc = json.loads(original)
+    doc["text"] = "表观扩散系数 Dapp,a 为 %s cm²·s⁻¹。" % raw_dapp
+    sum1.write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8",
+                    newline="\n")
+    errs = B.validate_job(job_dir, inputs)
+    c.ok(any("精度超过 6 位有效数字" in e for e in errs),
+         "负例：10+ 位原始小数（即使命中白名单）因展示精度规则失败",
+         str(errs[:3]))
+    restore()
+
+
+# ---------------------------------------------------------------------------
+# ④b AI 输出包装层归一化（平铺 / blocks 包装）
+# ---------------------------------------------------------------------------
+
+def test_ai_payload_wrapper(c: Checker) -> None:
+    print(BAR); print("④b AI 输出包装层（平铺 / blocks 包装）"); print(BAR)
+
+    def parse_norm(raw: str, report_type: str = "fusion") -> dict:
+        return B._normalize_ai_payload(B._parse_ai_json(raw), report_type)
+
+    def validate_err(payload: dict, report_type: str = "fusion"):
+        try:
+            B._validate_ai_payload(payload, report_type)
+        except B.BuildError as exc:
+            return str(exc)
+        return None
+
+    flat = B._mock_aim_texts("fusion")
+    norm = parse_norm(json.dumps(flat, ensure_ascii=False))
+    c.ok(validate_err(norm) is None
+         and set(norm) == set(flat) and norm.get("SUM1") == flat["SUM1"],
+         "正例：平铺块映射通过（顶层键直接是块 ID）")
+
+    wrapped = {"schema_version": "fusion-ai-schema/1.0",
+               "report_type": "fusion", "blocks": flat}
+    norm2 = parse_norm(json.dumps(wrapped, ensure_ascii=False))
+    c.ok("blocks" not in norm2 and "schema_version" not in norm2
+         and "report_type" not in norm2
+         and set(norm2) == set(flat) and norm2.get("SUM1") == flat["SUM1"]
+         and validate_err(norm2) is None,
+         "正例：schema_version/report_type/blocks 包装解包后行为一致")
+
+    mixed = dict(flat)
+    mixed["schema_version"] = "x"
+    mixed["notes"] = "ignored"
+    norm3 = parse_norm(json.dumps(mixed, ensure_ascii=False))
+    c.ok("schema_version" not in norm3 and "notes" not in norm3
+         and validate_err(norm3) is None,
+         "正例：平铺块映射携带元信息/未知键时被过滤")
+
+    missing_blocks = dict(flat)
+    missing_blocks.pop("4.4_5")
+    err = validate_err(parse_norm(json.dumps(
+        {"schema_version": "x", "blocks": missing_blocks}, ensure_ascii=False)))
+    c.ok(err is not None and "缺少必需块" in err and "4.4_5" in err,
+         "负例：包装内缺块仍失败", str(err))
+
+    bad_type = dict(flat)
+    bad_type["3.1"] = {"not": "string"}
+    err = validate_err(parse_norm(json.dumps(
+        {"blocks": bad_type}, ensure_ascii=False)))
+    c.ok(err is not None and "格式非法" in err and "3.1" in err,
+         "负例：包装内块类型不对仍失败", str(err))
+
+    for label, raw in (
+            ("空对象", "{}"),
+            ("blocks 非 dict", json.dumps({"schema_version": "x", "blocks": "oops"},
+                                          ensure_ascii=False)),
+            ("blocks 空对象", json.dumps({"schema_version": "x", "blocks": {}},
+                                         ensure_ascii=False))):
+        err = validate_err(parse_norm(raw))
+        c.ok(err is not None and "缺少必需块" in err,
+             "负例：%s 仍失败" % label, str(err))
+
+    prompt = B._build_ai_prompt("fusion", {"x": 1}, {})
+    sysp = (ROOT / "scaffold" / "提示词_fusion" / "_system_prompt.txt").read_text(
+        encoding="utf-8")
+    c.ok("顶层键直接是块 ID" in prompt and "不要包裹在 blocks" in prompt
+         and "顶层键直接是块 ID" in sysp and "不要包裹在 blocks" in sysp,
+         "提示词明确：顶层键直接是块 ID，不得包裹 blocks/schema_version/report_type")
+
+
+# ---------------------------------------------------------------------------
+# ④c 真实模型调用 max_tokens 预算（思考模型共享 token，防止 JSON 截断）
+# ---------------------------------------------------------------------------
+
+def test_ai_max_tokens(c: Checker) -> None:
+    print(BAR); print("④c 真实模型调用 max_tokens >= 40000"); print(BAR)
+    import write_ai_sections as WAI
+    call_args = []
+    leased_seen = {"n": 0}
+    orig_call = WAI.call_model
+    had_leased = hasattr(WAI, "_leased_call")
+    orig_leased = getattr(WAI, "_leased_call", None)
+
+    def fake_call(prompt, max_tokens=None, **kwargs):
+        call_args.append(max_tokens)
+        return '{"SUM1": "ok"}'
+
+    def fake_leased(fn, job=None):
+        leased_seen["n"] += 1
+        return fn()
+
+    WAI.call_model = fake_call
+    WAI._leased_call = fake_leased
+    try:
+        out = B.call_ai_model("测试提示词", job_id="selftest")
+        out_leased = out == '{"SUM1": "ok"}' and leased_seen["n"] == 1
+        # 无 _leased_call 时走直接调用分支
+        delattr(WAI, "_leased_call")
+        out2 = B.call_ai_model("测试提示词", job_id="selftest")
+        out_direct = out2 == '{"SUM1": "ok"}' and len(call_args) == 2
+    finally:
+        WAI.call_model = orig_call
+        if had_leased:
+            WAI._leased_call = orig_leased
+        elif hasattr(WAI, "_leased_call"):
+            delattr(WAI, "_leased_call")
+    c.ok(B.AI_MAX_TOKENS >= 40000,
+         "AI_MAX_TOKENS 常量 >= 40000（实际 %s）" % B.AI_MAX_TOKENS)
+    c.ok(out_leased and out_direct,
+         "call_ai_model 经 _leased_call 与直接分支均正常返回",
+         str((out, out_leased, leased_seen, call_args)))
+    c.ok(len(call_args) == 2
+         and all(isinstance(x, int) and x >= 40000 for x in call_args),
+         "call_ai_model 传入 max_tokens >= 40000（实际 %s）" % call_args,
+         str(call_args))
+
+
+# ---------------------------------------------------------------------------
+# ④d 真实 AI 输出校验失败自动重试（有界，不静默降级）
+# ---------------------------------------------------------------------------
+
+def test_ai_retry(c: Checker, data_dir: Path) -> None:
+    print(BAR); print("④d 真实 AI 输出校验失败自动重试（有界）"); print(BAR)
+    valid_payload = B._mock_aim_texts("single_neware")
+    bad_payload = json.loads(json.dumps(valid_payload, ensure_ascii=False))
+    bad_payload["4.1_2"] = "两组样品稳态库仑效率均接近99.5%。"
+    orig_call = B.call_ai_model
+
+    # 1) 第 1 次越界 99.5 → 第 2 次合法：成功、调用 2 次、日志有重试记录
+    job1 = _start_job(data_dir, {
+        "device_1": {"device_id": NEW, "set_id": "neware_selftest"},
+    })
+    calls1 = {"n": 0}
+
+    def fake_retry(prompt, job_id="fusion-build"):
+        calls1["n"] += 1
+        if calls1["n"] == 1:
+            return json.dumps(
+                {"schema_version": "fusion-ai-schema/1.0",
+                 "report_type": "single_neware",
+                 "blocks": bad_payload}, ensure_ascii=False)
+        return json.dumps(valid_payload, ensure_ascii=False)
+
+    B.call_ai_model = fake_retry
+    try:
+        rc1 = B.main(["--job-dir", str(job1), "--data-dir", str(data_dir)])
+    finally:
+        B.call_ai_model = orig_call
+    st1 = _read_json(job1 / "state.json")
+    log1 = (job1 / "build.log").read_text(encoding="utf-8")
+    c.ok(rc1 == 0 and st1.get("state") == "done" and calls1["n"] == 2,
+         "重试正例：第 1 次含越界 99.5 → 第 2 次合法，构建成功且调用 2 次",
+         "%s %s" % (rc1, calls1))
+    c.ok("第 1 次输出校验失败" in log1 and "重试" in log1
+         and "99.5" in log1 and "第 2 次输出校验通过" in log1,
+         "重试日志记录失败原因/重试/第 2 次通过", log1[-500:])
+    c.ok(B.validate_job(job1, _read_json(job1 / "inputs.json")) == [],
+         "重试成功产物通过完整校验")
+
+    # 2) 每次均非法 → 失败、调用 AI_MAX_ATTEMPTS 次、保留最后校验原因
+    job2 = _start_job(data_dir, {
+        "device_1": {"device_id": NEW, "set_id": "neware_selftest"},
+    })
+    calls2 = {"n": 0}
+
+    def fake_bad(prompt, job_id="fusion-build"):
+        calls2["n"] += 1
+        return json.dumps(bad_payload, ensure_ascii=False)
+
+    B.call_ai_model = fake_bad
+    try:
+        rc2 = B.main(["--job-dir", str(job2), "--data-dir", str(data_dir)])
+    finally:
+        B.call_ai_model = orig_call
+    st2 = _read_json(job2 / "state.json")
+    log2 = (job2 / "build.log").read_text(encoding="utf-8")
+    c.ok(rc2 != 0 and st2.get("state") == "failed"
+         and calls2["n"] == B.AI_MAX_ATTEMPTS,
+         "重试耗尽：%d 次均非法 → state=failed、调用次数=%d"
+         % (B.AI_MAX_ATTEMPTS, B.AI_MAX_ATTEMPTS),
+         "%s %s %s" % (rc2, calls2, str(st2.get("error"))[:160]))
+    c.ok("白名单外数字" in str(st2.get("error"))
+         and "99.5" in str(st2.get("error")),
+         "重试耗尽错误保留最后校验原因（含 99.5/白名单）", str(st2.get("error")))
+    c.ok(not (job2 / "report.html").exists()
+         and log2.count("第 ") >= B.AI_MAX_ATTEMPTS
+         and "已达最大重试次数" in log2,
+         "重试耗尽不产出 report.html 且日志记录各次失败")
+
+    # 3) --mock-ai 不调用模型/不重试
+    job3 = _start_job(data_dir, {
+        "device_1": {"device_id": NEW, "set_id": "neware_selftest"},
+    })
+    calls3 = {"n": 0}
+
+    def fake_mock(prompt, job_id="fusion-build"):
+        calls3["n"] += 1
+        raise AssertionError("mock 模式不应调用 call_ai_model")
+
+    B.call_ai_model = fake_mock
+    try:
+        rc3 = B.main(["--job-dir", str(job3), "--data-dir", str(data_dir),
+                      "--mock-ai"])
+    finally:
+        B.call_ai_model = orig_call
+    c.ok(rc3 == 0 and calls3["n"] == 0,
+         "mock 模式不调用模型/不触发重试", str((rc3, calls3)))
 
 
 # ---------------------------------------------------------------------------
@@ -614,6 +1197,9 @@ def main() -> int:
             return c.report()
         test_fusion(c, data_dir, captured)
         test_validator_negative(c, data_dir)
+        test_ai_payload_wrapper(c)
+        test_ai_max_tokens(c)
+        test_ai_retry(c, data_dir)
         test_failures(c, data_dir)
         return c.report()
     finally:

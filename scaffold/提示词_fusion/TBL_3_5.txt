@@ -1,1 +1,2 @@
-为「跨平台数据一致性汇总」表 4 行输出一致性判断与当前结论。输出 JSON 对象，键为 initial_interface、interface_impedance、kinetics_rate、high_voltage；每个值为 {"consistency": "...", "conclusion": "..."}。
+为「跨平台数据一致性汇总」表的 4 行输出一致性判断与当前结论（仅融合报告）。输出 JSON 对象，键为 initial_interface（初始界面形成）、interface_impedance（界面阻抗/循环）、kinetics_rate（动力学/倍率）、high_voltage（氧化稳定性）；每个值为 {"consistency": "...", "conclusion": "..."}。consistency 用「部分一致」「不完全一致」「无法直接交叉验证」「证据不足」「方向一致」等简洁判断；conclusion 用 1 句概括当前结论与限制；数字须来自白名单。
+数值写法同系统提示词：按 digest 给出的展示精度原样引用，逐字复制 digest 中的数值表示，不要补零/扩写更多位小数，不要四舍五入或改写（例如 6.48×10⁻¹³ 应原样写出，数字有效数字不超过 6 位）；禁止把多个数值求平均/折中/合并/推算新数（如不得由 99.43% 与 99.68% 写出「均接近 99.5%」），只能逐项引用原值或不写数值。
