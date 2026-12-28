@@ -1,0 +1,1 @@
+为「跨平台数据一致性汇总」表 4 行输出一致性判断与当前结论。输出 JSON 对象，键为 initial_interface、interface_impedance、kinetics_rate、high_voltage；每个值为 {"consistency": "...", "conclusion": "..."}。

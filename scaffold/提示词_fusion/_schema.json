@@ -1,0 +1,113 @@
+{
+ "schema_version": "fusion-ai-schema/1.0",
+ "notes": "块 ID 与模板占位/校验器/sections/*.json 共用同一套 ID；表块输出 object。",
+ "blocks": {
+  "SUM1": {
+   "type": "string"
+  },
+  "SUM2": {
+   "type": "string"
+  },
+  "SUM3": {
+   "type": "string"
+  },
+  "TBL_MAIN": {
+   "type": "string_map",
+   "keys": [
+    "initial_interface",
+    "interface_impedance",
+    "kinetics_rate",
+    "high_voltage"
+   ]
+  },
+  "TBL_2_3": {
+   "type": "field_map",
+   "keys": [
+    "first_lsv",
+    "longcycle_eis",
+    "rate_cv",
+    "voltage_lsv"
+   ],
+   "fields": [
+    "match",
+    "method"
+   ]
+  },
+  "TBL_3_5": {
+   "type": "field_map",
+   "keys": [
+    "initial_interface",
+    "interface_impedance",
+    "kinetics_rate",
+    "high_voltage"
+   ],
+   "fields": [
+    "consistency",
+    "conclusion"
+   ]
+  },
+  "3.1": {
+   "type": "string"
+  },
+  "3.2": {
+   "type": "string"
+  },
+  "3.3": {
+   "type": "string"
+  },
+  "3.4": {
+   "type": "string"
+  },
+  "4.1_1": {
+   "type": "string"
+  },
+  "4.1_2": {
+   "type": "string"
+  },
+  "4.1_3": {
+   "type": "string"
+  },
+  "4.2_1": {
+   "type": "string"
+  },
+  "4.2_2": {
+   "type": "string"
+  },
+  "4.2_3": {
+   "type": "string"
+  },
+  "4.2_4": {
+   "type": "string"
+  },
+  "4.3_1": {
+   "type": "string"
+  },
+  "4.3_2": {
+   "type": "string"
+  },
+  "4.4_1": {
+   "type": "string"
+  },
+  "4.4_2": {
+   "type": "string"
+  },
+  "4.4_3": {
+   "type": "string"
+  },
+  "4.4_4": {
+   "type": "string"
+  },
+  "4.4_5": {
+   "type": "string"
+  },
+  "5.1_1": {
+   "type": "string"
+  },
+  "5.1_2": {
+   "type": "string"
+  },
+  "5.2": {
+   "type": "string"
+  }
+ }
+}

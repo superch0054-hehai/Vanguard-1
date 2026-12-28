@@ -1,0 +1,1 @@
+为「跨平台数据可比性边界」表 4 行输出匹配程度与采用分析方式。输出 JSON 对象，键为 first_lsv、longcycle_eis、rate_cv、voltage_lsv；每个值为 {"match": "...", "method": "..."}。

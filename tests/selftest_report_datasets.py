@@ -66,9 +66,11 @@ def test_catalog_and_tags(c: Checker) -> None:
              "★ 有数据集的设备卡片可选")
         c.ok(by_id["neware_bts_214"]["selectable"] is True,
              "★ 214 设备卡片也可选")
-        c.ok(by_id["donghua"]["selectable"] is False
-             and "暂未接入" in by_id["donghua"]["reason"],
-             "★ 东华卡片明确显示暂不支持，不是假入口")
+        c.ok(by_id["donghua"]["supported"] is True
+             and by_id["donghua"]["selectable"] is False
+             and "暂未接入" not in by_id["donghua"]["reason"]
+             and "还没有东华数据" in by_id["donghua"]["reason"],
+             "★ 东华卡片按真实能力显示（无数据时不可选并说明还没有东华数据）")
     finally:
         shutil.rmtree(root, ignore_errors=True)
 
