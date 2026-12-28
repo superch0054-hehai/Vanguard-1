@@ -1652,14 +1652,17 @@ def _verify_job(c: Checker, tag: str, data_dir: Path, job_id: str,
         fc = ((nw.get("first_cycle") or {}).get("experimental") or {})
         ce = fc.get("ce")
         dis = fc.get("discharge_sp")
+        chg = fc.get("charge_sp")
         c.ok(isinstance(ce, (int, float)) and 80 < float(ce) < 115
-             and isinstance(dis, (int, float)) and float(dis) > 0,
-             prefix + "新威首圈指标由程序计算（CE≈%s / 放电≈%s）"
-             % (ce, dis), str(fc))
-        c.ok(("首圈库伦效率为 %s" % _fmt_qa(ce, 2, "%")) in html
-             and ("%s mAh·g⁻¹" % _fmt_qa(dis, 2)) in html,
-             prefix + "HTML 首圈 CE/放电比容量与 metrics 一致（%s / %s）"
-             % (_fmt_qa(ce, 2, "%"), _fmt_qa(dis, 2)))
+             and isinstance(dis, (int, float)) and float(dis) > 0
+             and isinstance(chg, (int, float)) and float(chg) > 0,
+             prefix + "新威首圈指标由程序计算（CE≈%s / 放电≈%s / 充电≈%s）"
+             % (ce, dis, chg), str(fc))
+        c.ok(("首圈放电比容量、充电比容量分别为 %s 和 %s mAh·g⁻¹"
+              % (_fmt_qa(dis, 2), _fmt_qa(chg, 2))) in html
+             and ("首圈库仑效率为 %s" % _fmt_qa(ce, 2, "%")) in html,
+             prefix + "HTML 首圈充放电比容量/CE 与 metrics 一致（%s / %s / %s）"
+             % (_fmt_qa(dis, 2), _fmt_qa(chg, 2), _fmt_qa(ce, 2, "%")))
         lc = ((nw.get("long_cycle") or {}).get("experimental") or {})
         eff = lc.get("effective_cycles")
         ret = lc.get("retention_last_pct")

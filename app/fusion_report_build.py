@@ -38,6 +38,11 @@ for _p in (str(HERE), str(ROOT), str(ROOT / "scaffold")):
 SCHEMA_VERSION = "fusion-metrics/1.0"
 BUILD_VERSION = "1.0"
 CHART_SCHEMA_VERSION = "fusion-chart-data/1.0"
+# 真实模型单次输出预算：思考模型 reasoning 与正文共享 max_tokens；
+# 融合 27 块正文 + 思考需 >12000（prompt ~16k + 40k << 131072 上下文）。
+AI_MAX_TOKENS = 40000
+# 真实模型输出校验失败时的最大尝试次数（不静默降级/不放宽校验）。
+AI_MAX_ATTEMPTS = 3
 TZ = timezone(timedelta(hours=8))
 
 STAGES = ["validate", "inputs", "compute", "figures", "sections", "ai",
@@ -118,14 +123,20 @@ EIS_STATE_LABELS = {
     "1C-50": "1C 第50圈",
 }
 
+# 式样 2.0 标题块默认文案（PR-4 校准；自定义值仍按参数回退）
+DEFAULT_REPORT_TITLE = "PBSF电化学性能 多源数据融合分析报告"
+DEFAULT_TITLE_LINES = ["PBSF电化学性能", "多源数据融合分析报告"]
+STYLE_RESEARCH_SENTENCE = "研究对象：钠离子电池醚类电解液PBSF添加剂（1 wt%）"
+STYLE_CONTROL_SENTENCE = "对照体系：STD基础电解液"
+
 # 8 张图（00 §2.8 / §8.4）
 FIGURE_DEFS = {
     "01": {"file": "01_first_cycle.png", "device": "neware",
-           "title": "首圈充放电电压-比容量曲线（含各样品首圈库伦效率）"},
+           "title": "首圈充放电电压-比容量曲线（含各样品首圈库仑效率）"},
     "02": {"file": "02_lsv_reduction_oxidation.png", "device": "donghua",
            "title": "还原 LSV + 氧化 LSV（n=3 中位曲线，单样品尖峰不叠加）"},
     "03": {"file": "03_long_cycle.png", "device": "neware",
-           "title": "长循环放电比容量与库伦效率对比"},
+           "title": "长循环放电比容量与库仑效率对比"},
     "04": {"file": "04_eis_nyquist_4states.png", "device": "donghua",
            "title": "EIS 四个阶段 Nyquist 谱（n=2 实测均值 + 三元 RQ 拟合标注）"},
     "05": {"file": "05_rate.png", "device": "neware",
@@ -199,12 +210,17 @@ TBL_MAIN_ROW_LABELS = {
     "high_voltage": "高电压稳定性",
 }
 TBL_2_3_ROW_LABELS = {
-    "first_lsv": "新威首圈 CE/不可逆容量 ↔ 东华 LSV 还原",
-    "longcycle_eis": "新威长循环 ↔ 东华 EIS",
-    "rate_cv": "新威倍率 ↔ 东华 CV/Dapp",
-    "voltage_lsv": "新威 dQ/dV·平均电压 ↔ 东华 LSV 氧化",
+    "first_lsv": "新威首圈CE/不可逆容量↔东华LSV还原",
+    "longcycle_eis": "新威长循环↔东华EIS",
+    "rate_cv": "新威倍率↔东华CV/Dapp",
+    "voltage_lsv": "新威电池性能↔东华LSV氧化",
 }
-TBL_3_5_ROW_LABELS = dict(TBL_MAIN_ROW_LABELS)
+TBL_3_5_ROW_LABELS = {
+    "initial_interface": "初始界面形成",
+    "interface_impedance": "界面阻抗/循环",
+    "kinetics_rate": "动力学/倍率",
+    "high_voltage": "氧化稳定性",
+}
 
 
 class BuildError(RuntimeError):
@@ -376,6 +392,40 @@ def _fmt_sci(v, sig=2, unit="") -> str:
     sup = "".join(sup_map.get(c, c) if c in "-+" else digits[int(c)]
                   for c in str(exp))
     return ("%%.%df×10%%s%%s" % sig) % (mant, sup, unit)
+
+
+def _title_lines(raw) -> list:
+    """式样 2.0 标题块：默认标题折成两行；含换行按换行；自定义标题单行。"""
+    s = str(raw if raw is not None else "").strip()
+    if not s:
+        return []
+    if "\n" in s:
+        lines = [x.strip() for x in s.splitlines() if x.strip()]
+        return lines or [s]
+    if re.sub(r"\s+", "", s) == re.sub(r"\s+", "", DEFAULT_REPORT_TITLE):
+        return list(DEFAULT_TITLE_LINES)
+    return [s]
+
+
+def _cv_k_ma(fit: dict, branch: str):
+    """CV 拟合 K 值统一用 mA 口径（式样示例 209.3/216.6）；缺 K_ma 时由 A 口径换算。"""
+    item = _dg(fit, branch, default={}) or {}
+    if _is_num(item.get("K_ma")):
+        return item.get("K_ma")
+    if _is_num(item.get("K")):
+        return float(item.get("K")) * 1000.0
+    return None
+
+
+def _int_or(v, default: int) -> int:
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        return default
+    try:
+        if not math.isfinite(float(v)):
+            return default
+        return int(v)
+    except (TypeError, ValueError):
+        return default
 
 
 # ---------------------------------------------------------------------------
@@ -555,6 +605,10 @@ def _dataset_meta(dataset_id, entry) -> dict:
         "testid": testid,
         "label": entry.get("name") or (("%s / %s" % (short, testid))
                                        if short and testid else dataset_id),
+        "finished": entry.get("finished"),
+        "unfinished": entry.get("unfinished"),
+        "status": entry.get("status"),
+        "cycles": entry.get("cycles"),
     }
 
 
@@ -1238,11 +1292,11 @@ def _figure_meta(fid: str, pctx: dict, metrics: dict, report_type: str,
     crate_src = _param_ref("c_rate_def", pctx)
     title = fd["title"]
     if fid == "01":
-        caption = "图 1　首圈充放电电压-比容量曲线（含各样品首圈库伦效率）"
+        caption = "图 1　首圈充放电电压-比容量曲线（含各样品首圈库仑效率）"
         ce_e = _dg(metrics, "neware", "first_cycle", "experimental", "ce")
         ce_c = _dg(metrics, "neware", "first_cycle", "control", "ce")
         foot = ("活性物质质量：%s %s、%s %s；单颗电芯（n=1）；"
-                "首圈库伦效率＝首圈充电比容量÷首圈放电比容量×100%%"
+                "首圈库仑效率＝首圈充电比容量÷首圈放电比容量×100%%"
                 "（%s%% / %s%%）" % (exp_label, mass_src, ctl_label, mass_src,
                                    _fmt(ce_e, 2), _fmt(ce_c, 2)))
     elif fid == "02":
@@ -1252,7 +1306,7 @@ def _figure_meta(fid: str, pctx: dict, metrics: dict, report_type: str,
                 "未叠加单样品尖峰" % (n_lsv_src, area_src,
                                     "–".join("%g" % float(x) for x in LSV_RED_PLATEAU_WINDOW)))
     elif fid == "03":
-        caption = "图 3　长循环放电比容量与库伦效率对比"
+        caption = "图 3　长循环放电比容量与库仑效率对比"
         foot = ("活性物质质量：%s %s、%s %s；基线为第 %d 圈；"
                 "保持率＝末圈放电比容量÷第 %d 圈×100%%；单颗电芯（n=1）"
                 % (exp_label, mass_src, ctl_label, mass_src,
@@ -1278,10 +1332,10 @@ def _figure_meta(fid: str, pctx: dict, metrics: dict, report_type: str,
         foot = ("%s；n=%s；电极面积 %s；K_a %s/%s，R²_a %s/%s；"
                 "Dapp,a %s/%s cm²·s⁻¹，Dapp,c %s/%s cm²·s⁻¹"
                 % (cv_src, n_cv_src, area_src,
-                   _fmt(_dg(cv_fe, "K", "anodic"), 3),
-                   _fmt(_dg(cv_fc, "K", "anodic"), 3),
-                   _fmt(_dg(cv_fe, "R2", "anodic"), 3),
-                   _fmt(_dg(cv_fc, "R2", "anodic"), 3),
+                   _fmt(_cv_k_ma(cv_fe, "anodic"), 1),
+                   _fmt(_cv_k_ma(cv_fc, "anodic"), 1),
+                   _fmt(_dg(cv_fe, "anodic", "R2"), 3),
+                   _fmt(_dg(cv_fc, "anodic", "R2"), 3),
                    _fmt_sci(cv_fe.get("Dapp_a")), _fmt_sci(cv_fc.get("Dapp_a")),
                    _fmt_sci(cv_fe.get("Dapp_c")), _fmt_sci(cv_fc.get("Dapp_c"))))
     elif fid == "07":
@@ -1588,7 +1642,7 @@ def _render_neware_figures(job_dir: Path, fid: str, chart_data: dict,
             "活性物质质量：%s %g mg（%s）、%s %g mg（%s）" % (
                 exp_label, mass_g * 1000, pctx["active_mass_mg"]["source_label"],
                 ctl_label, mass_g * 1000, pctx["active_mass_mg"]["source_label"]),
-            "单颗电芯（n=1）；首圈库伦效率＝首圈充电比容量÷首圈放电比容量×100%",
+            "单颗电芯（n=1）；首圈库仑效率＝首圈充电比容量÷首圈放电比容量×100%",
         ])
         _render_chart_spec_png(spec, out, plt, FM)
         points_n = sum(len(v) for c in cells for v in
@@ -2075,14 +2129,23 @@ def _build_sections(job_dir: Path, report_type: str, inputs: dict,
             "source": item["source"],
             "source_label": item["source_label"],
         })
+    title_raw = str(pctx["report_title"]["value"])
+    research_sentence = (
+        STYLE_RESEARCH_SENTENCE
+        if exp_label == str(PARAM_DEFAULTS["experimental_label"])
+        else "研究对象：%s" % exp_label)
+    control_sentence = (
+        STYLE_CONTROL_SENTENCE
+        if ctl_label == str(PARAM_DEFAULTS["control_label"])
+        else "对照体系：%s" % ctl_label)
     sections["TITLE"] = {
         "id": "TITLE",
         "kind": "title",
-        "title": str(pctx["report_title"]["value"]),
+        "title": title_raw,
+        "title_lines": _title_lines(title_raw),
         "subtitle": str(pctx["report_subtitle"]["value"]),
-        "research": "研究对象：%s（实验组）" % exp_label,
-        "control": "对照体系：%s（对照组）" % ctl_label,
-        "meta_line": "报告类型：%s" % REPORT_TYPE_LABELS.get(report_type, report_type),
+        "research": research_sentence,
+        "control": control_sentence,
         "param_sources": param_sources,
     }
 
@@ -2091,16 +2154,16 @@ def _build_sections(job_dir: Path, report_type: str, inputs: dict,
         sections[bid] = {"id": bid, "kind": "ai", "text": ""}
     for bid, prefix in (("4.1_1", "（1）"), ("4.1_2", "（2）"), ("4.1_3", "（3）"),
                         ("4.2_1", "（1）"), ("4.2_2", "（2）"),
-                        ("4.2_3", "（3）"), ("4.2_4", "（4）"),
-                        ("4.4_1", "（1）"), ("4.4_2", "（2）"),
-                        ("4.4_3", "（3）"), ("4.4_4", "（4）"),
-                        ("4.4_5", "（5）")):
+                        ("4.2_3", "（3）"), ("4.2_4", "（4）")):
         sections[bid] = {"id": bid, "kind": "ai", "text": "", "prefix": prefix}
+    # 4.4 按式样无显式编号前缀（各自独立段落）
+    for bid in ("4.4_1", "4.4_2", "4.4_3", "4.4_4", "4.4_5"):
+        sections[bid] = {"id": bid, "kind": "ai", "text": ""}
     for bid in ("5.1_1", "5.1_2", "5.2"):
         sections[bid] = {"id": bid, "kind": "ai", "text": ""}
     if report_type == "fusion":
         sections["4.3_1"] = {"id": "4.3_1", "kind": "ai", "text": "",
-                             "heading": "4.3　联合机制判断"}
+                             "heading": "4.3联合机制判断"}
         sections["4.3_2"] = {"id": "4.3_2", "kind": "ai", "text": ""}
 
     # ---- 1.1 / 1.2 ----
@@ -2110,7 +2173,7 @@ def _build_sections(job_dir: Path, report_type: str, inputs: dict,
                "考察两组体系在首圈界面反应、界面阻抗、反应动力学、循环性能、倍率性能及电解液"
                "氧化还原特征等方面的差异与关联。" % (ctl_label, exp_label))
         goals = [
-            "将首圈库伦效率、首圈不可逆容量与东华 LSV 还原特征进行对照，分析两组体系是否表现出初始成膜相关响应。",
+            "将首圈库仑效率、首圈不可逆容量与东华 LSV 还原特征进行对照，分析两组体系是否表现出初始成膜相关响应。",
             "将新威循环性能与东华不同状态下的 EIS 参数进行趋势性对照，判断界面阻抗变化是否与电池性能变化方向一致。",
             "将倍率性能、CV 峰电流及 Randles–Sevcik 表观扩散参数进行对照，评估动力学变化能否转化为实际倍率性能差异。",
             "结合东华 LSV 氧化特征，识别实验组在高电位条件下可能存在的稳定性风险。",
@@ -2120,8 +2183,8 @@ def _build_sections(job_dir: Path, report_type: str, inputs: dict,
                "新威电池测试数据，考察两组体系在首圈界面反应、长循环性能、倍率性能、电压极化"
                "及 dQ/dV 特征等方面的差异。" % (ctl_label, exp_label))
         goals = [
-            "比较两组电池的首圈库伦效率与首圈不可逆容量，评估初始界面反应差异。",
-            "比较两组电池的长循环有效圈数、容量保持率与稳态平均库伦效率，评估循环稳定性差异。",
+            "比较两组电池的首圈库仑效率与首圈不可逆容量，评估初始界面反应差异。",
+            "比较两组电池的长循环有效圈数、容量保持率与稳态平均库仑效率，评估循环稳定性差异。",
             "比较两组电池在倍率测试各档位的放电比容量及恢复率，评估倍率性能差异。",
             "比较两组电池的平均放电电压、ΔV 与多圈 dQ/dV 主峰特征，评估电压极化与反应路径差异。",
         ]
@@ -2136,10 +2199,9 @@ def _build_sections(job_dir: Path, report_type: str, inputs: dict,
             "比较两组样品的 LSV 氧化起始电位与 4.5–5.4 V 氧化电流，评估高电位氧化响应差异。",
         ]
     sections["1.1"] = {"id": "1.1", "kind": "program",
-                       "title": "1.1　整体研究目标", "paragraphs": [p11]}
+                       "title": "1.1整体研究目标", "paragraphs": [p11]}
     sections["1.2"] = {"id": "1.2", "kind": "program",
-                       "title": "1.2　联合验证目标" if report_type == "fusion"
-                       else "1.2　具体实验验证目标", "items": goals}
+                       "title": "1.2联合验证目标", "items": goals}
 
     # ---- 2.1 / 2.2 ----
     if has_neware:
@@ -2157,12 +2219,22 @@ def _build_sections(job_dir: Path, report_type: str, inputs: dict,
                     pctx["c_rate_def"]["value"], pctx["c_rate_def"]["source_label"],
                     _param_value_text("active_mass_mg", pctx),
                     pctx["active_mass_mg"]["source_label"]))
+        unfinished_notes = []
+        for role in ("a", "b", "c", "d"):
+            meta = _role_meta_from_metrics(metrics, role)
+            if meta.get("unfinished"):
+                unfinished_notes.append("通道 %s / 测试号 %s（%s）" % (
+                    meta.get("channel") or "—", meta.get("testid") or "—",
+                    meta.get("status") or "进行中"))
         p21b = ("测试流程包括静置、化成活化、倍率测试与长循环测试；倍率测试各档放电比容量"
                 "取该档最后一圈，容量保持率基线取第 %d 圈；报告按单颗电芯口径分析，"
                 "环境温度 %s（%s）。" % (BASELINE_CYCLE, pctx["temperature"]["value"],
                                        pctx["temperature"]["source_label"]))
+        if unfinished_notes:
+            p21b += ("部分通道数据在报告截取时仍处于进行中状态（%s），"
+                     "相关统计按当前已同步数据计算。" % "、".join(unfinished_notes))
         sections["2.1"] = {"id": "2.1", "kind": "program",
-                           "title": "2.1　新威电池测试体系",
+                           "title": "2.1新威电池测试体系",
                            "paragraphs": [p21a, p21b]}
     if has_donghua:
         p22 = ("东华电化学测试包括 CV、EIS 与 LSV：CV %s，重复数 n=%s（%s）；"
@@ -2180,7 +2252,7 @@ def _build_sections(job_dir: Path, report_type: str, inputs: dict,
                    _param_value_text("area_cm2", pctx),
                    pctx["area_cm2"]["source_label"]))
         sections["2.2"] = {"id": "2.2", "kind": "program",
-                           "title": "2.2　东华电化学测试体系",
+                           "title": "2.2东华电化学测试体系",
                            "paragraphs": [p22]}
 
     # ---- TBL_MAIN（程序取值列 + AI 联合判断列）----
@@ -2242,7 +2314,8 @@ def _build_sections(job_dir: Path, report_type: str, inputs: dict,
     cv_fc = _cv_group(metrics, "control").get("fit") or {}
     dh_kin = ("Randles–Sevcik K_a：%s vs %s；Dapp,a：%s vs %s cm²·s⁻¹；"
               "Dapp,c：%s vs %s cm²·s⁻¹" % (
-                  _fmt(_dg(cv_fe, "K", "anodic"), 3), _fmt(_dg(cv_fc, "K", "anodic"), 3),
+                  _fmt(_cv_k_ma(cv_fe, "anodic"), 1),
+                  _fmt(_cv_k_ma(cv_fc, "anodic"), 1),
                   _fmt_sci(cv_fe.get("Dapp_a")), _fmt_sci(cv_fc.get("Dapp_a")),
                   _fmt_sci(cv_fe.get("Dapp_c")), _fmt_sci(cv_fc.get("Dapp_c"))))
     win = pctx["voltage_window_v"]["value"]
@@ -2298,8 +2371,8 @@ def _build_sections(job_dir: Path, report_type: str, inputs: dict,
         sections["TBL_2_3"] = {
             "id": "TBL_2_3", "kind": "table", "table_key": "comparability",
             "title": "跨平台数据可比性边界", "show_heading": True,
-            "heading": "2.3　跨平台数据可比性边界",
-            "headers": ["数据组合", "匹配程度", "采用分析方式"],
+            "heading": "2.3跨平台数据可比性边界",
+            "headers": ["数据组合", "匹配程度", "本报告采用的分析方式"],
             "columns": ["combo", "match", "method"],
             "rows": [{"key": k, "combo": TBL_2_3_ROW_LABELS[k],
                       "match": "", "method": ""}
@@ -2330,9 +2403,9 @@ def _build_sections(job_dir: Path, report_type: str, inputs: dict,
     p31 = []
     if has_neware:
         p31.append(
-            "新威首圈测试中，%s 组首圈放电比容量为 %s mAh·g⁻¹、充电比容量为 %s mAh·g⁻¹，"
-            "首圈不可逆容量为 %s mAh·g⁻¹，首圈库伦效率为 %s；%s 组对应分别为 %s、%s、"
-            "%s mAh·g⁻¹ 与 %s。两组首圈库伦效率差值为 %s 个百分点，不可逆容量差值为 %s "
+            "新威首圈测试中，%s组首圈放电比容量、充电比容量分别为 %s 和 %s mAh·g⁻¹，"
+            "首圈不可逆容量为 %s mAh·g⁻¹，首圈库仑效率为 %s；%s组对应数值为 %s、%s、"
+            "%s mAh·g⁻¹ 和 %s。两组首圈库仑效率差值为 %s 个百分点，不可逆容量差值为 %s "
             "mAh·g⁻¹。" % (
                 exp_label, _fmt(e_fc.get("discharge_sp"), 2),
                 _fmt(e_fc.get("charge_sp"), 2),
@@ -2345,22 +2418,38 @@ def _build_sections(job_dir: Path, report_type: str, inputs: dict,
     if has_donghua:
         red_d_e = _lsv_disp(metrics, "reduction", "experimental")
         red_d_c = _lsv_disp(metrics, "reduction", "control")
+        red_cmp = _lsv_cmp(metrics, "reduction")
+        ox_cmp = _lsv_cmp(metrics, "oxidation")
+        ip_e_ = red_d_e.get("I_plateau_ma_cm2")
+        ip_c_ = red_d_c.get("I_plateau_ma_cm2")
         p31.append(
-            "东华 LSV 测试中，%s 与 %s 的还原半波电位分别为 %s V 与 %s V，还原平台电流密度"
-            "绝对值分别为 %s 与 %s mA·cm⁻²；氧化起始电位分别为 %s V 与 %s V，4.5 V 处"
-            "氧化电流分别为 %s 与 %s mA·cm⁻²。" % (
+            "还原 LSV 中，%s组与%s组的还原半波电位分别为 %s V 与 %s V，还原平台电流密度绝对值"
+            "分别为 %s 与 %s mA·cm⁻²，平台电流相对差异约为 %s。" % (
                 exp_label, ctl_label,
                 _fmt(dh_red_e.get("E_half_v"), 3), _fmt(dh_red_c.get("E_half_v"), 3),
-                _fmt(abs(red_d_e["I_plateau_ma_cm2"])
-                     if red_d_e.get("I_plateau_ma_cm2") is not None else None, 3),
-                _fmt(abs(red_d_c["I_plateau_ma_cm2"])
-                     if red_d_c.get("I_plateau_ma_cm2") is not None else None, 3),
+                _fmt(abs(ip_e_) if ip_e_ is not None else None, 3),
+                _fmt(abs(ip_c_) if ip_c_ is not None else None, 3),
+                _fmt(red_cmp.get("dI_plateau_pct"), 1, "%")))
+        p31.append(
+            "氧化 LSV 中，%s组与%s组的氧化起始电位分别为 %s V 与 %s V；4.5 V 处氧化电流分别为 "
+            "%s 与 %s mA·cm⁻²，5.0 V 处分别为 %s 与 %s mA·cm⁻²，5.4 V 处分别为 %s 与 %s "
+            "mA·cm⁻²；以%s组为参照，%s组 4.5 V 氧化电流相对变化约为 %s，氧化起始电位差值"
+            "（%s−%s）约为 %s mV。" % (
+                exp_label, ctl_label,
                 _fmt(dh_ox_e.get("E_onset_v"), 3), _fmt(dh_ox_c.get("E_onset_v"), 3),
                 _fmt(dh_ox_disp_e.get("I_4_5_ma_cm2"), 2),
-                _fmt(dh_ox_disp_c.get("I_4_5_ma_cm2"), 2)))
+                _fmt(dh_ox_disp_c.get("I_4_5_ma_cm2"), 2),
+                _fmt(dh_ox_disp_e.get("I_5_0_ma_cm2"), 2),
+                _fmt(dh_ox_disp_c.get("I_5_0_ma_cm2"), 2),
+                _fmt(dh_ox_disp_e.get("I_5_4_ma_cm2"), 2),
+                _fmt(dh_ox_disp_c.get("I_5_4_ma_cm2"), 2),
+                ctl_label, exp_label,
+                _fmt(ox_cmp.get("pct_4_5"), 1, "%"),
+                exp_label, ctl_label,
+                _fmt(ox_cmp.get("dE_onset_mv"), 1)))
     sections["3.1"] = {
         "id": "3.1", "kind": "section",
-        "title": "3.1　初始界面反应与首圈效率",
+        "title": "3.1初始界面反应与首圈效率",
         "program_paragraphs": p31, "ai_text": "",
         "figures": fig_list("3.1"),
     }
@@ -2368,44 +2457,61 @@ def _build_sections(job_dir: Path, report_type: str, inputs: dict,
     # 3.2
     p32 = []
     if has_neware:
+        base_cyc = _int_or(e_lc.get("baseline_cycle"), BASELINE_CYCLE)
+        fade_e = e_lc.get("fade_rate_mah_g_100c")
+        fade_c = c_lc.get("fade_rate_mah_g_100c")
+        fade_txt = ("容量衰减线性拟合斜率分别为 %s 与 %s mAh·g⁻¹·百圈⁻¹" % (
+            _fmt(fade_e, 2), _fmt(fade_c, 2)))
+        if not (_is_num(fade_e) and _is_num(fade_c)):
+            fade_txt += "（部分组因容量序列非单调跳变未给出斜率）"
+        fade_txt += "，该斜率仅供参考。"
         p32.append(
-            "新威长循环测试中，%s 组有效循环 %s 圈、%s 组有效循环 %s 圈；以第 %s 圈为基线，"
-            "末圈容量保持率分别为 %s 与 %s；稳态平均库伦效率分别为 %s 与 %s；容量衰减线性"
-            "拟合斜率分别为 %s 与 %s mAh·g⁻¹·百圈⁻¹。" % (
+            "在 1 C 恒流充放电条件下，%s组完成 %s 圈有效循环，%s组完成 %s 圈。以化成后第 %s 圈"
+            "为基线，%s组容量保持率为 %s，%s组为 %s；稳态平均库仑效率分别为 %s 与 %s；%s" % (
                 exp_label, _fmt(e_lc.get("effective_cycles"), 0),
                 ctl_label, _fmt(c_lc.get("effective_cycles"), 0),
-                e_lc.get("baseline_cycle", BASELINE_CYCLE),
-                _fmt(e_lc.get("retention_last_pct"), 2, "%"),
-                _fmt(c_lc.get("retention_last_pct"), 2, "%"),
+                base_cyc,
+                exp_label, _fmt(e_lc.get("retention_last_pct"), 2, "%"),
+                ctl_label, _fmt(c_lc.get("retention_last_pct"), 2, "%"),
                 _fmt(e_lc.get("ce_steady_mean"), 2, "%"),
                 _fmt(c_lc.get("ce_steady_mean"), 2, "%"),
-                _fmt(e_lc.get("fade_rate_mah_g_100c"), 2),
-                _fmt(c_lc.get("fade_rate_mah_g_100c"), 2)))
+                fade_txt))
+        p32.append(
+            "由于%s组与%s组的有效循环数分别为 %s 圈和 %s 圈，且报告截取时两组测试进度不同，"
+            "不能将两组当前容量保持率直接解释为同一循环寿命节点的优劣。" % (
+                exp_label, ctl_label,
+                _fmt(e_lc.get("effective_cycles"), 0),
+                _fmt(c_lc.get("effective_cycles"), 0)))
     if has_donghua:
         e10 = _eis_mean(metrics, "experimental", "0.1C-1")
         c10 = _eis_mean(metrics, "control", "0.1C-1")
+        e03 = _eis_mean(metrics, "experimental", "0.1C-3")
+        c03 = _eis_mean(metrics, "control", "0.1C-3")
         e1 = _eis_mean(metrics, "experimental", "1C-1")
         c1 = _eis_mean(metrics, "control", "1C-1")
         e50 = _eis_mean(metrics, "experimental", "1C-50")
         c50 = _eis_mean(metrics, "control", "1C-50")
         max_rmse = _dg(metrics, "donghua", "eis", "max_rmse_rel")
         p32.append(
-            "东华 EIS 采用三元 RQ 等效电路拟合（每组 n=%s，max_rmse_rel=%s）："
-            "0.1C 第1圈 %s 与 %s 的 Rf 分别为 %s 与 %s Ω、Rct 分别为 %s 与 %s Ω、"
-            "Rs 分别为 %s 与 %s Ω；1C 第1圈 Rct 分别为 %s 与 %s Ω；1C 第50圈 Rf 分别为 "
-            "%s 与 %s Ω、Rct 分别为 %s 与 %s Ω。" % (
+            "东华 EIS 采用三元 RQ 等效电路拟合（每组 n=%s，max_rmse_rel=%s）。化成阶段"
+            "（0.1C 第1/3圈）%s组的 Rf 为 %s/%s Ω、Rct 为 %s/%s Ω；%s组的 Rf 为 %s/%s Ω、"
+            "Rct 为 %s/%s Ω。到 1C 第1圈，%s组与%s组的 Rct 分别为 %s Ω 与 %s Ω；1C 第50圈，"
+            "Rf 分别为 %s Ω 与 %s Ω，Rct 分别为 %s Ω 与 %s Ω。" % (
                 _format_param_value("n_eis", pctx["n_eis"]["value"]),
                 _fmt(max_rmse, 4),
+                exp_label,
+                _fmt(e10.get("Rf"), 2), _fmt(e03.get("Rf"), 2),
+                _fmt(e10.get("Rct"), 1), _fmt(e03.get("Rct"), 1),
+                ctl_label,
+                _fmt(c10.get("Rf"), 2), _fmt(c03.get("Rf"), 2),
+                _fmt(c10.get("Rct"), 1), _fmt(c03.get("Rct"), 1),
                 exp_label, ctl_label,
-                _fmt(e10.get("Rf"), 2), _fmt(c10.get("Rf"), 2),
-                _fmt(e10.get("Rct"), 1), _fmt(c10.get("Rct"), 1),
-                _fmt(e10.get("Rs"), 2), _fmt(c10.get("Rs"), 2),
                 _fmt(e1.get("Rct"), 1), _fmt(c1.get("Rct"), 1),
                 _fmt(e50.get("Rf"), 2), _fmt(c50.get("Rf"), 2),
                 _fmt(e50.get("Rct"), 1), _fmt(c50.get("Rct"), 1)))
     sections["3.2"] = {
         "id": "3.2", "kind": "section",
-        "title": "3.2　界面阻抗与循环性能",
+        "title": "3.2界面阻抗与循环性能",
         "program_paragraphs": p32, "ai_text": "",
         "figures": fig_list("3.2"),
     }
@@ -2416,10 +2522,10 @@ def _build_sections(job_dir: Path, report_type: str, inputs: dict,
         if steps:
             first_step = steps[0]
             last_step = steps[-1]
-            p33.append(
-                "新威倍率测试中，首档 %s 放电比容量 %s/%s 分别为 %s 与 %s mAh·g⁻¹；"
-                "极限档 %s 分别为 %s 与 %s mAh·g⁻¹，相对首档保持率分别为 %s 与 %s；"
-                "返回 %s 后容量恢复率分别为 %s 与 %s。" % (
+            step_txt = (
+                "倍率测试按设定程序分档，每档取该档最后一圈放电比容量；首档 %s 放电比容量 "
+                "%s/%s 分别为 %s 与 %s mAh·g⁻¹；极限档 %s 分别为 %s 与 %s mAh·g⁻¹，"
+                "相对首档容量保持率分别为 %s 与 %s；返回 %s 后容量恢复率分别为 %s 与 %s。" % (
                     first_step.get("label"),
                     exp_label, ctl_label,
                     _fmt(first_step.get("a"), 2), _fmt(first_step.get("b"), 2),
@@ -2430,26 +2536,77 @@ def _build_sections(job_dir: Path, report_type: str, inputs: dict,
                     last_step.get("label"),
                     _fmt(rec[0] if len(rec) > 0 else None, 1, "%"),
                     _fmt(rec[1] if len(rec) > 1 else None, 1, "%")))
+            if hi_step.get("diff") is not None:
+                step_txt += "极限档放电比容量差值为 %s mAh·g⁻¹。" % _fmt(
+                    hi_step.get("diff"), 2)
+            if any(s.get("b") is None for s in steps):
+                ctl_eff = _dg(metrics, "neware", "rate", "control",
+                              "effective_cycles")
+                step_txt += ("%s组当前仅有 %s 圈可用数据，部分倍率档位未取得，相应数值以“—”表示。"
+                             % (ctl_label, _fmt(ctl_eff, 0)))
+            p33.append(step_txt)
         else:
             p33.append("新威倍率测试中，当前数据未形成可用的倍率分档统计。")
     if has_donghua:
+        cv_obj = _cv_group(metrics, "experimental")
+        cv_ctl_obj = _cv_group(metrics, "control")
+        rows_e = sorted(
+            [r for r in (cv_obj.get("rows") or []) if isinstance(r, dict)],
+            key=lambda r: r.get("rate_mv_s") if _is_num(r.get("rate_mv_s")) else 0)
+        rows_c = sorted(
+            [r for r in (cv_ctl_obj.get("rows") or []) if isinstance(r, dict)],
+            key=lambda r: r.get("rate_mv_s") if _is_num(r.get("rate_mv_s")) else 0)
+        cv_cmp = (stats["cv"].get("comparison") or {}) if isinstance(
+            stats["cv"], dict) else {}
+        if rows_e and rows_c:
+            r_e0, r_e1 = rows_e[0], rows_e[-1]
+            r_c0, r_c1 = rows_c[0], rows_c[-1]
+            epa_e = [r.get("epa_mv") for r in rows_e if _is_num(r.get("epa_mv"))]
+            epa_c = [r.get("epa_mv") for r in rows_c if _is_num(r.get("epa_mv"))]
+            dipa = cv_cmp.get("dipa_pct") or []
+            dipa_last = (abs(dipa[-1]) if dipa and _is_num(dipa[-1]) else None)
+            p33.append(
+                "东华 CV 测试（%s）中，扫描速率由 %s 增至 %s mV·s⁻¹ 时，%s组氧化峰电流由 %s "
+                "增至 %s mA·cm⁻²，%s组由 %s 增至 %s mA·cm⁻²；在 %s mV·s⁻¹ 时两组氧化峰电流"
+                "相对差异约为 %s。%s组氧化峰位范围为 %s–%s mV，%s组为 %s–%s mV。" % (
+                    _param_value_text("cv_scan", pctx),
+                    _fmt(r_e0.get("rate_mv_s"), 1), _fmt(r_e1.get("rate_mv_s"), 1),
+                    exp_label, _fmt(r_e0.get("ipa_ma"), 3), _fmt(r_e1.get("ipa_ma"), 3),
+                    ctl_label, _fmt(r_c0.get("ipa_ma"), 3), _fmt(r_c1.get("ipa_ma"), 3),
+                    _fmt(r_e1.get("rate_mv_s"), 1),
+                    _fmt(dipa_last, 1, "%"),
+                    exp_label,
+                    _fmt(min(epa_e) if epa_e else None, 1),
+                    _fmt(max(epa_e) if epa_e else None, 1),
+                    ctl_label,
+                    _fmt(min(epa_c) if epa_c else None, 1),
+                    _fmt(max(epa_c) if epa_c else None, 1)))
+        else:
+            p33.append("东华 CV 测试（%s）中，当前数据未形成可用的多扫速峰电流统计。"
+                       % _param_value_text("cv_scan", pctx))
         fe_an = _dg(cv_fe, "anodic", default={}) or {}
         fc_an = _dg(cv_fc, "anodic", default={}) or {}
-        fe_ca = _dg(cv_fe, "cathodic", default={}) or {}
-        fc_ca = _dg(cv_fc, "cathodic", default={}) or {}
+        cv_cmp_fit = cv_cmp.get("fit") or {}
         p33.append(
-            "东华 CV 测试（%s）中，Randles–Sevcik 拟合氧化 K 值分别为 %s 与 %s，"
-            "还原 K 值分别为 %s 与 %s；氧化 R² 分别为 %s 与 %s；表观扩散系数 Dapp,a "
-            "分别为 %s 与 %s cm²·s⁻¹，Dapp,c 分别为 %s 与 %s cm²·s⁻¹。" % (
-                _param_value_text("cv_scan", pctx),
-                _fmt(fe_an.get("K"), 3), _fmt(fc_an.get("K"), 3),
-                _fmt(fe_ca.get("K"), 3), _fmt(fc_ca.get("K"), 3),
+            "Randles–Sevcik 拟合得到的氧化 K 值由 %s 的 %s 增至 %s 的 %s（%s），还原 K 值"
+            "绝对值由 %s 增至 %s（%s）；氧化 R² 分别为 %s 与 %s；表观扩散系数 Dapp,a 由 %s "
+            "增至 %s cm²·s⁻¹（%s），Dapp,c 由 %s 增至 %s cm²·s⁻¹（%s）。" % (
+                ctl_label, _fmt(_cv_k_ma(cv_fc, "anodic"), 1),
+                exp_label, _fmt(_cv_k_ma(cv_fe, "anodic"), 1),
+                _fmt(_dg(cv_cmp_fit, "anodic", "K", "diff_pct"), 1, "%"),
+                _fmt(abs(_cv_k_ma(cv_fc, "cathodic"))
+                     if _is_num(_cv_k_ma(cv_fc, "cathodic")) else None, 1),
+                _fmt(abs(_cv_k_ma(cv_fe, "cathodic"))
+                     if _is_num(_cv_k_ma(cv_fe, "cathodic")) else None, 1),
+                _fmt(_dg(cv_cmp_fit, "cathodic", "K", "diff_pct"), 1, "%"),
                 _fmt(fe_an.get("R2"), 3), _fmt(fc_an.get("R2"), 3),
-                _fmt_sci(cv_fe.get("Dapp_a")), _fmt_sci(cv_fc.get("Dapp_a")),
-                _fmt_sci(cv_fe.get("Dapp_c")), _fmt_sci(cv_fc.get("Dapp_c"))))
+                _fmt_sci(cv_fc.get("Dapp_a")), _fmt_sci(cv_fe.get("Dapp_a")),
+                _fmt(_dg(cv_cmp_fit, "anodic", "Dapp", "diff_pct"), 1, "%"),
+                _fmt_sci(cv_fc.get("Dapp_c")), _fmt_sci(cv_fe.get("Dapp_c")),
+                _fmt(_dg(cv_cmp_fit, "cathodic", "Dapp", "diff_pct"), 1, "%")))
     sections["3.3"] = {
         "id": "3.3", "kind": "section",
-        "title": "3.3　动力学参数与倍率性能",
+        "title": "3.3动力学参数与倍率性能",
         "program_paragraphs": p33, "ai_text": "",
         "figures": fig_list("3.3"),
     }
@@ -2462,19 +2619,23 @@ def _build_sections(job_dir: Path, report_type: str, inputs: dict,
         pe = de.get("peak_first") or {}
         pc = dc.get("peak_first") or {}
         p34.append(
-            "新威测试中，%s 组平均放电电压由初始 %s V 变化至末值 %s V（斜率 %s mV·百圈⁻¹），"
-            "%s 组由 %s V 变化至 %s V（斜率 %s mV·百圈⁻¹）；ΔV 均值分别为 %s 与 %s mV，"
-            "差值为 %s mV。第1圈 dQ/dV 放电主峰位置分别为 %s 与 %s V，充电主峰位置分别为 "
-            "%s 与 %s V；多圈 dQ/dV 已画圈次为 %s，未到达圈次为 %s。" % (
+            "新威测试中，%s组平均放电电压由初始 %s V 变化至末值 %s V，%s组由初始 %s V 变化至"
+            "末值 %s V；报告统计的平均放电电压衰减斜率分别为 %s 与 %s mV·百圈⁻¹。" % (
                 exp_label,
                 _fmt(ve.get("avg_discharge_voltage_first_v"), 4),
                 _fmt(ve.get("avg_discharge_voltage_last_v"), 4),
-                _fmt(ve.get("voltage_fade_slope_mv_100c"), 2),
                 ctl_label,
                 _fmt(vc.get("avg_discharge_voltage_first_v"), 4),
                 _fmt(vc.get("avg_discharge_voltage_last_v"), 4),
-                _fmt(vc.get("voltage_fade_slope_mv_100c"), 2),
-                _fmt(ve.get("dv_mean_mv"), 1), _fmt(vc.get("dv_mean_mv"), 1),
+                _fmt(ve.get("voltage_fade_slope_mv_100c"), 2),
+                _fmt(vc.get("voltage_fade_slope_mv_100c"), 2)))
+        p34.append(
+            "两组平均电压差 ΔV 均值分别为 %s（%s mV）与 %s（%s mV），差值为 %s mV；"
+            "该指标受电压平台占比、"
+            "容量分布及数据截取方式影响。第1圈 dQ/dV 放电主峰位置分别为 %s 与 %s V，充电主峰"
+            "位置分别为 %s 与 %s V；多圈 dQ/dV 已画圈次为 %s，未到达圈次为 %s。" % (
+                exp_label, _fmt(ve.get("dv_mean_mv"), 1),
+                ctl_label, _fmt(vc.get("dv_mean_mv"), 1),
                 _fmt(stats["vol_diff"].get("dv_mean_mv"), 1),
                 _fmt(_dg(pe, "dis", "voltage_V"), 3),
                 _fmt(_dg(pc, "dis", "voltage_V"), 3),
@@ -2483,21 +2644,25 @@ def _build_sections(job_dir: Path, report_type: str, inputs: dict,
                 "、".join(str(x) for x in (de.get("cycles_drawn") or [])) or "无",
                 "、".join(str(x) for x in (de.get("cycles_missing") or [])) or "无"))
     if has_donghua:
+        ox_cmp34 = _lsv_cmp(metrics, "oxidation")
         p34.append(
-            "东华 LSV 氧化测试中，%s 与 %s 的氧化起始电位分别为 %s V 与 %s V；"
-            "4.5 V 氧化电流分别为 %s 与 %s mA·cm⁻²，5.0 V 分别为 %s 与 %s mA·cm⁻²，"
-            "5.4 V 分别为 %s 与 %s mA·cm⁻²。" % (
+            "东华 LSV 氧化测试中，%s组与%s组的氧化起始电位分别为 %s V 与 %s V；4.5 V 氧化"
+            "电流分别为 %s 与 %s mA·cm⁻²（相对变化约 %s），5.0 V 分别为 %s 与 %s mA·cm⁻²"
+            "（相对变化约 %s），5.4 V 分别为 %s 与 %s mA·cm⁻²（相对变化约 %s）。" % (
                 exp_label, ctl_label,
                 _fmt(dh_ox_e.get("E_onset_v"), 3), _fmt(dh_ox_c.get("E_onset_v"), 3),
                 _fmt(dh_ox_disp_e.get("I_4_5_ma_cm2"), 2),
                 _fmt(dh_ox_disp_c.get("I_4_5_ma_cm2"), 2),
+                _fmt(ox_cmp34.get("pct_4_5"), 1, "%"),
                 _fmt(dh_ox_disp_e.get("I_5_0_ma_cm2"), 2),
                 _fmt(dh_ox_disp_c.get("I_5_0_ma_cm2"), 2),
+                _fmt(ox_cmp34.get("pct_5_0"), 1, "%"),
                 _fmt(dh_ox_disp_e.get("I_5_4_ma_cm2"), 2),
-                _fmt(dh_ox_disp_c.get("I_5_4_ma_cm2"), 2)))
+                _fmt(dh_ox_disp_c.get("I_5_4_ma_cm2"), 2),
+                _fmt(ox_cmp34.get("pct_5_4"), 1, "%")))
     sections["3.4"] = {
         "id": "3.4", "kind": "section",
-        "title": "3.4　电压极化特征及氧化稳定性与电池性能",
+        "title": "3.4电压极化特征及氧化稳定性与电池性能",
         "program_paragraphs": p34, "ai_text": "",
         "figures": fig_list("3.4"),
     }
@@ -2554,7 +2719,7 @@ def _build_sections(job_dir: Path, report_type: str, inputs: dict,
         sections["TBL_3_5"] = {
             "id": "TBL_3_5", "kind": "table", "table_key": "consistency",
             "title": "跨平台数据一致性汇总", "show_heading": True,
-            "heading": "3.5　跨平台数据一致性汇总",
+            "heading": "3.5跨平台数据一致性汇总",
             "headers": ["关联维度", "新威证据", "东华证据", "一致性判断", "当前结论"],
             "columns": ["dimension", "neware", "donghua", "consistency",
                         "conclusion"],
@@ -2577,7 +2742,13 @@ def _build_sections(job_dir: Path, report_type: str, inputs: dict,
         def ch_txt(meta) -> str:
             ch = meta.get("channel") or "—"
             tid = meta.get("testid") or "—"
-            return "通道 %s / 测试号 %s" % (ch, tid)
+            status = meta.get("status")
+            suffix = ""
+            if isinstance(status, str) and status.strip():
+                suffix = "（%s）" % status.strip()
+            elif meta.get("unfinished"):
+                suffix = "（进行中）"
+            return "通道 %s / 测试号 %s%s" % (ch, tid, suffix)
 
         appx_rows.append({
             "module": "新威长循环",
@@ -2623,8 +2794,8 @@ def _build_sections(job_dir: Path, report_type: str, inputs: dict,
             "caliber": "%s；K_a %s/%s；R²_a %s/%s；Dapp,a %s/%s cm²·s⁻¹；"
                        "Dapp,c %s/%s cm²·s⁻¹" % (
                            _param_value_text("cv_scan", pctx),
-                           _fmt(_dg(cv_fe, "K", "anodic"), 3),
-                           _fmt(_dg(cv_fc, "K", "anodic"), 3),
+                           _fmt(_cv_k_ma(cv_fe, "anodic"), 1),
+                           _fmt(_cv_k_ma(cv_fc, "anodic"), 1),
                            _fmt(_dg(cv_fe, "R2", "anodic"), 3),
                            _fmt(_dg(cv_fc, "R2", "anodic"), 3),
                            _fmt_sci(cv_fe.get("Dapp_a")),
@@ -2692,6 +2863,50 @@ def _load_sections(job_dir: Path) -> dict:
 # ---------------------------------------------------------------------------
 # AI 撰写（mock / 真实本地模型）
 # ---------------------------------------------------------------------------
+
+def _display_float(x: float) -> float:
+    """展示精度归一（仅用于给 AI 的 digest；不改 metrics/程序段/表格/图）。
+
+    规则：|x|>=100 → 1 位小数；1<=|x|<100 → 2 位小数；0.01<=|x|<1 → 4 位小数；
+    |x|<0.01 → 3 位有效数字（科学计数法）；-0.0 归一为 0.0。
+    """
+    try:
+        f = float(x)
+    except (TypeError, ValueError):
+        return x
+    if not math.isfinite(f):
+        return x
+    if f == 0:
+        return 0.0
+    a = abs(f)
+    if a >= 100:
+        out = round(f, 1)
+    elif a >= 1:
+        out = round(f, 2)
+    elif a >= 0.01:
+        out = round(f, 4)
+    else:
+        try:
+            out = float("%.3g" % f)
+        except (ValueError, OverflowError):
+            out = f
+    return 0.0 if out == 0 else out
+
+
+def _normalize_display_numbers(obj):
+    """递归把 digest 中的 float 归一为展示精度；int/str/结构保持不变。"""
+    if isinstance(obj, dict):
+        return {k: _normalize_display_numbers(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [_normalize_display_numbers(v) for v in obj]
+    if obj is None or isinstance(obj, (bool, str)):
+        return obj
+    if isinstance(obj, int):
+        return obj
+    if isinstance(obj, float):
+        return _display_float(obj)
+    return obj
+
 
 def _metrics_digest(metrics: dict, pctx: dict, report_type: str) -> dict:
     """给 AI 的唯一数值素材（去掉重复的 reps/曲线与内部元信息）。"""
@@ -2765,7 +2980,7 @@ def _metrics_digest(metrics: dict, pctx: dict, report_type: str) -> dict:
                 "comparison": _dg(lsv, "oxidation", "comparison"),
             },
         }
-    return {
+    digest = {
         "report_type": report_type,
         "params": {f: pctx[f]["value"] for f in PARAM_ORDER},
         "param_sources": {f: pctx[f]["source"] for f in PARAM_ORDER},
@@ -2773,6 +2988,7 @@ def _metrics_digest(metrics: dict, pctx: dict, report_type: str) -> dict:
         "donghua": digest_dh,
         "report_constants": (metrics.get("meta") or {}).get("report_constants") or {},
     }
+    return _normalize_display_numbers(digest)
 
 
 def _mock_aim_texts(report_type: str) -> dict:
@@ -2813,14 +3029,14 @@ def _mock_aim_texts(report_type: str) -> dict:
         ]
     elif report_type == "single_neware":
         c41 = [
-            "所选两组样品的首圈库伦效率与首圈不可逆容量存在小幅差异，提示初始界面反应过程可能有所不同。",
-            "两组样品的稳态平均库伦效率均接近完全可逆水平；受有效循环圈数与测试进度差异影响，当前容量保持率不宜作严格寿命排序。",
+            "所选两组样品的首圈库仑效率与首圈不可逆容量存在小幅差异，提示初始界面反应过程可能有所不同。",
+            "两组样品的稳态平均库仑效率均接近完全可逆水平；受有效循环圈数与测试进度差异影响，当前容量保持率不宜作严格寿命排序。",
             "倍率测试中两组样品的容量保持与恢复表现接近，尚未观察到明确的倍率性能优势。",
         ]
     else:
         c41 = [
-            "所选两组样品的首圈库伦效率与首圈不可逆容量存在小幅差异，提示初始界面反应过程可能有所不同。",
-            "两组样品的稳态平均库伦效率接近；长循环保持率受有效圈数与测试进度影响，现阶段不宜作严格寿命比较。",
+            "所选两组样品的首圈库仑效率与首圈不可逆容量存在小幅差异，提示初始界面反应过程可能有所不同。",
+            "两组样品的稳态平均库仑效率接近；长循环保持率受有效圈数与测试进度影响，现阶段不宜作严格寿命比较。",
             "倍率测试中两组样品的容量保持与恢复表现接近，尚未观察到明确的倍率性能优势。",
         ]
     out["4.1_1"], out["4.1_2"], out["4.1_3"] = c41
@@ -2834,8 +3050,8 @@ def _mock_aim_texts(report_type: str) -> dict:
         ]
     elif report_type == "single_neware":
         c42 = [
-            "首圈库伦效率与不可逆容量的差异提示添加剂可能影响初始界面反应过程，但尚需表面化学表征验证。",
-            "长循环过程中两组稳态库伦效率接近，容量衰减速率与保持率受测试进度差异影响，需谨慎解读。",
+            "首圈库仑效率与不可逆容量的差异提示添加剂可能影响初始界面反应过程，但尚需表面化学表征验证。",
+            "长循环过程中两组稳态库仑效率接近，容量衰减速率与保持率受测试进度差异影响，需谨慎解读。",
             "倍率测试显示各档位容量与恢复率差异有限，实际倍率表现还受界面阻抗、电极结构与极化等因素共同影响。",
             "平均电压与 dQ/dV 主峰位置的差异提示反应路径与极化特征可能略有变化，但幅度有限。",
         ]
@@ -2979,15 +3195,19 @@ def _build_ai_prompt(report_type: str, digest: dict, pctx: dict) -> str:
              "【报告类型】%s" % REPORT_TYPE_LABELS.get(report_type, report_type),
              "【唯一数值来源（metrics + params 白名单）】",
              json.dumps(_clean_json(digest), ensure_ascii=False, separators=(",", ":")),
-             "【输出 schema（键=块 ID）】",
+             "【输出 schema（仅列各块类型与键；实际输出顶层键直接是块 ID，"
+             "不要照搬 schema_version/report_type/blocks 包装层）】",
              json.dumps(schema, ensure_ascii=False, indent=1)]
     for bid in AI_BLOCKS_BY_TYPE[report_type]:
         spec = _load_prompt_file("%s.txt" % bid)
         if not spec:
             spec = "按块 ID 对应的报告章节要求撰写判断段正文，不写数字、不编造。"
         parts.append("=== 单元 %s ===\n%s" % (bid, spec))
-    parts.append("【输出】只输出一个 JSON 对象，键必须包含：%s；不要解释、不要代码块。"
-                 % "、".join(AI_BLOCKS_BY_TYPE[report_type]))
+    parts.append(
+        "【输出】只输出一个 JSON 对象；顶层键直接是块 ID（示例：{\"SUM1\": \"...\", "
+        "\"TBL_MAIN\": {...}, ...}），不要包裹在 blocks / schema_version / report_type "
+        "等外层对象中，也不要代码块或解释文字。顶层键必须包含：%s。"
+        % "、".join(AI_BLOCKS_BY_TYPE[report_type]))
     return "\n\n".join(parts)
 
 
@@ -3000,11 +3220,15 @@ def call_ai_model(prompt: str, job_id: str = "fusion-build") -> str:
     try:
         if hasattr(WAI, "_leased_call"):
             return WAI._leased_call(
-                lambda: WAI.call_model(prompt, max_tokens=12000), job=job_id)
-        return WAI.call_model(prompt, max_tokens=12000)
+                lambda: WAI.call_model(prompt, max_tokens=AI_MAX_TOKENS),
+                job=job_id)
+        return WAI.call_model(prompt, max_tokens=AI_MAX_TOKENS)
     except Exception as exc:
         raise BuildError("AI 模型调用失败：%s: %s"
                          % (type(exc).__name__, _sanitize_text(exc)))
+
+
+_AI_WRAPPER_META_KEYS = ("schema_version", "report_type", "blocks")
 
 
 def _parse_ai_json(text: str) -> dict:
@@ -3018,7 +3242,27 @@ def _parse_ai_json(text: str) -> dict:
         raise BuildError("AI 输出解析失败：%s" % type(exc).__name__)
     if not isinstance(obj, dict):
         raise BuildError("AI 输出必须是 JSON 对象")
+    # 兼容模型把块映射包在 {"schema_version":..,"report_type":..,"blocks":{..}}
+    # 中返回；只解包明显的包装层，其余结构仍交给 _validate_ai_payload 严格校验。
+    if isinstance(obj.get("blocks"), dict):
+        extra = set(obj.keys()) - set(_AI_WRAPPER_META_KEYS)
+        if not extra:
+            obj = obj["blocks"]
     return obj
+
+
+def _normalize_ai_payload(payload: dict, report_type: str) -> dict:
+    """把 AI 返回归一化为「顶层键=块 ID」的映射；过滤元信息与未知键。"""
+    if not isinstance(payload, dict):
+        return payload
+    known = set(AI_BLOCKS_BY_TYPE.get(report_type) or AI_BLOCKS_FUSION)
+    src = payload
+    blocks = src.get("blocks")
+    if isinstance(blocks, dict):
+        extra = set(src.keys()) - set(_AI_WRAPPER_META_KEYS)
+        if not (extra & known):
+            src = blocks
+    return {k: v for k, v in src.items() if k in known}
 
 
 def _validate_ai_payload(payload: dict, report_type: str) -> None:
@@ -3191,7 +3435,8 @@ def _build_whitelist(metrics: dict, params: dict) -> list:
         for cand in (v, -v, abs(v)):
             if not math.isfinite(cand):
                 continue
-            key = round(cand, 12)
+            # 按有效数字去重（不能用 round(cand, 12)：会把 <1e-12 的科学计数值全部压成 0）
+            key = "%.12g" % cand
             if key not in seen:
                 seen.add(key)
                 pool.append(cand)
@@ -3244,6 +3489,21 @@ def check_ai_text_numbers(text: str, whitelist: list) -> list:
     return bad
 
 
+MAX_AI_SIG_DIGITS = 6
+
+
+def check_ai_text_precision(text: str) -> list:
+    """返回 AI 文本里有效数字超过 6 位的数字 token（展示精度规则）。"""
+    clean = _strip_structural_numbers(text)
+    bad = []
+    for v, sig in _extract_number_tokens(clean):
+        if sig > MAX_AI_SIG_DIGITS:
+            tok = "%g（%d 位有效数字）" % (v, sig)
+            if tok not in bad:
+                bad.append(tok)
+    return bad
+
+
 _PLACEHOLDER_PATTERNS = [
     (re.compile(r"\{\{|\}\}"), "未替换占位符 {{ }}"),
     (re.compile(r"<!--|-->"), "HTML 注释占位"),
@@ -3286,6 +3546,32 @@ def _iter_ai_texts(sections: dict, report_type: str):
             yield bid, "text", str(sec.get("text") or "")
 
 
+def _ai_section_errors(sections: dict, report_type: str,
+                       whitelist: list) -> list:
+    """AI 段专属校验：非空/占位符/术语/数字白名单/展示精度（重试与 validate_job 共用）。"""
+    errors = []
+    for bid, where, text in _iter_ai_texts(sections, report_type):
+        if not str(text or "").strip():
+            errors.append("invalid: AI 段 %s.%s 为空" % (bid, where))
+            continue
+        for hit in _placeholder_hits(text):
+            errors.append("invalid: %s.%s 含%s" % (bid, where, hit))
+        if ("库" + "伦") in str(text or ""):
+            errors.append("invalid: %s.%s 术语不规范，应统一写作「库仑」"
+                          % (bid, where))
+        bad = check_ai_text_numbers(text, whitelist)
+        if bad:
+            errors.append("invalid: AI 段 %s.%s 含白名单外数字：%s"
+                          % (bid, where, "、".join(bad[:6]))
+                          + "（数字须来自 metrics.json/参数常量）")
+        over_precise = check_ai_text_precision(text)
+        if over_precise:
+            errors.append("invalid: AI 段 %s.%s 数字精度超过 6 位有效数字，"
+                          "应按展示精度引用：%s"
+                          % (bid, where, "、".join(over_precise[:6])))
+    return errors
+
+
 def validate_job(job_dir: Path, inputs: dict | None = None) -> list:
     """校验已完成 sections/figures/metrics 的构建产物；返回错误列表（空=通过）。"""
     job_dir = Path(job_dir)
@@ -3316,10 +3602,13 @@ def validate_job(job_dir: Path, inputs: dict | None = None) -> list:
             if bid in sections:
                 errors.append("invalid: 单设备报告不应包含跨设备块 %s" % bid)
 
-    # 占位符（全部块）
+    # 占位符与术语（全部块）
     def check_any_text(bid, where, text):
         for hit in _placeholder_hits(text):
             errors.append("invalid: %s.%s 含%s" % (bid, where, hit))
+        if ("库" + "伦") in str(text or ""):
+            errors.append("invalid: %s.%s 术语不规范，应统一写作「库仑」"
+                          % (bid, where))
 
     for bid, sec in sections.items():
         if not isinstance(sec, dict):
@@ -3333,6 +3622,12 @@ def validate_job(job_dir: Path, inputs: dict | None = None) -> list:
                 if not str(sec.get(key) or "").strip():
                     errors.append("invalid: TITLE.%s 为空" % key)
                 check_any_text(bid, key, sec.get(key))
+            lines = sec.get("title_lines")
+            if not isinstance(lines, list) or not lines:
+                errors.append("invalid: TITLE.title_lines 缺失或为空")
+            else:
+                for i, line in enumerate(lines):
+                    check_any_text(bid, "title_lines[%d]" % i, line)
             for item in sec.get("param_sources") or []:
                 check_any_text(bid, "param_sources",
                                str(item.get("value_text") or ""))
@@ -3430,16 +3725,8 @@ def validate_job(job_dir: Path, inputs: dict | None = None) -> list:
         else:
             errors.append("invalid: %s 类型未知：%r" % (bid, kind))
 
-    # AI 数字白名单
-    for bid, where, text in _iter_ai_texts(sections, report_type):
-        if not text.strip():
-            errors.append("invalid: AI 段 %s.%s 为空" % (bid, where))
-            continue
-        bad = check_ai_text_numbers(text, whitelist)
-        if bad:
-            errors.append("invalid: AI 段 %s.%s 含白名单外数字：%s"
-                          % (bid, where, "、".join(bad[:6]))
-                          + "（数字须来自 metrics.json/参数常量）")
+    # AI 段专属校验（数字白名单/展示精度/占位符/术语）
+    errors.extend(_ai_section_errors(sections, report_type, whitelist))
 
     # 图位与 figures/*.png 对应
     fig_dir = job_dir / "figures"
@@ -3494,13 +3781,16 @@ def _paragraphs_html(text) -> str:
 
 
 def _render_title(sec: dict) -> str:
+    lines = sec.get("title_lines")
+    if not isinstance(lines, list) or not lines:
+        lines = [sec.get("title")]
+    title_html = "<br>".join(_esc(x) for x in lines)
     parts = [
         '<header class="block report-title-block" data-block="TITLE">',
-        '<h1 class="doc-title">%s</h1>' % _esc(sec.get("title")),
+        '<h1 class="doc-title">%s</h1>' % title_html,
         '<p class="doc-subtitle">%s</p>' % _esc(sec.get("subtitle")),
         '<p class="doc-line">%s</p>' % _esc(sec.get("research")),
         '<p class="doc-line">%s</p>' % _esc(sec.get("control")),
-        '<p class="doc-line">%s</p>' % _esc(sec.get("meta_line")),
         '<div class="footnote param-sources"><b>参数来源：</b>',
     ]
     items = []
@@ -3580,8 +3870,8 @@ def _render_block(bid: str, sec: dict, table_no) -> str:
                             _esc(sec.get("title"))))
         if bid == "1.2":
             items = sec.get("items") or []
-            parts.append('<ol class="goal-list">' + "".join(
-                "<li>%s</li>" % _esc(x) for x in items) + "</ol>")
+            parts.append('<div class="goal-list">' + "".join(
+                _paragraphs_html(x) for x in items) + "</div>")
         else:
             for p in sec.get("paragraphs") or []:
                 parts.append(_paragraphs_html(p))
@@ -3876,19 +4166,70 @@ def build_job(job_dir, data_dir, *, mock_ai: bool = False) -> int:
         enter("ai", "AI 判断段（%s）" % ("mock" if mock_ai else "local-model"))
         if mock_ai:
             payload = _mock_aim_texts(report_type)
+            if report_type != "fusion":
+                for bid in ("TBL_2_3", "TBL_3_5", "4.3_1", "4.3_2"):
+                    payload.pop(bid, None)
+            _validate_ai_payload(payload, report_type)
+            _apply_ai_payload(sections, payload, report_type)
         else:
             digest = _metrics_digest(metrics, pctx, report_type)
             prompt = _build_ai_prompt(report_type, digest, pctx)
-            _append_log(job_dir, "ai", "提示词长度 %d 字符，调用本地模型"
-                        % len(prompt), data_dir=data_dir)
-            raw = call_ai_model(prompt, job_id=str(state.get("job_id") or "fusion"))
-            payload = _parse_ai_json(raw)
+            _append_log(job_dir, "ai",
+                        "提示词长度 %d 字符，调用本地模型（max_tokens=%d）"
+                        % (len(prompt), AI_MAX_TOKENS), data_dir=data_dir)
+            whitelist = _build_whitelist(metrics, inputs.get("params") or {})
+            payload = None
+            last_err = None
+            for attempt in range(1, AI_MAX_ATTEMPTS + 1):
+                attempt_prompt = prompt
+                if attempt > 1 and last_err:
+                    attempt_prompt = (
+                        prompt + "\n\n【上次输出未通过校验】\n"
+                        + last_err[:1200]
+                        + "\n请严格按白名单与展示精度重写：只引用 digest 中原值，"
+                          "不得自行计算、平均或折中任何数值（如不得由两个值写出"
+                          "「均接近 99.5%」）；只输出一个 JSON 对象，顶层键直接是块 ID，"
+                          "不要包裹在 blocks / schema_version / report_type 等外层对象中。")
+                try:
+                    raw = call_ai_model(
+                        attempt_prompt,
+                        job_id=str(state.get("job_id") or "fusion"))
+                    candidate = _parse_ai_json(raw)
+                    candidate = _normalize_ai_payload(candidate, report_type)
+                    if report_type != "fusion":
+                        for bid in ("TBL_2_3", "TBL_3_5", "4.3_1", "4.3_2"):
+                            candidate.pop(bid, None)
+                    _validate_ai_payload(candidate, report_type)
+                    trial = copy.deepcopy(sections)
+                    _apply_ai_payload(trial, candidate, report_type)
+                    ai_errs = _ai_section_errors(trial, report_type, whitelist)
+                    if ai_errs:
+                        raise BuildError(
+                            "AI 段校验失败：%s" % "；".join(ai_errs[:8]))
+                except BuildError as exc:
+                    last_err = str(exc)
+                    if attempt >= AI_MAX_ATTEMPTS:
+                        _append_log(
+                            job_dir, "ai",
+                            "第 %d 次输出校验失败：%s（已达最大重试次数）"
+                            % (attempt, last_err[:500]), data_dir=data_dir)
+                        raise
+                    _append_log(
+                        job_dir, "ai",
+                        "第 %d 次输出校验失败：%s，重试"
+                        % (attempt, last_err[:500]), data_dir=data_dir)
+                    continue
+                payload = candidate
+                if attempt > 1:
+                    _append_log(job_dir, "ai",
+                                "第 %d 次输出校验通过" % attempt,
+                                data_dir=data_dir)
+                break
+            if payload is None:
+                raise BuildError("AI 输出校验失败：%s"
+                                 % (last_err or "未知错误"))
             _validate_ai_payload(payload, report_type)
-        if report_type != "fusion":
-            for bid in ("TBL_2_3", "TBL_3_5", "4.3_1", "4.3_2"):
-                payload.pop(bid, None)
-        _validate_ai_payload(payload, report_type)
-        _apply_ai_payload(sections, payload, report_type)
+            _apply_ai_payload(sections, payload, report_type)
         _write_sections(job_dir, sections)
         # 重新读取写入后的 sections 与图元信息（以落盘文件为准）
         sections = _load_sections(job_dir)
