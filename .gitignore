@@ -60,6 +60,7 @@ config/console.key
 config/.mcp_token
 config/.console_write_token
 config/td.env
+config/donghua_sync.json
 config/.control_enabled
 config/.startstop_enabled
 _share_tmp/

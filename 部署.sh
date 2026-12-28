@@ -81,7 +81,7 @@ TEST_FIXTURES="$(ls tests/fixtures/*.xml tests/fixtures/*.json tests/fixtures/*.
 TEST_FIXTURES_214="$(find tests/fixtures/neware214 -type f 2>/dev/null | sort)"
 TEST_FIXTURES_DATA="$(find tests/fixtures/dev_data -type f 2>/dev/null | sort)"
 # config/ 以前从不部署。devices.json 不含密钥，但盒子没有它就只能看到老 8 路。
-CONFIG_FILES="$(ls config/devices.json 2>/dev/null)"
+CONFIG_FILES="$(ls config/devices.json config/donghua_sync.example.json 2>/dev/null)"
 MAPPING_FILES="$(find config/mappings -maxdepth 1 -name '*.json' -type f 2>/dev/null | sort)"
 STEP_LIBRARY_FILES="$(find config/step_library -type f 2>/dev/null | sort)"
 SCRIPTS="$(ls scripts/*.sh scripts/check_delivery.py 2>/dev/null)"
