@@ -62,6 +62,7 @@ import write_auth        # 写操作认证（fail-closed：独立 token + HMAC c
 import ui_ai
 from ui import layout as ui_layout
 import ui_analysis       # 数据分析工作台（正式页 /neware/analysis，套 v2 外壳）
+import ui_analysis_donghua  # 东华分析页（/neware/analysis/donghua + /data）
 import ui_start          # 启动实验任务页（/neware/grid/start，v2 外壳）
 from ui.css import DATA_CSS, DETAIL_CSS
 from ui.donghua_pages import (render_donghua, render_donghua_chat,
@@ -724,9 +725,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(f"看板页面缺失：{exc}".encode("utf-8"), 500,
                            "text/plain; charset=utf-8")
         elif path == "/neware/devices/dh":
-            from ui.pages import device_dh
-            self._send(device_dh.render(Path(self.data_dir),
-                                        bool(_donghua_json("/api/health"))))
+            # 设备→东华入口已移除；旧地址保留并重定向到数据集页。
+            self._redirect("/neware/datasets/donghua")
         elif path == "/neware/datasets/neware":
             from ui.pages import datasets_neware
             self._send(datasets_neware.render(Path(self.data_dir), self.share_dir,
@@ -737,9 +737,8 @@ class Handler(BaseHTTPRequestHandler):
             self._send(datasets_neware214.render(Path(self.data_dir), self.share_dir))
         elif path == "/neware/datasets/donghua":
             from ui.pages import datasets_donghua
-            cat = _donghua_json("/api/catalog")
-            ds = _donghua_json("/api/datasets") if cat else None
-            self._send(datasets_donghua.render(Path(self.data_dir), bool(cat), cat, ds))
+            self._send(datasets_donghua.render(Path(self.data_dir),
+                                               q.get("state", "")))
         elif path == "/ui-preview" and UI_PREVIEW_ENABLED:
             from ui.pages import preview as ui_preview
             self._send(ui_preview.render(Path(self.data_dir)))
@@ -750,6 +749,29 @@ class Handler(BaseHTTPRequestHandler):
             #   `ds` / `cmp` 都是 `channel|testid`（testid 不唯一，必须带通道）。
             self._send(ui_analysis.render_analysis(
                 self.data_dir, q.get("ds", ""), q.get("cmp", "")))
+        elif path == "/neware/analysis/donghua":
+            # 东华分析页：读本地 donghua_store，不依赖 8095。
+            self._send(ui_analysis_donghua.render(
+                Path(self.data_dir), q.get("exp", "")))
+        elif path == "/neware/analysis/donghua/data":
+            # 东华图数据 + 指标 JSON：错误也返回结构化 JSON，不抛 HTML 500。
+            try:
+                payload, code = ui_analysis_donghua.chart_data(
+                    Path(self.data_dir), q.get("exp", ""))
+            except Exception:  # noqa: BLE001
+                payload, code = {
+                    "ok": False,
+                    "experiment_id": q.get("exp", "") or None,
+                    "kind": None,
+                    "state": None,
+                    "error": "internal",
+                    "message": "分析数据生成失败，请稍后重试。",
+                    "meta": {},
+                    "metrics": {},
+                    "charts": [],
+                    "experiment": {},
+                }, 200
+            self._json(payload, code)
         elif path == "/neware/data":
             # 兼容入口：内容一字未动，外壳换成 v2（不再从导航链接过来）。
             self._send(render_home(self.data_dir, self.share_dir))
@@ -815,8 +837,8 @@ class Handler(BaseHTTPRequestHandler):
             jobs = _donghua_json("/api/jobs")
             self._send(render_donghua_reports(self.data_dir, self.share_dir, jobs))
         elif path == "/donghua":
-            # 东华工作台已由 v2 设备页 iframe 承载；旧入口只做重定向。
-            self._redirect("/neware/devices/dh")
+            # 旧东华入口保留，直接重定向到东华数据集页。
+            self._redirect("/neware/datasets/donghua")
         elif path == "/reports":
             self._redirect("/neware/reports")
         elif path.startswith("/assets/ui/"):
