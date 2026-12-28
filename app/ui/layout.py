@@ -31,6 +31,7 @@ NAV_TREE = [
     {"key": "reports", "label": "报告", "icon": "report", "children": [
         {"label": "新威", "href": "/neware/reports"},
         {"label": "东华", "href": "/neware/reports/donghua"},
+        {"label": "融合", "href": "/neware/reports/fusion"},
     ]},
 ]
 

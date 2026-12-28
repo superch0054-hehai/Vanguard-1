@@ -813,12 +813,55 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/neware/reports/new":
             from ui import report_new
             _inst = (q.get("instrument") or "").strip()
-            if _inst:
+            _mode = (q.get("mode") or "").strip().lower()
+            if _mode == "soh" or _inst in ("neware_bts_188", "neware_bts_214"):
+                # 旧入口保留：新威 8 通道 / 214 仍走旧设备页（214 给出不可用原因）。
                 self._send(report_new.render_device(
                     Path(self.data_dir), self.share_dir, _inst))
             else:
-                self._send(report_new.render_picker(
-                    Path(self.data_dir), self.share_dir))
+                # W3：无参 / instrument=donghua / 其它 → 1–2 设备槽位构建器
+                from ui.pages import fusion_report_page
+                self._send(fusion_report_page.render_builder(
+                    Path(self.data_dir), self.share_dir, q))
+        elif path == "/neware/reports/fusion":
+            from ui.pages import fusion_report_page
+            self._send(fusion_report_page.render_library(
+                Path(self.data_dir), self.share_dir))
+        elif path == "/neware/reports/fusion/job":
+            from ui.pages import fusion_report_page
+            self._send(fusion_report_page.render_job(
+                Path(self.data_dir), q.get("id", "")))
+        elif path == "/report/fusion/status":
+            import fusion_report
+            try:
+                _since = int(q.get("since") or 0)
+                if _since < 0:
+                    _since = 0
+            except (TypeError, ValueError):
+                _since = 0
+            try:
+                _payload = fusion_report.status(
+                    Path(self.data_dir), q.get("id", ""), _since)
+            except Exception as exc:  # noqa: BLE001 - 状态接口不 500
+                _payload = {"ok": False, "msg": "状态查询失败：%s" % exc}
+            self._json(_payload)
+        elif path == "/report/fusion/report":
+            import fusion_report
+            _dl = (q.get("dl") or "").strip().lower() in ("1", "true", "yes")
+            _res = fusion_report.serve_report(
+                Path(self.data_dir), q.get("id", ""), download=_dl)
+            if not _res.get("ok"):
+                self._send(
+                    page("没找到",
+                         "<h1>报告尚未生成或已删除</h1>"
+                         "<p><a href='/neware/reports/fusion'>返回报告库</a></p>"),
+                    404)
+            elif _dl:
+                self._download(_res["bytes"], _res.get("filename") or "report.html",
+                               _res.get("content_type") or "text/html; charset=utf-8")
+            else:
+                self._send(_res["bytes"], 200,
+                           _res.get("content_type") or "text/html; charset=utf-8")
         elif path == "/neware/reports":
             from ui.pages import reports as ui_reports
             self._send(ui_reports.render(Path(self.data_dir), self.share_dir))
@@ -943,6 +986,23 @@ class Handler(BaseHTTPRequestHandler):
         # ★ 批次 7：所有 POST（除明确豁免）最前统一写认证 —— 失败时不读/解析 body、
         #   不产生队列/文件/进程/模型副作用。
         if not self._write_allowed(u0.path):
+            return
+        # W3 报告层：融合/单设备报告任务 + 报告集草稿/保存（必须在统一写认证之后）
+        if u0.path == "/report/fusion/start":
+            import fusion_report
+            fusion_report.http_start(self)
+            return
+        if u0.path == "/report/fusion/cancel":
+            import fusion_report
+            fusion_report.http_cancel(self)
+            return
+        if u0.path == "/report-sets/draft":
+            import fusion_report
+            fusion_report.http_report_sets_draft(self)
+            return
+        if u0.path == "/report-sets/save":
+            import fusion_report
+            fusion_report.http_report_sets_save(self)
             return
         if u0.path == "/write/unlock":
             self._write_unlock()

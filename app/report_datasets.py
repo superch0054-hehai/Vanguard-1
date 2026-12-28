@@ -278,14 +278,39 @@ def device_cards(root: Path) -> list[dict[str, Any]]:
             "reason": reason,
             "href": f"/neware/reports/new?instrument={spec.instrument_id}",
         })
-    cards.append({
+    cards.append(_donghua_card(root))
+    return cards
+
+
+def _donghua_card(root: Path) -> dict[str, Any]:
+    """东华卡片：读取真实可用实验数（ready）；有数据即可进入新构建器。"""
+    ready = 0
+    try:
+        import donghua_store
+        rows = donghua_store.list_experiments(Path(root))
+    except Exception:  # noqa: BLE001 - 读不到时按空数据处理，页面不崩
+        rows = []
+    for row in rows:
+        if isinstance(row, dict) and str(row.get("status")) == "ready":
+            ready += 1
+    reason = ""
+    if ready <= 0:
+        reason = "还没有东华数据（可用实验为 0）"
+    else:
+        try:
+            import report_sets
+            sets = report_sets.list_sets(Path(root), "donghua_dh7006b")
+            if not any(isinstance(s, dict) and s.get("status") == "confirmed" for s in sets):
+                reason = "还没有已确认的东华报告组（可在生成页生成草稿并保存）"
+        except Exception:  # noqa: BLE001
+            pass
+    return {
         "instrument_id": "donghua",
         "label": "东华 DH7006B",
-        "description": "电化学表征数据（CV / EIS / LSV）",
-        "dataset_count": 0,
-        "supported": False,
-        "selectable": False,
-        "reason": "暂未接入统一报告生成",
-        "href": "",
-    })
-    return cards
+        "description": "电化学表征数据（CV / EIS / LSV）· 表征集报告",
+        "dataset_count": ready,
+        "supported": True,
+        "selectable": ready > 0,
+        "reason": reason,
+        "href": "/neware/reports/new?instrument=donghua",
+    }

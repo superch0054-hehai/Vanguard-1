@@ -1,0 +1,1 @@
+为「主要数据结论一览」表的 4 行输出「联合判断」（单设备为「综合判断」）单元格文本。输出 JSON 对象，键为 initial_interface、interface_impedance、kinetics_rate、high_voltage，值为字符串；只写判断，数字须来自白名单。

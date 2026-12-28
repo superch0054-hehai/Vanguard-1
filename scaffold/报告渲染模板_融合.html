@@ -1,0 +1,202 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light">
+<title>多源数据关联分析报告</title>
+<style>
+/* 式样 2.0 版式：A4；左右边距 3.17cm、上下 2.54cm；Times New Roman + 宋体；
+   正文 12pt；章节标题 14pt 加粗；主标题 16pt；表格 4 张；图 8 个图位。
+   不依赖外网/CDN/在线字体；图片使用相对路径 figures/NN_*.png。 */
+*{box-sizing:border-box}
+html{background:#E6E9EE}
+body{
+  margin:0;
+  color:#000;
+  font-family:"Times New Roman","SimSun","宋体",serif;
+  font-size:12pt;
+  line-height:1.5;
+  -webkit-print-color-adjust:exact;
+  print-color-adjust:exact;
+}
+.sheet{
+  width:21cm;
+  min-height:29.7cm;
+  margin:0 auto;
+  background:#fff;
+  padding:2.54cm 3.17cm;
+  box-shadow:0 6px 26px rgba(20,28,44,.16);
+}
+h1,h2,h3{font-family:"Times New Roman","SimSun","宋体",serif;color:#000;margin:0}
+h1.sec,h2.sec,h3.sec{
+  font-size:14pt;
+  font-weight:bold;
+  line-height:1.5;
+  margin:1.15em 0 .45em;
+  break-after:avoid;
+  page-break-after:avoid;
+}
+h1.sec.unnumbered{margin-top:1.3em}
+h1.sec:first-of-type{margin-top:0}
+h1.doc-title{
+  font-size:16pt;
+  font-weight:bold;
+  text-align:center;
+  line-height:1.5;
+  margin:0 0 .25em;
+}
+p{margin:0 0 .45em;text-indent:2em;text-align:justify;line-height:1.5}
+p.doc-subtitle{text-indent:0;text-align:center;font-size:12pt;margin:.1em 0 .35em}
+p.doc-line{text-indent:0;text-align:center;font-size:12pt;margin:.1em 0}
+p.table-cap{text-indent:0;text-align:center;font-size:10.5pt;font-weight:bold;margin:.4em 0 .3em}
+p.fig-footnote{
+  text-indent:0;
+  text-align:left;
+  font-size:9pt;
+  line-height:1.45;
+  color:#222;
+  margin:.3em 0 0;
+}
+div.footnote{
+  text-indent:0;
+  text-align:left;
+  font-size:9pt;
+  line-height:1.5;
+  color:#222;
+  margin:.55em 0 .2em;
+  padding:.35em .5em;
+  border-top:.5pt solid #999;
+  border-bottom:.5pt solid #999;
+}
+ol.goal-list{margin:.2em 0 .7em 2.2em;padding:0}
+ol.goal-list li{margin:.25em 0;text-align:justify;line-height:1.5}
+div.block{margin:0}
+div.ai-text p{margin-top:.4em}
+table.report-table{
+  width:100%;
+  border-collapse:collapse;
+  font-size:10.5pt;
+  line-height:1.45;
+  margin:.2em 0 .9em;
+  table-layout:fixed;
+  word-break:break-word;
+}
+table.report-table thead{display:table-header-group}
+table.report-table tr{break-inside:avoid;page-break-inside:avoid}
+table.report-table th,
+table.report-table td{
+  border:.5pt solid #000;
+  padding:.28em .35em;
+  vertical-align:top;
+  text-align:left;
+}
+table.report-table th{
+  font-weight:bold;
+  text-align:center;
+  background:#F2F2F2;
+}
+table.report-table td.c-l{font-weight:bold}
+div.table-block{margin:.2em 0 .8em}
+figure.report-figure{
+  margin:.65em 0 .8em;
+  text-align:center;
+  break-inside:avoid;
+  page-break-inside:avoid;
+}
+figure.report-figure img{
+  display:block;
+  max-width:100%;
+  height:auto;
+  margin:0 auto;
+}
+figure.report-figure figcaption{
+  font-size:10.5pt;
+  text-align:center;
+  margin-top:.3em;
+  line-height:1.45;
+}
+p.doc-foot{
+  text-indent:0;
+  text-align:center;
+  font-size:10pt;
+  color:#444;
+  margin:2em 0 0;
+}
+/* 打印：屏幕预览与打印版式一致；@page 负责页边距 */
+@page{size:A4 portrait;margin:2.54cm 3.17cm}
+@media print{
+  html,body{background:#fff}
+  .sheet{width:auto;min-height:0;margin:0;padding:0;box-shadow:none}
+  body{font-size:12pt}
+  h1.sec,h2.sec,h3.sec{break-after:avoid;page-break-after:avoid}
+  figure.report-figure,div.table-block,div.footnote{break-inside:avoid;page-break-inside:avoid}
+  table.report-table thead{display:table-header-group}
+  a{color:inherit;text-decoration:none}
+}
+@media(max-width:820px){
+  .sheet{width:auto;padding:20px 16px}
+}
+</style>
+</head>
+<body>
+<main class="sheet" id="doc">
+<!--BLOCK:TITLE-->
+
+<h1 class="sec unnumbered" id="sec-abstract">报告摘要</h1>
+<!--BLOCK:SUM1-->
+<!--BLOCK:SUM2-->
+<!--BLOCK:SUM3-->
+
+<h1 class="sec unnumbered" id="sec-main-table">主要数据结论一览</h1>
+<!--BLOCK:TBL_MAIN-->
+
+<h1 class="sec" id="sec-1">1　实验目的</h1>
+<!--BLOCK:1.1-->
+<!--BLOCK:1.2-->
+
+<h1 class="sec" id="sec-2">2　实验方法与数据匹配说明</h1>
+<!--BLOCK:2.1-->
+<!--BLOCK:2.2-->
+<!--BLOCK:TBL_2_3-->
+
+<h1 class="sec" id="sec-3">3　测试结果与多源数据分析</h1>
+<!--BLOCK:3.1-->
+<!--BLOCK:3.2-->
+<!--BLOCK:3.3-->
+<!--BLOCK:3.4-->
+<!--BLOCK:TBL_3_5-->
+
+<h1 class="sec" id="sec-4">4　综合结论与机制判断</h1>
+<h2 class="sec" id="sec-4-1">4.1　核心电化学性能结论</h2>
+<!--BLOCK:4.1_1-->
+<!--BLOCK:4.1_2-->
+<!--BLOCK:4.1_3-->
+<h2 class="sec" id="sec-4-2">4.2　电化学特性结论</h2>
+<!--BLOCK:4.2_1-->
+<!--BLOCK:4.2_2-->
+<!--BLOCK:4.2_3-->
+<!--BLOCK:4.2_4-->
+<!--BLOCK:4.3_1-->
+<!--BLOCK:4.3_2-->
+<h2 class="sec" id="sec-4-4">4.4　后续验证建议</h2>
+<!--BLOCK:4.4_1-->
+<!--BLOCK:4.4_2-->
+<!--BLOCK:4.4_3-->
+<!--BLOCK:4.4_4-->
+<!--BLOCK:4.4_5-->
+
+<h1 class="sec" id="sec-5">5　总结与展望</h1>
+<h2 class="sec" id="sec-5-1">5.1　电化学测试整体总结</h2>
+<!--BLOCK:5.1_1-->
+<!--BLOCK:5.1_2-->
+<h2 class="sec" id="sec-5-2">5.2　应用判断</h2>
+<!--BLOCK:5.2-->
+
+<h1 class="sec" id="sec-appendix">附录　数据来源与关键计算口径</h1>
+<!--BLOCK:TBL_APPX-->
+
+<p class="doc-foot">—— 报告完 ——</p>
+</main>
+</body>
+</html>

@@ -380,9 +380,10 @@ def main() -> int:
         rp_item = next(item for item in layout.NAV_TREE if item.get("key") == "reports")
         rp_hrefs = [child.get("href") for child in rp_item.get("children") or []]
         c.ok("/neware/reports/donghua" in rp_hrefs, "报告→东华仍在")
-        c.ok("/neware/reports/fusion" not in rp_hrefs
+        c.ok("/neware/reports/fusion" in rp_hrefs
+             and "/neware/reports" in rp_hrefs
              and "/neware/reports/donghua" in rp_hrefs,
-             "报告→东华仍在，且未添加报告→融合（A6 W3 段）")
+             "报告组含新威/东华/融合（A6 W3 段）")
         nav_html = layout.page(empty_dir, "导航检查", "<p>x</p>", "/neware").decode(
             "utf-8")
         c.ok('href="/neware/devices/dh"' not in nav_html,
@@ -416,13 +417,15 @@ def main() -> int:
              _sha256_bytes(main_html.encode("utf-8")))
         anchor = 'href="/neware/devices/bts214">新威 214（80 通道）</a>'
         search_next = '<a class="ui-search-item" href="/neware/datasets/neware"'
-        c.ok(anchor in neware_html and search_next in neware_html,
-             "③ 侧栏/搜索插入点存在，可还原改前整页")
-        restored = neware_html.replace(
+        fusion_nav = '<a class="ui-subitem" href="/neware/reports/fusion">融合</a>'
+        c.ok(anchor in neware_html and search_next in neware_html
+             and neware_html.count(fusion_nav) == 1,
+             "③ 侧栏/搜索插入点存在，且报告→融合新项唯一，可还原改前整页")
+        restored = neware_html.replace(fusion_nav, "", 1).replace(
             anchor, anchor + OLD_DEVICE_NAV, 1).replace(
             search_next, OLD_SEARCH_ITEM + search_next, 1)
         c.ok(_sha256_bytes(restored.encode("utf-8")) == NEWARE_FIXTURE_FULL_SHA256,
-             "③ 整页相对改前仅差设备→东华删除；还原后与基线逐字节一致",
+             "③ 整页相对改前仅差两处（设备→东华删除、报告→融合新增）；还原后与基线逐字节一致",
              _sha256_bytes(restored.encode("utf-8")))
         c.ok("/neware/devices/dh" not in neware_html
              and "设备 · 东华" not in neware_html,
