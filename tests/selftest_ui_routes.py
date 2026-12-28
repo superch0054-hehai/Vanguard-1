@@ -104,7 +104,8 @@ def main() -> int:
             ("/neware/devices/bts214", "60 ℃（单元 5–8）"),
             ("/neware/devices/bts214", "低温（单元 9–10）"),
             ("/neware/devices/bts214", "\"instrument\": \"neware_bts_214\""),
-            ("/neware/devices/dh", "东华 · 运行台"),
+            # 302 → /neware/datasets/donghua；跟随重定向后落到东华数据集页。
+            ("/neware/devices/dh", "数据集 · 东华"),
             ("/neware/datasets/neware", "全部数据集"),
             ("/neware/datasets/neware", "新威 8 通道"),
             ("/neware/datasets/neware214", "新威 214"),

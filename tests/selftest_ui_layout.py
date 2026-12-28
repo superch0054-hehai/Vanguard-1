@@ -44,8 +44,9 @@ def main() -> int:
           "任务列表为当前页")
     check(all(f'data-nav-group="{k}"' in page for k in ("devices", "datasets", "reports")),
           "设备、数据集、报告是可展开组")
-    check('href="/neware/devices/bts"' in page and 'href="/neware/devices/dh"' in page,
-          "设备组有新威/东华")
+    check('href="/neware/devices/bts"' in page and 'href="/neware/devices/bts214"' in page
+          and 'href="/neware/devices/dh"' not in page and "设备 · 东华" not in page,
+          "设备组有新威/新威 214，且无东华")
     check('href="/neware/datasets/neware"' in page and 'href="/neware/datasets/donghua"' in page,
           "数据集组有新威/东华")
     check('href="/neware/reports"' in page and 'href="/neware/reports/donghua"' in page,
