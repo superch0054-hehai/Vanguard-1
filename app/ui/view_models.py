@@ -364,7 +364,7 @@ def device_cards(root: Path, donghua=None) -> list[dict]:
         rows = snapshots(root, spec.instrument_id)
         running = sum(row.get("status") == "running" for row in rows)
         offline = sum(row.get("status") == "offline" for row in rows)
-        warn = sum(row.get("status") == "warn" for row in rows)
+        warn = sum(row.get("status") in ("warn", "error") for row in rows)
         if offline or warn:
             state, tone = "告警", "bad"
         elif running:

@@ -291,6 +291,12 @@ def main() -> int:
     import donghua_store
     original_list = donghua_store.list_experiments
     original_manifest = vm.manifest
+    summary = donghua_store._summary_item({"experiment_id": "dh-key", "types": ["EIS"],
+                                           "sample_id": "S-1", "barcode": "B-1",
+                                           "batch_id": "LOT-1"})
+    check(summary.get("sample_id") == "S-1" and summary.get("barcode") == "B-1"
+          and summary.get("batch_id") == "LOT-1",
+          "东华 manifest 摘要保留显式关联键供跨设备使用")
     linked_rec = {"channel": "27-188-10-1", "testid": "x", "sample_id": "S-1",
                   "collected_at": "2027-01-01T10:00:00", "upload_complete": True}
     donghua_store.list_experiments = lambda _root: [
