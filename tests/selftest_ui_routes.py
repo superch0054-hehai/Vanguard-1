@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -161,6 +162,26 @@ def main() -> int:
         check('data-route-prefill="1"' in prefill_body
               and "&lt;/textarea&gt;&lt;script&gt;alert(1)&lt;/script&gt;" in prefill_body,
               "真实 HTTP 路由把预填作为转义后的新会话草稿")
+
+        from ui.pages import reports_donghua
+        for label, online, jobs in (
+                ("无 jobs", True, []),
+                ("有 jobs", True, [{"id": "route-job", "status": "done",
+                                   "dataset_name": "route fixture"}])):
+            report_html = reports_donghua.render(root, online, jobs).decode("utf-8")
+            run_href = re.search(
+                r'<a\b[^>]*href="([^"]+)"[^>]*>.*?<span>去运行台</span>.*?</a>', report_html)
+            check(run_href is not None and run_href.group(1) == "/donghua/workbench",
+                  f"东华报告页（{label}）的去运行台 href 正确",
+                  run_href.group(1) if run_href else "未找到链接")
+            if run_href:
+                code, _h, workbench = get_full(base + run_href.group(1))
+                check(code == 200 and "东华 · 运行台" in workbench
+                      and ("donghua/workbench/frame" in workbench or "8095" in workbench),
+                      f"报告页（{label}）入口由实际 handler 返回运行台", str(code))
+        offline_html = reports_donghua.render(root, False, None).decode("utf-8")
+        check(offline_html.count('href="/donghua/workbench"') == 1,
+              "东华报告页离线态入口也指向运行台")
 
         ds_body = bodies.get("/neware/datasets/neware", "")
         check("分析 →" in ds_body and "/neware/analysis?ds=" in ds_body,

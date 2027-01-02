@@ -21,14 +21,14 @@ def _status(value) -> str:
 
 
 def render(root: Path, online: bool, jobs=None) -> bytes:
-    actions = c.btn("去运行台", "/neware/devices/dh", "primary")
+    actions = c.btn("去运行台", "/donghua/workbench", "primary")
     head = c.page_head("报告", "东华 · 表征报告任务，只读", actions)
     if not online:
         body = head + c.empty("东华服务未启动", "在盒子上启动 8095 后刷新本页。",
                               icon_name="report")
     elif not jobs:
         body = head + c.empty("还没有报告任务", "在东华运行台里生成一份表征报告。",
-                              c.btn("去运行台", "/neware/devices/dh"), "report")
+                              c.btn("去运行台", "/donghua/workbench"), "report")
     else:
         rows = []
         for job in jobs:
