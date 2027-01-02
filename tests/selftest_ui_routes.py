@@ -88,7 +88,7 @@ def main() -> int:
             ("/", "实验室总览"),      # 平台首页 → /today
             ("/today", "实验室总览"),
             ("/today", "today-question"),
-            ("/today", "最近数据集"),
+            ("/today", "最近样品"),
             ("/today", "新威 214"),
             ("/neware", "智能问答"),
             ("/neware", "快捷操作"),
@@ -145,8 +145,18 @@ def main() -> int:
         check('id="qa-head"' in shell and 'id="qa-empty"' in shell
               and 'id="aictx"' in shell,
               "任务页有标题/空态/上下文环壳")
-        check("NCM811 11-05" not in bodies.get("/today", ""),
+        today_body = bodies.get("/today", "")
+        check("NCM811 11-05" not in today_body,
               "工作台没有原型假实验名")
+        check(today_body.count('class="device-card') == 4
+              and 'aria-disabled="true"' in today_body
+              and all(label in today_body for label in ("最近样品", "待处理异常", "快捷操作")),
+              "真实 HTTP 总览含四设备/禁用状态/最近样品/异常/快捷操作")
+        prefill_body = bodies.get(
+            "/neware/ai?q=%3C%2Ftextarea%3E%3Cscript%3Ealert(1)%3C%2Fscript%3E", "")
+        check('data-route-prefill="1"' in prefill_body
+              and "&lt;/textarea&gt;&lt;script&gt;alert(1)&lt;/script&gt;" in prefill_body,
+              "真实 HTTP 路由把预填作为转义后的新会话草稿")
 
         ds_body = bodies.get("/neware/datasets/neware", "")
         check("分析 →" in ds_body and "/neware/analysis?ds=" in ds_body,

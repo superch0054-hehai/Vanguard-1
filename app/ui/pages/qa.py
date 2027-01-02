@@ -35,7 +35,7 @@ def render(root: Path, share_dir=None, initial_question: str = "") -> bytes:
              + "</div>")
 
     body = f"""
-<div class="qa-page new" id="qa-page">
+<div class="qa-page new" id="qa-page" data-route-prefill="{"1" if initial_question else "0"}">
   <div class="qa-head" id="qa-head" hidden></div>
   <div class="qa-msgs" id="aimsg"></div>
   <div class="qa-new-empty" id="qa-empty">

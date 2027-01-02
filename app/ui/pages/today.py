@@ -52,6 +52,14 @@ TODAY_CSS = """
 .today-ask{display:flex;align-items:center;gap:10px;margin:0 0 18px;padding:12px 14px;
   border:1px solid var(--line);border-radius:12px;background:var(--surface);box-shadow:var(--shadow-sm)}
 .today-ask label{flex:none;color:var(--ink);font-size:13px;font-weight:600}
+.today-actions{display:flex;flex-wrap:wrap;gap:9px}
+.today-devices{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}
+.today-devices .device-card{min-width:0}
+.today-devices .device-stat{grid-column:2/4}
+.today-devices .device-card.disabled{opacity:.55;cursor:not-allowed}
+.today-alerts .q-row{border-bottom:1px solid var(--line)}
+@media(max-width:980px){.today-devices{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:560px){.today-devices{grid-template-columns:1fr}}
 .today-ask input{flex:1;min-width:0;height:38px;padding:0 12px;border:1px solid var(--line-2);
   border-radius:8px;background:var(--surface-2);color:var(--fg);font:inherit}
 .today-ask input:focus{outline:3px solid color-mix(in srgb,var(--brand) 18%,transparent);border-color:var(--brand)}
@@ -86,42 +94,40 @@ def render(root: Path, share_dir=None, donghua=None) -> bytes:
 
     if data["recent"]:
         rows = "".join(_row(rec) for rec in data["recent"])
-        recent = c.table(["数据集", "通道", "状态", "圈数", "保持率", "采集时间"], rows)
+        recent = c.table(["样品 / 数据集", "通道", "状态", "圈数", "保持率", "采集时间"], rows)
     else:
-        recent = c.empty("还没有数据集", "采集器写入第一条 manifest 后，这里会出现。",
-                         action=c.btn("看采集说明", "/neware/datasets/neware"), icon_name="folder")
+        recent = c.empty("还没有样品数据", "采集器写入第一条 manifest 后，这里会出现。",
+                         action=c.btn("查看数据集", "/neware/datasets/neware"), icon_name="folder")
 
-    bts_meta = f'{data["running"]} 运行 · {data["offline"]} 离线'
-    dh_online = bool(d.get("online"))
-    dh_meta = (f'{int(d.get("roots") or 0)} 个实验目录' if dh_online else "服务未启动")
-    live214 = vm.snapshots(root, "neware_bts_214")
-    if live214:
-        run214 = sum(row.get("status") == "running" for row in live214)
-        offline214 = sum(row.get("status") == "offline" for row in live214)
-        bts214_meta = f'{run214} 运行 · {offline214} 离线'
+    device_cards = []
+    for device in data.get("devices") or []:
+        if device.get("enabled"):
+            device_cards.append(
+                f'<a class="device-card" href="{c.esc(device["href"])}">'
+                f'<span class="device-ico">{c.icon("device", 18)}</span>'
+                f'<span><span class="device-name">{c.esc(device["name"])}</span>'
+                f'<span class="device-meta">{c.esc(device["kind"])}</span></span>'
+                f'<span class="device-stat">{c.esc(device["stat"])}</span>'
+                f'<span class="arrow">{c.icon("chevron", 14)}</span></a>')
+        else:
+            device_cards.append(
+                f'<div class="device-card disabled" aria-disabled="true">'
+                f'<span class="device-ico">{c.icon("device", 18)}</span>'
+                f'<span><span class="device-name">{c.esc(device["name"])}</span>'
+                f'<span class="device-meta">{c.esc(device["kind"])}</span></span>'
+                f'<span class="device-stat">{c.esc(device["stat"])}</span></div>')
+    devices = '<div class="today-devices">' + "".join(device_cards) + '</div>'
+
+    if data.get("alerts"):
+        alert_rows = "".join(
+            f'<div class="q-row"><span class="q-dot {c.esc(item["tone"])}" aria-hidden="true"></span>'
+            f'<div><div class="q-title">{c.esc(item["title"])}</div>'
+            f'<div class="q-meta">{c.esc(item["meta"])}</div></div>'
+            f'<a class="q-act" href="{c.esc(item["href"])}">{c.esc(item["action"])}</a></div>'
+            for item in data["alerts"])
+        exceptions = '<div class="queue today-alerts">' + alert_rows + '</div>'
     else:
-        bts214_meta = "暂无实时快照"
-    devices = f"""
-<div class="today-devices">
-  <a class="device-card" href="/neware/devices/bts">
-    <span class="device-ico">{c.icon("device", 18)}</span>
-    <span><span class="device-name">BTS 测试柜</span><span class="device-meta">八通道循环测试</span></span>
-    <span class="device-stat">{c.esc(bts_meta)}</span>
-    <span class="arrow">{c.icon("chevron", 14)}</span>
-  </a>
-  <a class="device-card" href="/neware/devices/bts214">
-    <span class="device-ico">{c.icon("device", 18)}</span>
-    <span><span class="device-name">新威 214</span><span class="device-meta">80 通道 · 高低温分区</span></span>
-    <span class="device-stat">{c.esc(bts214_meta)}</span>
-    <span class="arrow">{c.icon("chevron", 14)}</span>
-  </a>
-  <a class="device-card" href="/neware/datasets/donghua">
-    <span class="device-ico">{c.icon("flask", 18)}</span>
-    <span><span class="device-name">东华 DH7006B</span><span class="device-meta">电化学表征</span></span>
-    <span class="device-stat">{c.esc(dh_meta)}</span>
-    <span class="arrow">{c.icon("chevron", 14)}</span>
-  </a>
-</div>"""
+        exceptions = c.empty("没有设备异常", "当前快照没有报告离线或暂停通道。", icon_name="check")
 
     body = f"""
 {c.page_head("实验室总览", "设备状态、待处理事项和最近数据集", actions)}
@@ -131,17 +137,29 @@ def render(root: Path, share_dir=None, donghua=None) -> bytes:
          placeholder="例如：现在有哪些真实数据集可以分析？">
   <button class="btn primary" type="submit">继续提问</button>
 </form>
+<section class="block today-quick">
+  <div class="section-head"><h2>快捷操作</h2></div>
+  <div class="today-actions">{c.btn("智能问答", "/neware/ai", "primary")}
+    {c.btn("工步设计", "/neware/steps")}
+    {c.btn("生成报告", "/neware/reports/new")}
+    {c.btn("报告库", "/neware/reports")}
+  </div>
+</section>
 {metrics}
 <section class="block">
-  <div class="section-head"><h2>设备</h2><span class="count">3 类</span></div>
+  <div class="section-head"><h2>设备状态</h2><span class="count">{len(data.get("devices") or [])} 台</span></div>
   {devices}
+</section>
+<section class="block">
+  <div class="section-head"><h2>待处理异常</h2><span class="count">{len(data.get("alerts") or [])} 项</span></div>
+  {exceptions}
 </section>
 <section class="block">
   <div class="section-head"><h2>需要你处理</h2><span class="count">{len(data["items"])} 件</span></div>
   {queue}
 </section>
 <section class="block">
-  <div class="section-head"><h2>最近数据集</h2>
+  <div class="section-head"><h2>最近样品</h2>
     <div class="section-tail"><span class="count">最近 {len(data["recent"])} 条</span>
       <a class="btn ghost" href="/neware/datasets/neware">全部</a></div>
   </div>

@@ -571,6 +571,13 @@ def test_home() -> int:
     # ★ 任务列表改版（2/5）：左侧任务列表迁到任务页 #rail-list（旧 #aisessions 已下线）
     from ui.pages import qa as ui_qa
     qa_shell = ui_qa.render(DATA, SHARE).decode("utf-8")
+    dangerous_prefill = "</textarea><script>window.pwned=1</script>&+问题"
+    qa_prefilled = ui_qa.render(DATA, SHARE, initial_question=dangerous_prefill).decode("utf-8")
+    c.ok('data-route-prefill="0"' in qa_shell
+         and 'data-route-prefill="1"' in qa_prefilled
+         and "&lt;/textarea&gt;&lt;script&gt;window.pwned=1&lt;/script&gt;&amp;+问题" in qa_prefilled
+         and dangerous_prefill not in qa_prefilled,
+         "★ HTML 将路由预填安全放入 textarea，且脚本中不含原始用户内容", "")
     for _eid in ("rail-list", "rail-search", "rail-new"):
         c.ok(f'id="{_eid}"' in qa_shell, f"★ 任务页左栏任务组元素 #{_eid} 在", "")
     c.ok('id="qa-page"' in qa_shell and 'class="qa-page new"' in qa_shell
@@ -3327,6 +3334,7 @@ function boot(frames, opts) {
     const el = {
       id: id || '', tagName: 'DIV', children: [], className: '', style: {},
       scrollHeight: 0, scrollTop: 0,       /* 输入框自适应高度 / 会话区滚动用 */
+      scrollIntoView: (options) => { scrolls.push({ id: id || '', options: options || {} }); },
       appendChild: (c) => { try { c.parentNode = el; } catch (e) {}
                             el.children.push(c); return c; },
       _attrs: {},
@@ -3371,7 +3379,8 @@ function boot(frames, opts) {
   }
   const box0 = makeEl('aimsg'); els.aimsg = box0;
   els.aimsg.scrollHeight = 900;
-  els.aigq = makeEl('aigq'); els.aigq.value = '10-2 的容量保持率是多少';
+  els.aigq = makeEl('aigq'); els.aigq.value = Object.prototype.hasOwnProperty.call(bootOpts, 'prefill')
+    ? bootOpts.prefill : '10-2 的容量保持率是多少';
   els.aiquick = makeEl('aiquick');
   els.aiconfirm = makeEl('aiconfirm');   /* 待确认条（服务端渲染的空壳） */      /* 服务端渲染的"快捷操作"整块（聊天时收起） */
   els.aisend = makeEl('aisend');
@@ -3379,6 +3388,8 @@ function boot(frames, opts) {
   els.aictx = makeEl('aictx'); els.aictx.hidden = true;   /* P2 批 2：上下文环空壳 */
   /* ---- 任务列表改版 2/5：两态容器 + 左栏任务列表（与 qa.py 的 body 同形） ---- */
   els['qa-page'] = makeEl('qa-page'); els['qa-page'].className = 'qa-page new';
+  els['qa-page'].setAttribute('data-route-prefill',
+    Object.prototype.hasOwnProperty.call(bootOpts, 'prefill') ? '1' : '0');
   els['qa-head'] = makeEl('qa-head'); els['qa-head'].hidden = true;
   els['qa-empty'] = makeEl('qa-empty');
   els['rail-list'] = makeEl('rail-list');
@@ -3396,6 +3407,7 @@ function boot(frames, opts) {
   els.aireccancel = makeEl('aireccancel');
   const store = {};
   const win = {
+    location: { search: bootOpts.search || '' },
     localStorage: {
       getItem: (k) => (k in store ? store[k] : null),
       setItem: (k, v) => { store[k] = String(v); },
@@ -3419,7 +3431,7 @@ function boot(frames, opts) {
                   const root = m ? els[m[1]] : null;
                   return root ? root.querySelectorAll(m[2]) : [];
                 } };
-  const asks = [], posts = [], timers = [], session_urls = [], fallbacks = [];
+  const asks = [], posts = [], timers = [], session_urls = [], message_urls = [], fallbacks = [], scrolls = [];
   /* ★ P2 批 2：两轮提问要能喂**不同的** SSE 帧；不传 secondFrames 时每问都用同一组。 */
   const askFrames = [frames];
   if (opts.secondFrames) askFrames.push(opts.secondFrames);
@@ -3444,6 +3456,7 @@ function boot(frames, opts) {
     }
     /* P2 / 任务列表改版：会话列表 —— 默认 2 条（最近/更早各一条），可由 opts.sessions 覆盖 */
     if (u.indexOf('/ai/sessions/messages?') === 0) {
+      message_urls.push(u);
       return thenable({ ok: true, status: 200, json: () => ({ ok: true,
         messages: bootOpts.messages || [
           { type: 'msg', role: 'user', text: '旧问题', ts: '2026-12-09T10:00:00.000001' },
@@ -3460,9 +3473,14 @@ function boot(frames, opts) {
             created_at: '2000-01-01T00:00:00', updated_at: '2000-01-01T00:00:00' },
         ] }) });
     }
-    if (u.indexOf('/ai/sessions/rename') === 0 || u.indexOf('/ai/sessions/delete') === 0) {
+    if (u.indexOf('/ai/sessions/rename') === 0 || u.indexOf('/ai/sessions/delete') === 0
+        || u.indexOf('/ai/report-approve') === 0 || u.indexOf('/ai/report-reject') === 0) {
       posts.push({ url: u, body: opts.body ? String(opts.body) : '' });
       return thenable({ ok: true, status: 200, json: () => ({ ok: true }) });
+    }
+    if (u.indexOf('/ai/pending') === 0) {
+      return thenable({ ok: true, status: 200, json: () => ({
+        pending: bootOpts.pending || {}, running: !!bootOpts.pendingRunning }) });
     }
     /* 退回规则后端那条路（本组用例不该走到它；走到了这里返回一句话，别让桩炸） */
     if (u.indexOf('/ai/chat?') === 0) fallbacks.push(u);
@@ -3481,8 +3499,8 @@ function boot(frames, opts) {
   vm.runInContext(SRC, ctx, { filename: 'home_js_under_test.js' });
   /* ctx 也交出去：桩里要能直接调页面上的函数（如 aiNewChat） */
   return { els: els, marks: marks, qmarks: qmarks, smarks: smarks, ctx: ctx, asks: asks,
-           posts: posts, timers: timers, session_urls: session_urls, fallbacks: fallbacks, doc: doc,
-           ask: () => ctx.aiAsk() };
+           posts: posts, timers: timers, session_urls: session_urls, message_urls: message_urls,
+           scrolls: scrolls, fallbacks: fallbacks, doc: doc, ask: () => ctx.aiAsk() };
 }
 
 const ev = (name, obj) => 'event: ' + name + '\ndata: ' + JSON.stringify(obj) + '\n\n';
@@ -3611,6 +3629,25 @@ const out = {};
     row_cur: rows.map((r) => { const b = r.querySelector('.rail-task-main'); return b ? b.getAttribute('aria-current') : null; }),
     on: rows.map((r) => String(r.className || '').indexOf('on') >= 0),
   };
+}
+{ /* ⑧' 路由预填：有/无历史都留在新会话草稿，不自动发送、不回放错会话 */
+  const danger = '</textarea><script>window.pwned=1</script>&+问题';
+  const empty = boot([], { sessions: [], prefill: danger });
+  out.prefill_empty = { cls: empty.els['qa-page'].className, boot: empty.ctx.AI_BOOT, sid: empty.ctx.aiSid(),
+    value: empty.els.aigq.value, asks: empty.asks.slice(), messages: empty.message_urls.slice() };
+  empty.ask();
+  out.prefill_empty_sent = { url: empty.asks[0] || '', sid: empty.ctx.aiSid() };
+  const history = boot([], { prefill: '带历史时也开新会话', search: '?pending=1',
+    pending: { ds_a: 'neware_bts_188:27-188-10-1:247',
+      ds_b: 'neware_bts_188:27-188-10-2:244',
+      ds_c: 'neware_bts_188:27-188-10-3:265',
+      ds_d: 'neware_bts_188:27-188-10-4:266' } });
+  out.prefill_history = { cls: history.els['qa-page'].className, boot: history.ctx.AI_BOOT, sid: history.ctx.aiSid(),
+    value: history.els.aigq.value, asks: history.asks.slice(), messages: history.message_urls.slice(),
+    pending_visible: !history.els.aiconfirm.hidden, scrolls: history.scrolls.slice() };
+  const go = history.els.aicgo;
+  if (go && go.onclick) go.onclick();
+  out.prefill_history_confirm = history.posts.map((x) => x.url);
 }
 { /* ⑨' 四组日期标签：今天/昨天/近 7 天/更早（按本地日界造 4 条，避开午夜边界） */
   const d0 = new Date(); d0.setHours(0, 0, 0, 0);
@@ -4015,6 +4052,28 @@ def test_home_js_ask_behaviour() -> int:
     c.ok(o["quick_after_new"] == "" and o["msg_after_new"] == "",
          "★ 「开始新对话」把卡片放回来、清掉上一轮回答（回到空状态）",
          "quick=%r msg=%r" % (o["quick_after_new"], o["msg_after_new"]))
+
+    _pe = o.get("prefill_empty", {})
+    c.ok(_pe.get("cls") == "qa-page new" and _pe.get("boot") is False and _pe.get("sid") is None
+         and _pe.get("value") == "</textarea><script>window.pwned=1</script>&+问题"
+         and _pe.get("asks") == [] and _pe.get("messages") == [],
+         "★★ 无历史会话初始化保留原样预填草稿，未自动发送或回放",
+         json.dumps(_pe, ensure_ascii=False))
+    _pes = o.get("prefill_empty_sent", {})
+    c.ok("q=" + __import__("urllib.parse").parse.quote("</textarea><script>window.pwned=1</script>&+问题", safe="")
+         in _pes.get("url", "") and "&sid=" not in _pes.get("url", ""),
+         "★ 用户手动发送预填问题时走新会话且编码安全", json.dumps(_pes, ensure_ascii=False))
+    _ph = o.get("prefill_history", {})
+    c.ok(_ph.get("cls") == "qa-page new" and _ph.get("boot") is False and _ph.get("sid") is None
+         and _ph.get("value") == "带历史时也开新会话" and _ph.get("messages") == []
+         and _ph.get("asks") == [],
+         "★★ 有历史会话时不自动打开/回放旧会话，草稿不串入历史 sid",
+         json.dumps(_ph, ensure_ascii=False))
+    c.ok(_ph.get("pending_visible") is True and len(_ph.get("scrolls") or []) == 1
+         and o.get("prefill_history_confirm") == ["/ai/report-approve"],
+         "★ pending=1 初始化立即定位待确认报告；确认动作仍需用户点击",
+         json.dumps({"pending": _ph.get("pending_visible"), "scrolls": _ph.get("scrolls"),
+                     "posts": o.get("prefill_history_confirm")}, ensure_ascii=False))
 
     # ---- 任务列表改版 2/5：自动最近会话 / 两态 / 四组 / 回放 / 改名删除 ----
     _br = o["boot_recent"]

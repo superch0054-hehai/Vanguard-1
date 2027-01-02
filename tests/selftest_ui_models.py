@@ -13,6 +13,7 @@ from pathlib import Path
 from _bootstrap import TMP  # noqa: E402
 
 from ui import view_models as vm  # noqa: E402
+from ui.pages import today as today_page  # noqa: E402
 
 FAILS: list[str] = []
 COUNT = 0
@@ -93,11 +94,32 @@ def main() -> int:
     check(today["running"] == 2, "运行通道数量")
     check(today["offline"] >= 1, "离线通道计入")
     titles = [i["title"] for i in today["items"]]
-    check(any("离线" in t for t in titles), "今天队列有离线项")
+    check(any("离线" in item["title"] for item in today["alerts"]),
+          "设备快照异常单独进入异常区")
     check(any("正在采集" in t for t in titles), "今天队列有正在采集项")
-    check(today["recent"][0]["testid"] == "2", "最近数据集按时间倒序")
+    check(today["recent"][0]["testid"] == "2", "最近样品按真实采集时间倒序")
     check(today["latest_report"] and "正式" not in today["latest_report"]["name"],
           "报告列表可读")
+    check(len(today["devices"]) == 4 and not today["devices"][-1]["enabled"]
+          and today["devices"][-1]["stat"] == "暂不可用",
+          "四个设备卡来自注册表/健康状态，未接入设备明确禁用")
+    page = today_page.render(root, share, {"online": True, "roots": 2}).decode("utf-8")
+    check(page.count('class="device-card') == 4 and 'aria-disabled="true"' in page
+          and "最近样品" in page and "待处理异常" in page and "快捷操作" in page,
+          "总览渲染真实快照、最近样品、异常区、四设备与快捷操作")
+    check('href="/neware/ai"' in page and 'href="/neware/steps"' in page
+          and 'href="/neware/reports/new"' in page,
+          "工作台快捷入口直达独立问答/工步/报告页")
+    import mcp_actions
+    original_pending = mcp_actions.read_pending
+    try:
+        mcp_actions.read_pending = lambda _root: {"ds_a": "a", "ds_b": "b"}
+        pending_today = vm.today(root, share)
+    finally:
+        mcp_actions.read_pending = original_pending
+    pending_item = next((x for x in pending_today["items"] if "待确认" in x["title"]), {})
+    check(pending_item.get("href") == "/neware/ai?pending=1",
+          "待确认报告入口携带 pending 定位上下文", str(pending_item))
 
     reps = vm.reports(root, share)
     check(len(reps) == 1 and reps[0]["link"] == "/report/file?a=10-1&b=10-2",

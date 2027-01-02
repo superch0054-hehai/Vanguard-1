@@ -309,6 +309,39 @@ def derive_experiments(root: Path) -> list[dict]:
     return result
 
 
+
+def device_cards(root: Path, donghua=None) -> list[dict]:
+    """主页设备卡只汇总已登记设备的实时快照与东华健康接口。"""
+    cards = []
+    try:
+        import instruments
+        import paths
+        specs = instruments.load_registry(Path(paths.CONFIG_DIR) / "devices.json")
+    except Exception:
+        specs = []
+    hrefs = {
+        "neware_bts_188": "/neware/devices/bts",
+        "neware_bts_214": "/neware/devices/bts214",
+    }
+    for spec in specs:
+        if spec.instrument_id not in hrefs:
+            continue
+        rows = snapshots(root, spec.instrument_id)
+        running = sum(row.get("status") == "running" for row in rows)
+        offline = sum(row.get("status") == "offline" for row in rows)
+        stat = (f"{running} 运行 · {offline} 离线" if rows else "暂无实时快照")
+        cards.append({"name": spec.label, "kind": "新威", "href": hrefs[spec.instrument_id],
+                      "stat": stat, "enabled": True})
+    dh = donghua if isinstance(donghua, dict) else {}
+    online = bool(dh.get("online"))
+    dh_stat = (f"{int(dh.get('roots') or 0)} 个实验目录" if online else "服务未启动")
+    cards.append({"name": "东华 DH7006B", "kind": "电化学表征",
+                  "href": "/neware/devices/dh", "stat": dh_stat, "enabled": True})
+    # 原型中的超声检测仪没有平台注册或数据接口，明确显示未接入并禁用。
+    cards.append({"name": "超声检测仪", "kind": "未接入数据服务",
+                  "href": "", "stat": "暂不可用", "enabled": False})
+    return cards
+
 def today(root: Path, share_dir=None, donghua=None) -> dict:
     """今天页需要的全部真实数据。"""
     snaps = snapshots(root)
@@ -318,34 +351,44 @@ def today(root: Path, share_dir=None, donghua=None) -> dict:
 
     offline = [s for s in snaps if s.get("status") == "offline"]
     running = [s for s in snaps if s.get("status") == "running"]
-    if len(offline) == len(LIVE_CHANNELS) and LIVE_CHANNELS:
-        msg = (offline[0].get("message") if offline else "采集器还没有发布实时快照") or "快照不可用"
-        items.append({
-            "tone": "bad",
-            "title": "8 路通道快照已过期" if "过期" in msg else "8 路通道没有实时快照",
-            "meta": msg,
-            "href": "/neware/devices/bts",
-            "action": "去设备",
-        })
-    else:
-        for s in offline[:3]:
-            items.append({
-                "tone": "bad",
-                "title": short_channel(str(s.get("channel") or "")) + " 离线",
-                "meta": s.get("message") or "快照已过期",
-                "href": "/neware/devices/bts",
-                "action": "去设备",
-            })
-        for s in snaps:
-            if s.get("status") == "warn" and str(s.get("deviceStatus") or "").lower() in (
+    alerts: list[dict] = []
+    try:
+        import instruments
+        import paths
+        registry = instruments.load_registry(Path(paths.CONFIG_DIR) / "devices.json")
+        expected_channels = {spec.instrument_id: len(spec.channels) for spec in registry}
+    except Exception:
+        expected_channels = {"neware_bts_188": len(LIVE_CHANNELS)}
+    for instrument_id, label, href in (
+            ("neware_bts_188", "常温测试柜", "/neware/devices/bts"),
+            ("neware_bts_214", "高低温测试柜", "/neware/devices/bts214")):
+        device_rows = [s for s in snaps
+                       if instrument_id_of({"channel": s.get("channel"),
+                                            "instrument_id": s.get("instrument_id"),
+                                            "devid": s.get("devid")}) == instrument_id]
+        down = [s for s in device_rows if s.get("status") == "offline"]
+        expected = expected_channels.get(instrument_id, 0)
+        if expected and len(down) >= expected:
+            msg = (down[0].get("message") or "快照不可用") if down else "快照不可用"
+            alert = {"tone": "bad", "title": label + ("快照已过期" if "过期" in msg
+                     else "没有实时快照"), "meta": msg, "href": href,
+                     "action": "查看设备"}
+            alerts.append(alert)
+            continue
+        for snap in down[:3]:
+            alert = {"tone": "bad",
+                     "title": short_channel(str(snap.get("channel") or "")) + " 离线",
+                     "meta": snap.get("message") or "快照已过期", "href": href,
+                     "action": "查看设备"}
+            alerts.append(alert)
+        for snap in device_rows:
+            if snap.get("status") == "warn" and str(snap.get("deviceStatus") or "").lower() in (
                     "pause", "waitstart", "synctrl", "ligth"):
-                items.append({
-                    "tone": "warn",
-                    "title": short_channel(str(s.get("channel") or "")) + " 暂停",
-                    "meta": "测试号 " + str(s.get("testId") or "—"),
-                    "href": "/neware/devices/bts",
-                    "action": "去设备",
-                })
+                alert = {"tone": "warn",
+                         "title": short_channel(str(snap.get("channel") or "")) + " 暂停",
+                         "meta": "测试号 " + str(snap.get("testId") or "—"),
+                         "href": href, "action": "查看设备"}
+                alerts.append(alert)
 
     try:
         report_state = _reports().report_state(Path(root))
@@ -370,7 +413,7 @@ def today(root: Path, share_dir=None, donghua=None) -> dict:
             "tone": "info",
             "title": "有报告请求待确认",
             "meta": "确认后才开始生成",
-            "href": "/neware/ai",
+            "href": "/neware/ai?pending=1",
             "action": "去问答",
         })
 
@@ -403,6 +446,8 @@ def today(root: Path, share_dir=None, donghua=None) -> dict:
         "reports": len(report_items),
         "latest_report": report_items[0] if report_items else None,
         "items": unique[:6],
+        "alerts": alerts[:6],
+        "devices": device_cards(root, donghua),
         "recent": recent,
         "status": st,
         "donghua": donghua or {},
