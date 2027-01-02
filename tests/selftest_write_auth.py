@@ -444,8 +444,9 @@ def test_ui_links(c: Checker) -> None:
     root.mkdir(exist_ok=True)
     page = ui_layout.page(root, "测试页", "<p>x</p>", "/neware").decode("utf-8")
     c.ok('href="/write"' in page, "★ ui/layout.py 顶栏包含 /write 链接")
-    c.ok('href="/neware"' in page and 'href="/neware/reports"' in page,
-         "既有导航链接仍在")
+    c.ok('href="/today"' in page and 'href="/neware/ai"' in page
+         and 'href="/neware/reports"' in page,
+         "工作台、智能问答和既有报告入口仍在")
     try:
         tb = ui_shell.top_bar(root, "/neware")
         c.ok("/write" in tb, "★ ui/shell.py topbar 包含 /write 链接")

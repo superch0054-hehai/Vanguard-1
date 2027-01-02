@@ -649,6 +649,6 @@ def render_ai_run(root: Path, share_dir, query: dict) -> bytes:
         f"<button type='button' class='aijump' id='aijump' onclick='aiJump()'>↓ 回到最新</button>"
         f"<script>var AIMODS = {_aimods_json()};{run_js()}</script>")
     from ui import layout as ui_layout
-    return ui_layout.page(root, "电芯 SOH 分析进度", body, "/neware",
+    return ui_layout.page(root, "电芯 SOH 分析进度", body, "/neware/ai",
                           extra_css=RUN_CSS)
 

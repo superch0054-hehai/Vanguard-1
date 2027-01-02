@@ -13,6 +13,7 @@ from pathlib import Path
 from _bootstrap import TMP  # noqa: E402
 
 from ui import view_models as vm  # noqa: E402
+from ui.pages import today as today_page  # noqa: E402
 
 FAILS: list[str] = []
 COUNT = 0
@@ -92,12 +93,197 @@ def main() -> int:
     check(today["datasets"] == 3, "数据集数量")
     check(today["running"] == 2, "运行通道数量")
     check(today["offline"] >= 1, "离线通道计入")
+    check(today["channels"] == 88, "总览通道总数覆盖已注册的 188 与 214")
     titles = [i["title"] for i in today["items"]]
-    check(any("离线" in t for t in titles), "今天队列有离线项")
+    check(any("离线" in item["title"] for item in today["alerts"]),
+          "设备快照异常单独进入异常区")
     check(any("正在采集" in t for t in titles), "今天队列有正在采集项")
-    check(today["recent"][0]["testid"] == "2", "最近数据集按时间倒序")
+    check(today["recent"][0]["testid"] == "2", "最近样品按真实采集时间倒序")
     check(today["latest_report"] and "正式" not in today["latest_report"]["name"],
           "报告列表可读")
+    check(len(today["devices"]) == 3
+          and all(device.get("shortcuts") for device in today["devices"]),
+          "已登记设备卡均提供实际页面与档案/报告快捷入口")
+    check({device.get("state") for device in today["devices"]}
+          <= {"运行", "完成", "告警", "正常", "暂无快照"},
+          "设备卡提供基于实际状态的分类")
+    import grid_live
+    production = {raw: grid_live.status_view(raw) for raw in
+                  ("working", "finish", "stop", "pause", "protect", "waittimeout", "unknown")}
+    check(production == {"working": "running", "finish": "warn", "stop": "warn",
+                         "pause": "warn", "protect": "error", "waittimeout": "error",
+                         "unknown": "offline"},
+          "设备模型测试使用 status_view 真实生产输出")
+    states = {
+        "running": vm._device_snapshot_state([{"status": production["working"],
+                                                "deviceStatus": "working"}])[0],
+        "completed_finish": vm._device_snapshot_state([{"status": production["finish"],
+                                                         "deviceStatus": "finish"}])[0],
+        "completed_stop": vm._device_snapshot_state([{"status": production["stop"],
+                                                       "deviceStatus": "stop"}])[0],
+        "alert_pause": vm._device_snapshot_state([{"status": production["pause"],
+                                                    "deviceStatus": "pause"}])[0],
+        "alert_protect": vm._device_snapshot_state([{"status": production["protect"],
+                                                      "deviceStatus": "protect"}])[0],
+        "alert_offline": vm._device_snapshot_state([{"status": production["unknown"],
+                                                      "deviceStatus": "unknown"}])[0],
+    }
+    check(states == {"running": "运行", "completed_finish": "完成",
+                     "completed_stop": "完成", "alert_pause": "告警",
+                     "alert_protect": "告警", "alert_offline": "告警"},
+          "实际 working/finish/pause/protect/unknown 值映射为运行/完成/告警")
+    states = {device["name"]: device["state"]
+              for device in vm.device_cards(root, {"online": True, "roots": 1})}
+    check(states.get("东华 DH7006B") == "正常",
+          "东华 online 显示正常，不冒充测试完成")
+    page = today_page.render(root, share, {"online": True, "roots": 2}).decode("utf-8")
+    check(page.count('class="device-card') == 3
+          and "最近样品" in page and "待处理异常" in page and "快捷操作" in page,
+          "总览渲染真实快照、最近样品、异常区、已登记设备与快捷操作")
+    check("电芯循环" in page and "东华 EIS / CV" in page
+          and "未关联（缺少共同样品/批次键）" in page
+          and "打开档案 →" in page,
+          "最近样品显示循环、真实未关联状态及可用档案入口")
+    check('href="/neware/datasets/neware214"' in page
+          and 'href="/neware/reports/donghua"' in page,
+          "设备卡快捷入口指向设备实际档案/报告页面")
+    check('href="/neware/ai"' in page and 'href="/neware/steps"' in page
+          and 'href="/neware/reports/new"' in page,
+          "工作台快捷入口直达独立问答/工步/报告页")
+    check('href="/neware/datasets/donghua"' in page,
+          "东华设备卡直接进入现存数据页（避免旧设备地址重定向）")
+    check('<b class="metric-v">88<span class="unit">路</span></b>' in page and 'href="/neware/datasets/neware214"' in page
+          and 'href="/neware/datasets/neware">188 数据集</a>' in page,
+          "总览显示完整通道数并提供 188/214 独立数据入口")
+    import grid_live
+    stamp = datetime.now().astimezone().isoformat(timespec="seconds")
+    rows_214 = []
+    for unit in range(1, 11):
+        for channel in range(1, 9):
+            key = f"27-214-{unit}-{channel}"
+            row = grid_live.empty_snapshot(key)
+            row.update(instrument_id="neware_bts_214", status="offline",
+                       deviceStatus="unknown", snapshotAt=stamp,
+                       message="设备未连接；最后快照在刚刚")
+            rows_214.append(row)
+    (root / "grid_live.json").write_text(json.dumps({
+        "schema_version": 2, "updated_at": stamp, "stale_after_s": 30,
+        "instruments": [{"instrument_id": "neware_bts_214", "connected": False,
+                         "rows": 80}], "channels": rows_214,
+    }), encoding="utf-8")
+    overview_214 = vm.today(root, share, {"online": True, "roots": 2})
+    alert_214 = next((item for item in overview_214["alerts"]
+                      if "高低温测试柜" in item["title"]), {})
+    check(overview_214["offline"] >= 80 and alert_214.get("href") == "/neware/devices/bts214"
+          and "没有实时快照" in alert_214.get("title", ""),
+          "总览按 registry 汇总 214 的 80 个真实快照并显示整机异常", str(alert_214))
+    (root / "grid_live.json").write_text(json.dumps({
+        "schema_version": 2, "updated_at": stamp, "stale_after_s": 30,
+        "instruments": [{"instrument_id": "neware_bts_214", "connected": False,
+                         "rows": 0}], "channels": [],
+    }), encoding="utf-8")
+    missing_rows = vm.today(root, share)
+    missing_alert = next((item for item in missing_rows["alerts"]
+                          if item["href"] == "/neware/devices/bts214"), {})
+    check("暂无实时快照" in missing_alert.get("title", "")
+          and missing_alert.get("tone") == "warn",
+          "214 注册但没有任何快照时明确告警，避免显示无异常")
+    rows_188_offline = []
+    for channel in range(1, 9):
+        row = grid_live.empty_snapshot(f"27-188-10-{channel}")
+        row.update(status="offline", deviceStatus="unknown", snapshotAt=stamp,
+                   message="188 通道离线")
+        rows_188_offline.append(row)
+    (root / "grid_live.json").write_text(json.dumps({
+        "schema_version": 2, "updated_at": stamp, "stale_after_s": 30,
+        "instruments": [{"instrument_id": "neware_bts_188", "connected": False,
+                         "rows": 8}], "channels": rows_188_offline,
+    }), encoding="utf-8")
+    mixed_missing = vm.today(root, share)
+    check(any("高低温测试柜暂无实时快照" in item["title"]
+              for item in mixed_missing["alerts"]),
+          "188 通道异常较多时仍优先显示 214 缺失快照告警")
+    row_214_running = grid_live.empty_snapshot("27-214-1-1")
+    row_214_running.update(instrument_id="neware_bts_214", status="running",
+                           deviceStatus="working", snapshotAt=stamp)
+    (root / "grid_live.json").write_text(json.dumps({
+        "schema_version": 2, "updated_at": stamp, "stale_after_s": 30,
+        "instruments": [{"instrument_id": "neware_bts_214", "connected": True,
+                         "rows": 1}], "channels": [row_214_running],
+    }), encoding="utf-8")
+    sparse_running_214 = vm.today(root, share)
+    sparse_running_alert = next((item for item in sparse_running_214["alerts"]
+                                 if item["href"] == "/neware/devices/bts214"), {})
+    check("快照不完整" in sparse_running_alert.get("title", "")
+          and "1/80" in sparse_running_alert.get("meta", ""),
+          "214 只有一条运行快照时仍提示其余已注册通道缺失",
+          str(sparse_running_alert))
+    rows_188_paused = []
+    for channel in range(1, 9):
+        row = grid_live.empty_snapshot(f"27-188-10-{channel}")
+        row.update(status="warn", deviceStatus="pause", snapshotAt=stamp,
+                   testId=f"188-{channel}")
+        rows_188_paused.append(row)
+    row_214_offline = grid_live.empty_snapshot("27-214-1-1")
+    row_214_offline.update(instrument_id="neware_bts_214", status="offline",
+                           deviceStatus="unknown", snapshotAt=stamp,
+                           message="214 通道离线")
+    row_214_paused = grid_live.empty_snapshot("27-214-1-2")
+    row_214_paused.update(instrument_id="neware_bts_214", status="warn",
+                          deviceStatus="pause", snapshotAt=stamp, testId="214-2")
+    (root / "grid_live.json").write_text(json.dumps({
+        "schema_version": 2, "updated_at": stamp, "stale_after_s": 30,
+        "instruments": [{"instrument_id": "neware_bts_188", "connected": True,
+                         "rows": 8},
+                        {"instrument_id": "neware_bts_214", "connected": True,
+                         "rows": 2}],
+        "channels": rows_188_paused + [row_214_offline, row_214_paused],
+    }), encoding="utf-8")
+    noisy_188 = vm.today(root, share)
+    noisy_214_alerts = [item for item in noisy_188["alerts"]
+                        if item["href"] == "/neware/devices/bts214"]
+    check(any("离线" in item["title"] for item in noisy_214_alerts)
+          and any("暂停" in item["title"] for item in noisy_214_alerts),
+          "六条以上 188 暂停告警不遮住 214 的缺失快照和离线告警",
+          str(noisy_188["alerts"]))
+    rows_214[0].update(status="offline", deviceStatus="unknown")
+    rows_214[1].update(status="warn", deviceStatus="pause", testId="214-2")
+    for row in rows_214[2:]:
+        row.update(status="running", deviceStatus="working")
+    (root / "grid_live.json").write_text(json.dumps({
+        "schema_version": 2, "updated_at": stamp, "stale_after_s": 30,
+        "instruments": [{"instrument_id": "neware_bts_214", "connected": True,
+                         "rows": 80}], "channels": rows_214,
+    }), encoding="utf-8")
+    partial_214 = vm.today(root, share)
+    alerts_214 = [item for item in partial_214["alerts"]
+                  if item["href"] == "/neware/devices/bts214"]
+    check(any("离线" in item["title"] for item in alerts_214)
+          and any("暂停" in item["title"] for item in alerts_214),
+          "214 的逐通道离线和暂停异常均进入待处理区", str(alerts_214))
+    partial_rows_214 = rows_214[:1]
+    (root / "grid_live.json").write_text(json.dumps({
+        "schema_version": 2, "updated_at": stamp, "stale_after_s": 30,
+        "instruments": [{"instrument_id": "neware_bts_214", "connected": True,
+                         "rows": 1}], "channels": partial_rows_214,
+    }), encoding="utf-8")
+    partial_only_214 = vm.today(root, share)
+    partial_only_alerts = [item for item in partial_only_214["alerts"]
+                           if item["href"] == "/neware/devices/bts214"]
+    check(any("离线" in item["title"] for item in partial_only_alerts)
+          and not any("没有实时快照" in item["title"] for item in partial_only_alerts),
+          "214 只有部分通道快照时按实际行告警，不误报整机无快照",
+          str(partial_only_alerts))
+    import mcp_actions
+    original_pending = mcp_actions.read_pending
+    try:
+        mcp_actions.read_pending = lambda _root: {"ds_a": "a", "ds_b": "b"}
+        pending_today = vm.today(root, share)
+    finally:
+        mcp_actions.read_pending = original_pending
+    pending_item = next((x for x in pending_today["items"] if "待确认" in x["title"]), {})
+    check(pending_item.get("href") == "/neware/ai?pending=1",
+          "待确认报告入口携带 pending 定位上下文", str(pending_item))
 
     reps = vm.reports(root, share)
     check(len(reps) == 1 and reps[0]["link"] == "/report/file?a=10-1&b=10-2",
@@ -113,7 +299,48 @@ def main() -> int:
         shutil.rmtree(empty)
     empty.mkdir(parents=True)
     check(vm.derive_experiments(empty) == [], "空目录不抛异常")
-    check(vm.today(empty, None)["datasets"] == 0, "空目录今天页可读")
+    import donghua_parse
+    import donghua_store
+    raw_dir = empty / "donghua_raw" / "EIS-visible-label"
+    raw_dir.mkdir(parents=True)
+    (raw_dir / "EIS-visible-label.dhsln").write_text(
+        "<Root><AnalysisItem><FileName>6</FileName></AnalysisItem></Root>",
+        encoding="utf-8")
+    (raw_dir / "6.dat").write_bytes(b"synthetic raw data")
+    original_decode = donghua_parse._decode_data_file
+    try:
+        donghua_parse._decode_data_file = lambda _path: ({
+            "kind": "eis", "rows": [[1.0, -1.0, 1.4142, 1000.0, -45.0, 1.0, 3000.0]],
+        }, {"file_size_bytes": 18, "bytes_read": 18, "truncated": False, "complete": True})
+        parsed = donghua_parse.build_experiment(
+            raw_dir, rel_path="EIS-visible-label", data_dir=empty)
+    finally:
+        donghua_parse._decode_data_file = original_decode
+    exp_path = (empty / "donghua" / "parsed" / parsed["experiment_id"]
+                / parsed["revision_id"] / "experiment.json")
+    persisted = json.loads(exp_path.read_text(encoding="utf-8"))
+    listed = donghua_store.list_experiments(empty)
+    row = next((item for item in listed
+                if item.get("experiment_id") == parsed["experiment_id"]), {})
+    check(parsed.get("label") == "EIS-visible-label"
+          and not any(persisted.get(key) for key in ("sample_id", "barcode", "batch_id"))
+          and not any(row.get(key) for key in ("sample_id", "barcode", "batch_id")),
+          "真实 raw parser/revision/manifest/store 链不凭名称生成样品键")
+    neware_row = {"channel": "27-188-10-1", "testid": "raw-1",
+                  "label": "EIS-visible-label", "collected_at": "2027-01-01T10:00:00",
+                  "upload_complete": True}
+    (empty / "manifest.jsonl").write_text(json.dumps(neware_row) + "\n", encoding="utf-8")
+    overview = vm.today(empty, None)
+    recent = overview["recent"][0]
+    check(not recent["donghua_peers"]
+          and "/neware/dataset?channel=27-188-10-1&amp;testid=raw-1" in today_page._row(recent),
+          "无共同显式键时不关联同名东华实验且仍可打开 Neware 档案")
+    check(vm._donghua_peers(empty, {"barcode": "NO-MATCH"}) == [],
+          "显式键不匹配时不关联")
+    check(vm._donghua_peers(empty, {"label": "EIS-visible-label"}) == [],
+          "Neware 记录缺少显式键时不按名称猜配")
+    check(vm.today(TMP / "ui_models_empty_no_data", None)["datasets"] == 0,
+          "空目录今天页可读")
 
     # ---- 数据集按设备分板块（2026-11-26）-------------------------------
     split = TMP / "ui_models_split"

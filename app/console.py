@@ -42,7 +42,7 @@ from pathlib import Path
 import paths
 import urllib.error
 import urllib.request
-from urllib.parse import parse_qs, quote, unquote, urlparse
+from urllib.parse import parse_qs, quote, unquote, unquote_plus, urlparse
 
 from figures import (MASS_G, ce_never_healthy, cycles_of, load_steps,
                      sp_implausible)
@@ -682,15 +682,15 @@ class Handler(BaseHTTPRequestHandler):
             for kv in u.query.split("&"):
                 if "=" in kv:
                     k, v = kv.split("=", 1)
-                    q[k] = unquote(v)
+                    q[k] = unquote_plus(v)
 
         if path == "/write":
             self._write_page()
         elif path == "/write/status":
             self._write_status()
         elif path == "/":
-            # 旧门户页已下线（入口合并到智能问答）；旧书签仍可用。
-            self._redirect("/neware")
+            # 平台默认入口为实验室总览；旧智能问答地址仍保留兼容。
+            self._redirect("/today")
         elif path == "/today":
             dong = _donghua_json("/api/health")
             cat = _donghua_json("/api/catalog") if dong else None
@@ -699,9 +699,13 @@ class Handler(BaseHTTPRequestHandler):
             self._send(ui_today.render(Path(self.data_dir), self.share_dir,
                        {"online": bool(dong), "roots": _sum.get("roots") or 0,
                         "scanned_at": _sum.get("scanned_at")}))
-        elif path == "/neware":
+        elif path in ("/neware", "/neware/ai"):
             from ui.pages import qa as ui_qa
-            self._send(ui_qa.render(Path(self.data_dir), self.share_dir))
+            question = q.get("q", "")
+            if isinstance(question, list):
+                question = question[-1] if question else ""
+            self._send(ui_qa.render(Path(self.data_dir), self.share_dir,
+                                    initial_question=question[:1200]))
         elif path == "/neware/experiments":
             from ui.pages import experiments as ui_exp
             self._send(ui_exp.render(Path(self.data_dir), self.share_dir))

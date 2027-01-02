@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -85,11 +86,18 @@ def main() -> int:
             return 1
 
         cases = [
-            ("/", "任务列表"),          # 旧门户口 302 → /neware
-            ("/today", "需要你处理"),
-            ("/today", "最近数据集"),
-            ("/neware", "任务列表"),
+            ("/", "实验室总览"),      # 平台首页 → /today
+            ("/today", "实验室总览"),
+            ("/today", "today-question"),
+            ("/today", "最近样品"),
+            ("/today", "新威 214"),
+            ("/neware", "智能问答"),
             ("/neware", "快捷操作"),
+            ("/neware/ai", "智能问答"),
+            ("/neware/ai?q=%3C%2Ftextarea%3E%3Cscript%3Ealert(1)%3C%2Fscript%3E",
+             "&lt;/textarea&gt;&lt;script&gt;alert(1)&lt;/script&gt;"),
+            ("/neware/ai?q=what+datasets+are+available",
+             ">what datasets are available</textarea>"),
             ("/neware/steps", "工步库"),
             ("/neware/steps", "生成工步预览"),
             ("/neware/experiments", "全部实验"),
@@ -111,6 +119,7 @@ def main() -> int:
             ("/neware/datasets/neware214", "新威 214"),
             ("/neware/datasets/neware214", "本期没有数据集"),
             ("/neware/datasets/donghua", "数据集 · 东华"),
+            ("/neware/analysis/donghua?exp=DH-47a99787", "电化学分析"),
             ("/ui-preview", "UI 预览"),
         ]
         bodies = {}
@@ -126,9 +135,9 @@ def main() -> int:
         check('id="aisessions"' not in shell and 'id="aictx"' in shell,
               "/neware 不再有页面内会话面板，保留上下文环")
         check('id="rail-list"' in shell and 'id="rail-new"' in shell,
-              "任务页有任务组壳（rail-list/rail-new）")
-        check('data-nav-group="qa"' in shell, "任务列表是可展开组")
-        check('href="/neware/steps"' in shell and ">工步库</span>" in shell, "侧栏有工步库入口")
+              "智能问答有任务组壳（rail-list/rail-new）")
+        check('data-nav-group="qa"' in shell, "智能问答的任务是可展开组")
+        check('href="/neware/steps"' in shell and ">工步设计</span>" in shell, "侧栏有工步设计入口")
         check('localStorage.setItem("ui-nav-open", "qa")' in shell,
               "任务页在 app.js 之前预设展开任务组")
         dev = bodies.get("/neware/devices/bts", "")
@@ -138,8 +147,41 @@ def main() -> int:
         check('id="qa-head"' in shell and 'id="qa-empty"' in shell
               and 'id="aictx"' in shell,
               "任务页有标题/空态/上下文环壳")
-        check("NCM811 11-05" not in bodies.get("/today", ""),
-              "今天页没有原型假实验名")
+        today_body = bodies.get("/today", "")
+        check("NCM811 11-05" not in today_body,
+              "工作台没有原型假实验名")
+        check(today_body.count('class="device-card') == 3
+              and all(label in today_body for label in ("最近样品", "待处理异常", "快捷操作",
+                                                        "电芯循环", "东华 EIS / CV", "打开档案")),
+              "真实 HTTP 总览含已登记设备状态/最近样品跨设备字段/档案入口")
+        check('href="/neware/datasets/neware214"' in today_body
+              and 'href="/neware/reports/donghua"' in today_body,
+              "真实 HTTP 设备卡链接到已授权的数据与报告路由")
+        prefill_body = bodies.get(
+            "/neware/ai?q=%3C%2Ftextarea%3E%3Cscript%3Ealert(1)%3C%2Fscript%3E", "")
+        check('data-route-prefill="1"' in prefill_body
+              and "&lt;/textarea&gt;&lt;script&gt;alert(1)&lt;/script&gt;" in prefill_body,
+              "真实 HTTP 路由把预填作为转义后的新会话草稿")
+
+        from ui.pages import reports_donghua
+        for label, online, jobs in (
+                ("无 jobs", True, []),
+                ("有 jobs", True, [{"id": "route-job", "status": "done",
+                                   "dataset_name": "route fixture"}])):
+            report_html = reports_donghua.render(root, online, jobs).decode("utf-8")
+            run_href = re.search(
+                r'<a\b[^>]*href="([^"]+)"[^>]*>.*?<span>去运行台</span>.*?</a>', report_html)
+            check(run_href is not None and run_href.group(1) == "/donghua/workbench",
+                  f"东华报告页（{label}）的去运行台 href 正确",
+                  run_href.group(1) if run_href else "未找到链接")
+            if run_href:
+                code, _h, workbench = get_full(base + run_href.group(1))
+                check(code == 200 and "东华 · 运行台" in workbench
+                      and ("donghua/workbench/frame" in workbench or "8095" in workbench),
+                      f"报告页（{label}）入口由实际 handler 返回运行台", str(code))
+        offline_html = reports_donghua.render(root, False, None).decode("utf-8")
+        check(offline_html.count('href="/donghua/workbench"') == 1,
+              "东华报告页离线态入口也指向运行台")
 
         ds_body = bodies.get("/neware/datasets/neware", "")
         check("分析 →" in ds_body and "/neware/analysis?ds=" in ds_body,

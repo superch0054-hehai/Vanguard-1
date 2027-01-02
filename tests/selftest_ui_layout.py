@@ -30,18 +30,18 @@ def main() -> int:
     root = TMP / "ui_layout_empty"
     root.mkdir(parents=True, exist_ok=True)
     body = "<p id='probe'>内容</p>"
-    page = layout.page(root, "测试页", body, "/neware").decode("utf-8")
+    page = layout.page(root, "测试页", body, "/neware/ai").decode("utf-8")
 
     check(page.count("<html") == 1 and page.count("<body") == 1,
           "整页只有一个 html/body")
     check('class="ui-topbar"' in page and 'class="ui-rail"' in page,
           "顶栏和侧栏都在")
     check('href="/write"' in page, "顶栏有 /write 写操作解锁链接")
-    for label in ("任务列表", "工步库", "设备", "数据集", "报告"):
+    for label in ("工作台", "智能问答", "工步设计", "设备", "数据集", "报告"):
         check(f">{label}</span>" in page, f"导航包含 {label}")
-    check('href="/neware/steps"' in page, "导航有工步库入口")
-    check('class="ui-nav on" href="/neware" aria-current="page"' in page,
-          "任务列表为当前页")
+    check('href="/neware/steps"' in page, "导航有工步设计入口")
+    check('class="ui-nav on" href="/neware/ai" aria-current="page"' in page,
+          "智能问答页为当前页")
     check(all(f'data-nav-group="{k}"' in page for k in ("devices", "datasets", "reports")),
           "设备、数据集、报告是可展开组")
     check('href="/neware/devices/bts"' in page and 'href="/neware/devices/bts214"' in page
@@ -67,7 +67,7 @@ def main() -> int:
     check('class="ui-sub open" id="nav-devices"' in bts
           and 'aria-current="page">新威</a>' in bts,
           "当前设备子项自动展开并高亮")
-    check(layout.page(root, "A", body, "/neware").decode("utf-8").count("data-nav-group") ==
+    check(layout.page(root, "A", body, "/neware/ai").decode("utf-8").count("data-nav-group") ==
           bts.count("data-nav-group"), "换页时侧栏结构不变")
 
     btn = c.btn("开始", "/neware", "primary", "play")

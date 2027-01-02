@@ -110,6 +110,10 @@ def _summary_item(exp: dict) -> dict:
         "channel": channel,
         "synced_at": exp.get("synced_at"),
         "content_sha1": exp.get("content_sha1"),
+        # 保留跨设备契约中的显式关联键；缺失时保持缺失，绝不从 label 推测。
+        "sample_id": exp.get("sample_id"),
+        "barcode": exp.get("barcode"),
+        "batch_id": exp.get("batch_id"),
     }
 
 

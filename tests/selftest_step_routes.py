@@ -73,7 +73,7 @@ def main() -> int:
 
         code, _h, page = get_full(base + "/neware/steps")
         check(code == 200 and "工步库" in page and "生成工步预览" in page, "工步库页面可访问")
-        check('href="/neware/steps"' in page and '>工步库</span>' in page, "侧栏有工步库入口")
+        check('href="/neware/steps"' in page and '>工步设计</span>' in page, "侧栏有工步设计入口")
         check('class="ui-nav on" href="/neware/steps" aria-current="page"' in page, "工步库导航高亮")
         check('style="' not in page, "页面无内联 style 属性")
         check("/neware/steps/api/catalog" in page and "导出候选 XML" in page, "页面脚本包含接口与导出入口")

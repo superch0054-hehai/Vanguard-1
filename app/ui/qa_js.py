@@ -104,7 +104,6 @@ function aiHealthCheck(){
 }
 var AIA_T = null, AIA_PEND = '';
 /* 首页一打开就盯着"有没有助手交过来的请求"、并绑好回车发送 */
-try { aiConfirmPoll(); } catch (e) {}
 try { aiBindEnter(); } catch (e) {}
 try { aiHealthCheck(); } catch (e) {}
 /* ★ 只在加载时采样一次：会话中途改系统设置不生效 —— 可接受，不值得为它挂 media 监听。 */
@@ -127,6 +126,8 @@ function aiStopTyping(){ if (AIA_T){ clearInterval(AIA_T); AIA_T = null; } AIA_P
      人点「开始生成」→ POST /ai/report-approve → 后端重新校验通道 → 起任务（与首页浮层同一条）。
    ★ 每 3 秒问一次 /ai/pending：用户可能先跟助手说话、再回头看页面。 */
 var AIC_T = null, AIC_SIG = null;
+var AIC_FOCUS = /(?:^|[?&])pending=1(?:&|$)/.test(((window.location || {}).search) || '');
+try { aiConfirmPoll(); } catch (e) {}
 function aiConfirmRender(p, running){
   var el = document.getElementById('aiconfirm');
   if (!el) return;
@@ -151,6 +152,10 @@ function aiConfirmRender(p, running){
                + "</div><div class='btns'>"
                + "<button type='button' id='aicgo'" + (running ? " disabled" : "") + ">开始生成</button>"
                + "<button type='button' class='ghost' id='aicno'>先不用</button></div>";
+  if (AIC_FOCUS && el.scrollIntoView){
+    el.scrollIntoView({block: 'center'}); /* 在内容展开后定位，避免只滚到旧的空壳高度。 */
+    AIC_FOCUS = false;
+  }
   var go = document.getElementById('aicgo'), no = document.getElementById('aicno');
   var needConfirm = !!(p.unfinished && p.unfinished.length);
   var confirmed = false;
@@ -183,13 +188,15 @@ function aiConfirmRender(p, running){
     });
   };
 }
+function aiConfirmRead(){
+  fetch('/ai/pending').then(function(r){ return r.json(); })
+    .then(function(d){ aiConfirmRender(d && d.pending, !!(d && d.running)); })
+    .catch(function(){});
+}
 function aiConfirmPoll(){
   if (AIC_T) return;
-  AIC_T = setInterval(function(){
-    fetch('/ai/pending').then(function(r){ return r.json(); })
-      .then(function(d){ aiConfirmRender(d && d.pending, !!(d && d.running)); })
-      .catch(function(){});
-  }, 3000);
+  aiConfirmRead();                 /* 新入口立即显示待确认请求，后续继续轮询。 */
+  AIC_T = setInterval(aiConfirmRead, 3000);
 }
 /* ★ P2：sid 一律由服务端在首个 session 事件里给；这里只保存本轮当前会话号。
    不生成 web- 号、也不写 localStorage（旧键只清理、不续写）。 */
@@ -202,7 +209,7 @@ function aiQuick(show){
   var q = document.getElementById('aiquick');
   if (q) q.style.display = show ? '' : 'none';
 }
-function aiNewChat(){
+function aiNewChat(keepDraft){
   AI_SID = null; AI_TITLE = '';        /* 下一条问题交给服务端新建平台会话 */
   try { window.localStorage.removeItem('ailab_sid'); } catch (e) {}
   aiStopTyping();
@@ -210,7 +217,7 @@ function aiNewChat(){
   if (m) m.innerHTML = "";
   aiQuick(true);                       /* 回到空状态：卡片回来 */
   var el = document.getElementById('aigq');
-  if (el){ el.value = ''; el.style.height = ''; try { el.focus(); } catch (e) {} }
+  if (el){ if (!keepDraft) el.value = ''; el.style.height = ''; try { el.focus(); } catch (e) {} }
   aiStateSet('new');
   aiSessMark();                        /* 列表高亮清掉（不发任何请求） */
 }
@@ -219,7 +226,16 @@ function aiNewChat(){
    ★ 所有函数对元素做空值保护：元素不在时整块是空操作，不影响其它页面。
    ★ 回放文本一律 textContent，不拿 innerHTML 拼历史原文。 */
 var AI_STATE = 'new', AI_TITLE = '', AI_SESSIONS = [], AI_BOOT = true;
+/* 路由传入的草稿只作为 DOM value 使用，绝不拼进脚本或任何会话记录。 */
+var AI_ROUTE_PREFILL = ((document.getElementById('qa-page') || {}).getAttribute('data-route-prefill') === '1')
+  ? ((document.getElementById('aigq') || {}).value || '') : '';
 var AI_SESS_T = null;
+if (AI_ROUTE_PREFILL){
+  /* 先锁定新会话状态，再异步加载历史列表，避免快速发送后被列表回调重置。 */
+  AI_BOOT = false;
+  AI_ROUTE_PREFILL = '';
+  aiNewChat(true);
+}
 function aiStateSet(st){
   AI_STATE = st;
   var page = document.getElementById('qa-page');
