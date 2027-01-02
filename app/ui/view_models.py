@@ -339,7 +339,7 @@ def _donghua_peers(root: Path, neware: dict) -> list[dict]:
         if kinds:
             peers.append({"label": str(exp.get("label") or exp.get("experiment_id") or "东华实验"),
                           "types": kinds,
-                          "href": "/neware/datasets/donghua?experiment=" +
+                          "href": "/neware/analysis/donghua?exp=" +
                                   quote(str(exp.get("experiment_id") or ""), safe="")})
     return peers
 

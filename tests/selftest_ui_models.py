@@ -302,7 +302,8 @@ def main() -> int:
         linked = vm.today(empty, None)
         peer = linked["recent"][0]["donghua_peers"]
         check(len(peer) == 1 and peer[0]["types"] == ["EIS"]
-              and "dh-eis-1" in peer[0]["href"],
+              and "dh-eis-1" in peer[0]["href"]
+              and peer[0]["href"].startswith("/neware/analysis/donghua?exp="),
               "最近样品只按完全相同显式键展示东华 EIS/CV")
         check(vm._donghua_peers(empty, {"barcode": "solo"}) == [],
               "样品键缺失或不匹配时不猜配")
