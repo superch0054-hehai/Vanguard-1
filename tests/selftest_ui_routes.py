@@ -148,10 +148,13 @@ def main() -> int:
         today_body = bodies.get("/today", "")
         check("NCM811 11-05" not in today_body,
               "工作台没有原型假实验名")
-        check(today_body.count('class="device-card') == 4
-              and 'aria-disabled="true"' in today_body
-              and all(label in today_body for label in ("最近样品", "待处理异常", "快捷操作")),
-              "真实 HTTP 总览含四设备/禁用状态/最近样品/异常/快捷操作")
+        check(today_body.count('class="device-card') == 3
+              and all(label in today_body for label in ("最近样品", "待处理异常", "快捷操作",
+                                                        "电芯循环", "东华 EIS / CV", "打开档案")),
+              "真实 HTTP 总览含已登记设备状态/最近样品跨设备字段/档案入口")
+        check('href="/neware/datasets/neware214"' in today_body
+              and 'href="/neware/reports/donghua"' in today_body,
+              "真实 HTTP 设备卡链接到已授权的数据与报告路由")
         prefill_body = bodies.get(
             "/neware/ai?q=%3C%2Ftextarea%3E%3Cscript%3Ealert(1)%3C%2Fscript%3E", "")
         check('data-route-prefill="1"' in prefill_body

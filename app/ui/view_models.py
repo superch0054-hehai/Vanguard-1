@@ -310,36 +310,83 @@ def derive_experiments(root: Path) -> list[dict]:
 
 
 
+def _explicit_sample_keys(record: dict) -> set[tuple[str, str]]:
+    """只抽取跨设备契约里明确的样品/批次标识，不从 label 推测。"""
+    keys = set()
+    for field in ("sample_id", "barcode", "batch_id"):
+        value = str(record.get(field) or "").strip()
+        if value:
+            keys.add((field, value))
+    return keys
+
+
+def _donghua_peers(root: Path, neware: dict) -> list[dict]:
+    """通过完全相同的显式样品/批次键关联东华实验；没有键则保持未关联。"""
+    try:
+        import donghua_store
+        experiments = donghua_store.list_experiments(Path(root))
+    except Exception:
+        experiments = []
+    keys = _explicit_sample_keys(neware)
+    if not keys:
+        return []
+    peers = []
+    for exp in experiments:
+        if not isinstance(exp, dict) or not (keys & _explicit_sample_keys(exp)):
+            continue
+        kinds = [kind for kind in ("EIS", "CV")
+                 if kind in (exp.get("types") if isinstance(exp.get("types"), list) else [])]
+        if kinds:
+            peers.append({"label": str(exp.get("label") or exp.get("experiment_id") or "东华实验"),
+                          "types": kinds,
+                          "href": "/neware/datasets/donghua?experiment=" +
+                                  quote(str(exp.get("experiment_id") or ""), safe="")})
+    return peers
+
+
 def device_cards(root: Path, donghua=None) -> list[dict]:
-    """主页设备卡只汇总已登记设备的实时快照与东华健康接口。"""
+    """主页设备卡从注册表和已存在的东华入口生成，链接沿用页面权限边界。"""
     cards = []
+    hrefs = {
+        "neware_bts_188": ("/neware/devices/bts", "/neware/datasets/neware"),
+        "neware_bts_214": ("/neware/devices/bts214", "/neware/datasets/neware214"),
+    }
     try:
         import instruments
         import paths
         specs = instruments.load_registry(Path(paths.CONFIG_DIR) / "devices.json")
     except Exception:
         specs = []
-    hrefs = {
-        "neware_bts_188": "/neware/devices/bts",
-        "neware_bts_214": "/neware/devices/bts214",
-    }
     for spec in specs:
         if spec.instrument_id not in hrefs:
             continue
+        page_href, archive_href = hrefs[spec.instrument_id]
         rows = snapshots(root, spec.instrument_id)
         running = sum(row.get("status") == "running" for row in rows)
         offline = sum(row.get("status") == "offline" for row in rows)
-        stat = (f"{running} 运行 · {offline} 离线" if rows else "暂无实时快照")
-        cards.append({"name": spec.label, "kind": "新威", "href": hrefs[spec.instrument_id],
-                      "stat": stat, "enabled": True})
+        warn = sum(row.get("status") == "warn" for row in rows)
+        if offline or warn:
+            state, tone = "告警", "bad"
+        elif running:
+            state, tone = "运行", "run"
+        elif rows:
+            state, tone = "完成", "ok"
+        else:
+            state, tone = "暂无快照", "muted"
+        stat = f"{running} 运行 · {offline + warn} 告警" if rows else "暂无实时快照"
+        cards.append({"name": spec.label, "kind": "新威", "href": page_href,
+                      "stat": stat, "state": state, "tone": tone, "enabled": True,
+                      "shortcuts": [{"label": "设备页", "href": page_href},
+                                    {"label": "数据档案", "href": archive_href}]})
     dh = donghua if isinstance(donghua, dict) else {}
     online = bool(dh.get("online"))
     dh_stat = (f"{int(dh.get('roots') or 0)} 个实验目录" if online else "服务未启动")
     cards.append({"name": "东华 DH7006B", "kind": "电化学表征",
-                  "href": "/neware/datasets/donghua", "stat": dh_stat, "enabled": True})
-    # 原型中的超声检测仪没有平台注册或数据接口，明确显示未接入并禁用。
-    cards.append({"name": "超声检测仪", "kind": "未接入数据服务",
-                  "href": "", "stat": "暂不可用", "enabled": False})
+                  "href": "/neware/datasets/donghua", "stat": dh_stat,
+                  "state": "完成" if online else "告警", "tone": "ok" if online else "bad",
+                  "enabled": True, "shortcuts": [
+                      {"label": "数据档案", "href": "/neware/datasets/donghua"},
+                      {"label": "报告", "href": "/neware/reports/donghua"}]})
     return cards
 
 def today(root: Path, share_dir=None, donghua=None) -> dict:
@@ -449,8 +496,11 @@ def today(root: Path, share_dir=None, donghua=None) -> dict:
         seen.add(item["title"])
         unique.append(item)
 
-    recent = [_with_soh(root, rec)
-              for rec in sorted(rows, key=_sort_time, reverse=True)[:7]]
+    recent = []
+    for rec in sorted(rows, key=_sort_time, reverse=True)[:7]:
+        item = _with_soh(root, rec)
+        item["donghua_peers"] = _donghua_peers(root, rec)
+        recent.append(item)
     alerts.sort(key=lambda item: item["href"] != "/neware/devices/bts214")
     report_items = reports(root, share_dir)
     return {

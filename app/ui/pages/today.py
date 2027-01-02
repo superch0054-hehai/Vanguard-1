@@ -38,12 +38,19 @@ def _row(rec: dict) -> str:
         retention = soh.get("capacity_retention_pct")
     note = vm.retention_note(soh)
     ret_html = c.esc(_pct(retention)) + ((" " + c.tag(note)) if note else "")
+    peers = rec.get("donghua_peers") or []
+    if peers:
+        cross = "；".join(f'{peer["label"]}（{"/".join(peer["types"])}）' for peer in peers)
+    else:
+        cross = "东华 EIS/CV 未关联（缺少共同样品/批次键）"
     return (
-        f'<tr><td><a href="{c.esc(vm.dataset_href(rec))}">{c.esc(name)}</a></td>'
+        f'<tr><td><a href="{c.esc(vm.dataset_href(rec))}">{c.esc(name)}</a>'
+        f'<div class="today-archive"><a href="{c.esc(vm.dataset_href(rec))}">打开档案 →</a></div></td>'
         f'<td class="mono">{c.esc(channel)}</td>'
         f"<td>{status}</td>"
         f'<td class="num">{c.esc(_cycles(rec))}</td>'
         f'<td class="num">{ret_html}</td>'
+        f'<td>{c.esc(cross)}</td>'
         f'<td class="mono">{c.esc(vm.human_ts(rec.get("collected_at")))}</td></tr>'
     )
 
@@ -57,6 +64,11 @@ TODAY_CSS = """
 .today-devices .device-card{min-width:0}
 .today-devices .device-stat{grid-column:2/4}
 .today-devices .device-card.disabled{opacity:.55;cursor:not-allowed}
+.today-device{min-width:0;padding:12px;border:1px solid var(--line);border-radius:12px;background:var(--surface)}
+.today-device .device-card{border:0;padding:0;box-shadow:none}
+.today-device .device-shortcuts{display:flex;gap:8px;margin:10px 0 0 38px;font-size:12px}
+.today-device .device-shortcuts a,.today-archive a{color:var(--brand)}
+.device-state{font-size:11px;font-weight:700;margin-left:7px}
 .today-alerts .q-row{border-bottom:1px solid var(--line)}
 @media(max-width:980px){.today-devices{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:560px){.today-devices{grid-template-columns:1fr}}
@@ -95,7 +107,7 @@ def render(root: Path, share_dir=None, donghua=None) -> bytes:
 
     if data["recent"]:
         rows = "".join(_row(rec) for rec in data["recent"])
-        recent = c.table(["样品 / 数据集", "通道", "状态", "圈数", "保持率", "采集时间"], rows)
+        recent = c.table(["样品 / 数据集", "通道", "状态", "电芯循环", "保持率", "东华 EIS / CV", "采集时间"], rows)
     else:
         recent = c.empty("还没有样品数据", "采集器写入第一条 manifest 后，这里会出现。",
                          action=(c.btn("188 数据集", "/neware/datasets/neware")
@@ -103,21 +115,17 @@ def render(root: Path, share_dir=None, donghua=None) -> bytes:
 
     device_cards = []
     for device in data.get("devices") or []:
-        if device.get("enabled"):
-            device_cards.append(
-                f'<a class="device-card" href="{c.esc(device["href"])}">'
+        state = (f'<span class="device-state" data-tone="{c.esc(device.get("tone") or "muted")}">'
+                 f'{c.esc(device.get("state") or "状态未知")}</span>')
+        card = (f'<a class="device-card" href="{c.esc(device["href"])}">'
                 f'<span class="device-ico">{c.icon("device", 18)}</span>'
-                f'<span><span class="device-name">{c.esc(device["name"])}</span>'
+                f'<span><span class="device-name">{c.esc(device["name"])}{state}</span>'
                 f'<span class="device-meta">{c.esc(device["kind"])}</span></span>'
                 f'<span class="device-stat">{c.esc(device["stat"])}</span>'
                 f'<span class="arrow">{c.icon("chevron", 14)}</span></a>')
-        else:
-            device_cards.append(
-                f'<div class="device-card disabled" aria-disabled="true">'
-                f'<span class="device-ico">{c.icon("device", 18)}</span>'
-                f'<span><span class="device-name">{c.esc(device["name"])}</span>'
-                f'<span class="device-meta">{c.esc(device["kind"])}</span></span>'
-                f'<span class="device-stat">{c.esc(device["stat"])}</span></div>')
+        shortcuts = "".join(f'<a href="{c.esc(a["href"])}">{c.esc(a["label"])}</a>'
+                            for a in device.get("shortcuts", []))
+        device_cards.append(f'<div class="today-device">{card}<div class="device-shortcuts">{shortcuts}</div></div>')
     devices = '<div class="today-devices">' + "".join(device_cards) + '</div>'
 
     if data.get("alerts"):

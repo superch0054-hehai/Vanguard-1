@@ -6,7 +6,7 @@
 修复前 HEAD：`36a793d1a38546ef7704572c1af2bcba03b2298a`
 实现提交：`d73dfe8`（`fix(ui): preserve AI prefills and complete overview data`）<br>
 复审修复提交：`0b7ca17`（214 快照聚合、东华卡片目标、展开后定位）
-本轮待提交修复：总通道数、214 无快照告警、双设备数据入口
+本轮修复已提交：最近样品跨设备关联状态与档案入口、设备状态及快捷入口
 
 ## 修改内容
 
@@ -19,11 +19,11 @@
 
 ## 原型页面映射
 
-原型共有 18 个 `page-*` 页面。新版总览 `page-accueil2` 对应 `/today`；旧版 `page-accueil` 是同一路由的早期原型，不另建生产页面。当前 `/neware` 保留为既有独立 AI 助手入口。工作台 `/today` 对应真实 manifest、快照、东华状态、报告状态和待处理请求，不呈现原型中的演示样品或虚构告警。
+原型共有 19 个 `page-*` 页面。新版总览 `page-accueil2` 对应 `/today`；旧版 `page-accueil` 是同一路由的早期原型，不另建生产页面。当前 `/neware` 保留为既有独立 AI 助手入口。工作台 `/today` 对应真实 manifest、快照、东华状态、报告状态和待处理请求，不呈现原型中的演示样品或虚构告警。
 
 | 原型页 | 当前入口 / 处理 | 数据与交互 |
 |---|---|---|
-| `page-accueil2`, `page-accueil` | 新版 `/today`；`page-accueil` 为旧原型，`/neware` 保持既有 AI 助手入口 | manifest 最近样品、Neware snapshots、东华 health/catalog；四设备卡、异常区、快捷入口、空状态 |
+| `page-accueil2`, `page-accueil` | 新版 `/today`；`page-accueil` 为旧原型，`/neware` 保持既有 AI 助手入口 | manifest 最近样品、电芯循环与显式样品/批次键下的东华 EIS/CV 关联、Neware snapshots、东华 health/catalog；三台已接入设备卡状态、各设备页面/档案快捷入口、异常区与空状态 |
 | `page-ia` | `/neware/ai` | `/ai/sessions`、`/ai/sessions/messages`、`/ai/ask` SSE、`/ai/agent/health`、`/ai/pending`；预填不自动发送 |
 | `page-steps`, `page-steps-complet`, `page-steps-source`, `page-steps-lib`, `page-steps-recent` | `/neware/steps` 的模板、来源/保护、计算、预览和导出流程 | `/neware/steps/api/catalog`、`analyze`、`compute`、`revise`、`export`、`xml` |
 | `page-bts`, `page-bts214`, `page-dh` | `/neware/devices/bts`、`/neware/devices/bts214`、`/neware/datasets/donghua`（旧 `/neware/devices/dh` 会重定向至此） | 新威通道实时快照；东华 catalog；保持只读展示及原设备权限边界 |
@@ -32,9 +32,11 @@
 | `page-reports`, `page-rdh` | `/neware/reports`、`/neware/reports/donghua` | 既有 Neware 报告历史及东华表征报告流程 |
 | `page-analyse` | `/neware/analysis` | 现有数据集选择和分析 API |
 
-原型中的固定样品编号、样品关联、保存/导出演示结果及虚构告警均未接入运行页面。
+原型中的固定样品编号、无法由共同显式键证明的样品关联、保存/导出演示结果及虚构告警均未接入运行页面；缺少关联键时显示未关联，并仍可打开各自档案。
 
 ## 验证
+
+本轮（item 36）定向验证：`bash scripts/check.sh --only selftest_ui_models.py selftest_ui_routes.py selftest_ui_ai.py selftest_write_auth.py`：4/4 套件通过，0 skip；`git diff --check` 通过。覆盖显式键关联/未关联、设备运行/完成/告警、现有设备数据/报告路由及待确认报告定位。matplotlib、私有东华数据、numpy/scipy 与真实浏览器引擎未验证，不计为通过。
 
 - 定向：`bash scripts/check.sh --only selftest_ui_ai.py selftest_ui_routes.py selftest_ui_models.py selftest_ui_layout.py selftest_write_auth.py`：5/5 套件通过，0 skip。模型测试覆盖 88 通道总数、缺失 214 快照告警和 188/214 数据入口。
 - 全量：`PATH=/tmp/item35-bin:$PATH bash scripts/check.sh`：76 套，70 PASS、6 FAIL；13 条 SKIP 记录分布在 9 套。没有套件以 137 退出。该次运行包含最新 overview alert 排序与稀疏快照回归。
@@ -50,3 +52,6 @@
 第二轮 bot 复审确认上述修复，并指出三项总览遗漏：总通道数仍硬编码为 8、缺少 214 快照时未告警、所有数据集入口只到 188 列表。本轮已修复并补充对应测试。
 第三轮 bot 复审指出：大量 188 单通道异常可能挤掉 214 缺失快照警告，且只收到一条运行快照时未提示其他通道缺失。第四轮复审又指出 188 暂停告警可能遮住 214 的部分通道故障。已针对登记通道少于预期的情况显示快照不完整提示，并在裁剪前将 214 异常排在 188 之前；模型测试覆盖稀疏运行快照、混合设备故障和 214 部分快照。
 最终只读 PR 复审检查 `b0d9bc8`，报告上述路径无具体剩余问题。复审方没有重跑测试；作者在复审前已完成定向及全量运行。本机没有 Chromium/Playwright，真实浏览器引擎验证未完成。作者未自行判定评审合格。
+
+
+本轮（item 36）修复：最近样品新增电芯循环及东华 EIS/CV 同行信息；只使用两侧相同的 `sample_id`、`barcode` 或 `batch_id` 显式键关联。当前东华 manifest 无这些共用键，故显示未关联，并保留样品数据集档案链接。设备卡展示运行、完成、告警/暂无快照状态；已接入的 188、214 与东华设备均提供各自既有页面/档案或报告入口，新威动作继续经原设备页和权限/确认流程。待确认报告入口仍跳 `/neware/ai?pending=1`，必须由用户在确认区点击后才启动。

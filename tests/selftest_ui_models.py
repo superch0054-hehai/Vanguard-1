@@ -101,13 +101,41 @@ def main() -> int:
     check(today["recent"][0]["testid"] == "2", "最近样品按真实采集时间倒序")
     check(today["latest_report"] and "正式" not in today["latest_report"]["name"],
           "报告列表可读")
-    check(len(today["devices"]) == 4 and not today["devices"][-1]["enabled"]
-          and today["devices"][-1]["stat"] == "暂不可用",
-          "四个设备卡来自注册表/健康状态，未接入设备明确禁用")
+    check(len(today["devices"]) == 3
+          and all(device.get("shortcuts") for device in today["devices"]),
+          "已登记设备卡均提供实际页面与档案/报告快捷入口")
+    check({device.get("state") for device in today["devices"]} <= {"运行", "完成", "告警", "暂无快照"},
+          "设备卡提供运行/完成/告警状态")
+    original_snapshots = vm.snapshots
+    try:
+        vm.snapshots = lambda _root, inst=None: ([{"status": "running"}]
+            if inst == "neware_bts_188" else ([{"status": "complete"}]
+            if inst == "neware_bts_214" else []))
+        states = {device["name"]: device["state"]
+                  for device in vm.device_cards(root, {"online": True, "roots": 1})}
+        check(states.get("新威 BTS 8 通道") == "运行"
+              and states.get("新威 214 80 通道") == "完成",
+              "设备卡区分运行与完成")
+        vm.snapshots = lambda _root, inst=None: ([{"status": "offline"}]
+            if inst == "neware_bts_188" else [])
+        states = {device["name"]: device["state"]
+                  for device in vm.device_cards(root, {"online": False})}
+        check(states.get("新威 BTS 8 通道") == "告警"
+              and states.get("东华 DH7006B") == "告警",
+              "设备卡将离线和服务不可用标为告警")
+    finally:
+        vm.snapshots = original_snapshots
     page = today_page.render(root, share, {"online": True, "roots": 2}).decode("utf-8")
-    check(page.count('class="device-card') == 4 and 'aria-disabled="true"' in page
+    check(page.count('class="device-card') == 3
           and "最近样品" in page and "待处理异常" in page and "快捷操作" in page,
-          "总览渲染真实快照、最近样品、异常区、四设备与快捷操作")
+          "总览渲染真实快照、最近样品、异常区、已登记设备与快捷操作")
+    check("电芯循环" in page and "东华 EIS / CV" in page
+          and "未关联（缺少共同样品/批次键）" in page
+          and "打开档案 →" in page,
+          "最近样品显示循环、真实未关联状态及可用档案入口")
+    check('href="/neware/datasets/neware214"' in page
+          and 'href="/neware/reports/donghua"' in page,
+          "设备卡快捷入口指向设备实际档案/报告页面")
     check('href="/neware/ai"' in page and 'href="/neware/steps"' in page
           and 'href="/neware/reports/new"' in page,
           "工作台快捷入口直达独立问答/工步/报告页")
@@ -260,6 +288,27 @@ def main() -> int:
         shutil.rmtree(empty)
     empty.mkdir(parents=True)
     check(vm.derive_experiments(empty) == [], "空目录不抛异常")
+    import donghua_store
+    original_list = donghua_store.list_experiments
+    original_manifest = vm.manifest
+    linked_rec = {"channel": "27-188-10-1", "testid": "x", "sample_id": "S-1",
+                  "collected_at": "2027-01-01T10:00:00", "upload_complete": True}
+    donghua_store.list_experiments = lambda _root: [
+        {"experiment_id": "dh-eis-1", "label": "EIS exp", "types": ["EIS"], "sample_id": "S-1"},
+        {"experiment_id": "dh-cv-other", "label": "CV other", "types": ["CV"], "sample_id": "S-2"},
+    ]
+    vm.manifest = lambda _root: [linked_rec]
+    try:
+        linked = vm.today(empty, None)
+        peer = linked["recent"][0]["donghua_peers"]
+        check(len(peer) == 1 and peer[0]["types"] == ["EIS"]
+              and "dh-eis-1" in peer[0]["href"],
+              "最近样品只按完全相同显式键展示东华 EIS/CV")
+        check(vm._donghua_peers(empty, {"barcode": "solo"}) == [],
+              "样品键缺失或不匹配时不猜配")
+    finally:
+        donghua_store.list_experiments = original_list
+        vm.manifest = original_manifest
     check(vm.today(empty, None)["datasets"] == 0, "空目录今天页可读")
 
     # ---- 数据集按设备分板块（2026-11-26）-------------------------------
