@@ -300,48 +300,47 @@ def main() -> int:
     empty.mkdir(parents=True)
     check(vm.derive_experiments(empty) == [], "空目录不抛异常")
     import donghua_parse
-    original_manifest = vm.manifest
-    linked_rec = {"channel": "27-188-10-1", "testid": "x", "sample_id": "S-1",
-                  "collected_at": "2027-01-01T10:00:00", "upload_complete": True}
-    dh_root = empty / "donghua"
-    for exp_id, rev_id, extra in (
-        ("DH-47a99787", "r-123456789abc", {"sample_id": "S-1", "barcode": "BC-1", "batch_id": "LOT-1"}),
-        ("DH-deadbeef", "r-abcdef123456", {}),
-    ):
-        revision = dh_root / "parsed" / exp_id / rev_id
-        revision.mkdir(parents=True)
-        exp = {"experiment_id": exp_id, "revision_id": rev_id, "label": "EIS exp",
-               "types": ["EIS"], "status": "ready", "data_streams": [], **extra}
-        (revision / "experiment.json").write_text(json.dumps(exp), encoding="utf-8")
-        pointer = dh_root / "current" / (exp_id + ".json")
-        pointer.parent.mkdir(parents=True, exist_ok=True)
-        pointer.write_text(json.dumps({"revision_id": rev_id}), encoding="utf-8")
-    rebuilt = donghua_parse.rebuild_manifest(empty)
-    rows_by_id = {row["experiment_id"]: row for row in rebuilt}
-    check(rows_by_id["DH-47a99787"].get("sample_id") == "S-1"
-          and rows_by_id["DH-47a99787"].get("barcode") == "BC-1"
-          and rows_by_id["DH-47a99787"].get("batch_id") == "LOT-1",
-          "生产 _manifest_row/rebuild_manifest 透传明确样品及批次键")
-    check(not any(rows_by_id["DH-deadbeef"].get(key)
-                  for key in ("sample_id", "barcode", "batch_id")),
-          "生产重建对缺键实验保留空关联状态")
-    vm.manifest = lambda _root: [linked_rec]
+    import donghua_store
+    raw_dir = empty / "donghua_raw" / "EIS-visible-label"
+    raw_dir.mkdir(parents=True)
+    (raw_dir / "EIS-visible-label.dhsln").write_text(
+        "<Root><AnalysisItem><FileName>6</FileName></AnalysisItem></Root>",
+        encoding="utf-8")
+    (raw_dir / "6.dat").write_bytes(b"synthetic raw data")
+    original_decode = donghua_parse._decode_data_file
     try:
-        linked = vm.today(empty, None)
-        peer = linked["recent"][0]["donghua_peers"]
-        check(len(peer) == 1 and peer[0]["types"] == ["EIS"]
-              and peer[0]["href"] == "/neware/analysis/donghua?exp=DH-47a99787",
-              "parse→rebuild→view_models 通过共同显式键关联到有效实验路由")
-        linked_html = today_page._row(linked["recent"][0])
-        check('href="/neware/analysis/donghua?exp=DH-47a99787"' in linked_html,
-              "已关联东华实验可点击打开对应分析页")
-        check(vm._donghua_peers(empty, {"barcode": "NO-MATCH"}) == [],
-              "显式键不匹配时不按名称猜配")
-        check(vm._donghua_peers(empty, {"label": "EIS exp"}) == [],
-              "Neware 记录缺少显式键时不按名称猜配")
+        donghua_parse._decode_data_file = lambda _path: ({
+            "kind": "eis", "rows": [[1.0, -1.0, 1.4142, 1000.0, -45.0, 1.0, 3000.0]],
+        }, {"file_size_bytes": 18, "bytes_read": 18, "truncated": False, "complete": True})
+        parsed = donghua_parse.build_experiment(
+            raw_dir, rel_path="EIS-visible-label", data_dir=empty)
     finally:
-        vm.manifest = original_manifest
-    check(vm.today(empty, None)["datasets"] == 0, "空目录今天页可读")
+        donghua_parse._decode_data_file = original_decode
+    exp_path = (empty / "donghua" / "parsed" / parsed["experiment_id"]
+                / parsed["revision_id"] / "experiment.json")
+    persisted = json.loads(exp_path.read_text(encoding="utf-8"))
+    listed = donghua_store.list_experiments(empty)
+    row = next((item for item in listed
+                if item.get("experiment_id") == parsed["experiment_id"]), {})
+    check(parsed.get("label") == "EIS-visible-label"
+          and not any(persisted.get(key) for key in ("sample_id", "barcode", "batch_id"))
+          and not any(row.get(key) for key in ("sample_id", "barcode", "batch_id")),
+          "真实 raw parser/revision/manifest/store 链不凭名称生成样品键")
+    neware_row = {"channel": "27-188-10-1", "testid": "raw-1",
+                  "label": "EIS-visible-label", "collected_at": "2027-01-01T10:00:00",
+                  "upload_complete": True}
+    (empty / "manifest.jsonl").write_text(json.dumps(neware_row) + "\n", encoding="utf-8")
+    overview = vm.today(empty, None)
+    recent = overview["recent"][0]
+    check(not recent["donghua_peers"]
+          and "/neware/dataset?channel=27-188-10-1&amp;testid=raw-1" in today_page._row(recent),
+          "无共同显式键时不关联同名东华实验且仍可打开 Neware 档案")
+    check(vm._donghua_peers(empty, {"barcode": "NO-MATCH"}) == [],
+          "显式键不匹配时不关联")
+    check(vm._donghua_peers(empty, {"label": "EIS-visible-label"}) == [],
+          "Neware 记录缺少显式键时不按名称猜配")
+    check(vm.today(TMP / "ui_models_empty_no_data", None)["datasets"] == 0,
+          "空目录今天页可读")
 
     # ---- 数据集按设备分板块（2026-11-26）-------------------------------
     split = TMP / "ui_models_split"

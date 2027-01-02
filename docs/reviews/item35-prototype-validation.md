@@ -6,7 +6,7 @@
 修复前 HEAD：`36a793d1a38546ef7704572c1af2bcba03b2298a`
 实现提交：`d73dfe8`（`fix(ui): preserve AI prefills and complete overview data`）<br>
 复审修复提交：`0b7ca17`（214 快照聚合、东华卡片目标、展开后定位）
-本轮修复已提交：最近样品跨设备关联状态与档案入口、设备状态及快捷入口
+已提交的总览状态/快捷入口修复已复核；跨设备显式关联等待 Donghua 权威样品元数据来源契约
 
 ## 修改内容
 
@@ -23,7 +23,7 @@
 
 | 原型页 | 当前入口 / 处理 | 数据与交互 |
 |---|---|---|
-| `page-accueil2`, `page-accueil` | 新版 `/today`；`page-accueil` 为旧原型，`/neware` 保持既有 AI 助手入口 | manifest 最近样品、电芯循环与显式样品/批次键下的东华 EIS/CV 关联、Neware snapshots、东华 health/catalog；三台已接入设备卡状态、各设备页面/档案快捷入口、异常区与空状态 |
+| `page-accueil2`, `page-accueil` | 新版 `/today`；`page-accueil` 为旧原型，`/neware` 保持既有 AI 助手入口 | manifest 最近样品、电芯循环与有双方显式键时的东华 EIS/CV 关联（当前 Donghua raw parser 尚无权威键来源）、Neware snapshots、东华 health/catalog；三台已接入设备卡状态、各设备页面/档案快捷入口、异常区与空状态 |
 | `page-ia` | `/neware/ai` | `/ai/sessions`、`/ai/sessions/messages`、`/ai/ask` SSE、`/ai/agent/health`、`/ai/pending`；预填不自动发送 |
 | `page-steps`, `page-steps-complet`, `page-steps-source`, `page-steps-lib`, `page-steps-recent` | `/neware/steps` 的模板、来源/保护、计算、预览和导出流程 | `/neware/steps/api/catalog`、`analyze`、`compute`、`revise`、`export`、`xml` |
 | `page-bts`, `page-bts214`, `page-dh` | `/neware/devices/bts`、`/neware/devices/bts214`、`/neware/datasets/donghua`（旧 `/neware/devices/dh` 会重定向至此） | 新威通道实时快照；东华 catalog；保持只读展示及原设备权限边界 |
@@ -36,15 +36,16 @@
 
 ## 验证
 
-item 36 定向验证：`bash scripts/check.sh --only selftest_ui_models.py selftest_ui_routes.py selftest_ui_ai.py selftest_write_auth.py`：4/4 套件通过，0 skip；`git diff --check` 通过。item 37 同样运行这 4 套，覆盖生产 `_manifest_row`→`rebuild_manifest`→`list_experiments`→`_donghua_peers` 的显式键关联、Neware 缺键/不匹配时未关联，以及 `grid_live.status_view` 的真实输出到运行/完成/告警映射、设备入口和待确认定位。matplotlib、私有东华数据、numpy/scipy 与真实浏览器引擎未验证，不计为通过。
+item 36/37 定向验证记录见下方；本次复核新增真实 raw parser→revision/manifest→`donghua_store.list_experiments`→总览链路测试。当前 Donghua parser 的输入契约只读取 `.dhsln` 配方和 `.dat` 测量，没有读取或持久化 `sample_id`、`barcode`、`batch_id` 的权威来源；所以此链路验证的是缺键保持未关联，不能声称已从 raw 来源完成显式键关联。显式键匹配分支仍需来源契约及带该元数据的真实样本验证。matplotlib、私有东华数据、numpy/scipy 与真实浏览器引擎未验证，不计为通过。
 
 - 定向：`bash scripts/check.sh --only selftest_ui_ai.py selftest_ui_routes.py selftest_ui_models.py selftest_ui_layout.py selftest_write_auth.py`：5/5 套件通过，0 skip。模型测试覆盖 88 通道总数、缺失 214 快照告警和 188/214 数据入口。
-- 全量：`PATH=/tmp/item35-bin:$PATH bash scripts/check.sh`：76 套，70 PASS、6 FAIL；13 条 SKIP 记录分布在 9 套。没有套件以 137 退出。该次运行包含最新 overview alert 排序与稀疏快照回归。
-- 6 个全量失败套件均由环境缺少 matplotlib 引起：`selftest_analysis_pipeline.py`、`selftest_console_snapshot.py`、`selftest_figures_mpl.py`、`selftest_report.py`、`selftest_report_mass.py`、`selftest_source_binding.py`。`console_snapshot` 的 17 项 SVG/渲染断言都因该导入失败。
-- 首次全量运行还暴露本机没有 `python` 命令，导致 `selftest_deploy.py` 的临时假 SSH 脚本无法启动。使用 `/tmp/item35-bin/python -> /usr/bin/python3` 兼容入口重跑后 `selftest_deploy.py` 通过；没有修改项目部署脚本、SSH 配置或安装依赖。
+- 本次定向：`bash scripts/check.sh --only selftest_ui_models.py selftest_ui_routes.py selftest_ui_ai.py selftest_write_auth.py selftest_donghua_store.py selftest_donghua_ui.py`：6 套、0 FAIL；4 套 PASS，2 套因缺少本地东华样本而 SKIP。另有 `selftest_ui_layout.py` 在全量回归中 PASS。模型测试经 raw recipe/parser、revision 持久化、manifest rebuild、store 列表到总览验证无权威键时未关联和档案入口；数据解码函数使用合成结果，未验证私有 `.dat` 解码。
+- 本次全量：`bash scripts/check.sh`：76 套、69 PASS、7 FAIL；13 条 SKIP 记录分布在 9 套。6 个失败（`selftest_analysis_pipeline.py`、`selftest_console_snapshot.py`、`selftest_figures_mpl.py`、`selftest_report.py`、`selftest_report_mass.py`、`selftest_source_binding.py`）由环境缺少 matplotlib 导致；`selftest_deploy.py` 因工作区保留用户未跟踪文件且系统没有 `python` 命令失败。该测试未清理或改写用户文件。
+- `selftest_console_snapshot.py` 的 17 项 SVG/渲染断言因 matplotlib 导入失败而未执行。
+- 当前全量 `selftest_deploy.py` 还因本机没有 `python` 命令、工作区含保留的未跟踪用户文件而失败；没有修改项目部署脚本、SSH 配置或安装依赖。
 - `vendor/dh_pkgs` 不存在，系统 Python 3.12.3 无 matplotlib；项目已有 `scripts/dh_setup.sh` 要求的离线包也不在工作区，故未更改依赖或部署环境。
 - SKIP 来自缺少本机东华样本目录，以及报告级测试缺少 numpy/scipy。Node 22.23.3 的 DOM/VM 行为测试、真实控制台 HTTP 路由冒烟、模型/快照测试和写权限测试均通过；本机没有 Chromium/Playwright 等浏览器运行时，因此未声称完成真实浏览器引擎截图验收。
-- `python3 -m compileall -q app/ui tests/selftest_ui_ai.py tests/selftest_ui_models.py tests/selftest_ui_routes.py` 与 `git diff --check` 通过。
+- `python3 -m compileall -q app/donghua_parse.py app/donghua_store.py app/ui/view_models.py app/ui/pages/today.py tests/selftest_ui_models.py` 通过；本轮 `git diff --check` 在提交前复核。
 
 ## PR 复审
 
@@ -54,4 +55,4 @@ item 36 定向验证：`bash scripts/check.sh --only selftest_ui_models.py selft
 最终只读 PR 复审检查 `b0d9bc8`，报告上述路径无具体剩余问题。复审方没有重跑测试；作者在复审前已完成定向及全量运行。本机没有 Chromium/Playwright，真实浏览器引擎验证未完成。作者未自行判定评审合格。
 
 
-item 36 修复：最近样品新增电芯循环及东华 EIS/CV 同行信息；只使用两侧相同的 `sample_id`、`barcode` 或 `batch_id` 显式键关联，关联实验可打开既有东华分析页，缺键时明确显示未关联并保留档案入口。item 37 修复：东华 `_manifest_row`/重建链路透传已有显式关联键，不从实验名或路径推导；设备快照按 `status_view` 实际值分类，`running` 为运行，`warn`+`deviceStatus=finish/stop` 为完成，其余 `warn`、`error`、`offline` 为告警；东华 health online 显示正常。模型/路由使用临时 manifest 和 `status_view` 输出验证；私有东华目录/数据未验证。设备卡继续提供 188、214 与东华现有页面/档案或报告入口，新威动作沿用原权限/确认流程；待确认报告仍需用户点击批准后才开始。
+item 36 的关联模型只在两侧存在完全相同的 `sample_id`、`barcode` 或 `batch_id` 时创建同行链接，缺键明确显示未关联并保留 Neware 档案入口。item 37 的状态分类以 `grid_live.status_view` 输出为准：`running` 为运行，`warn`+`deviceStatus=finish/stop` 为完成，其余 `warn`、`error`、`offline` 为告警；东华 health online 显示正常。本次复核新增的 raw parse→重建→store→总览测试确认当前 parser 没有权威来源可填这些身份键，同名也不关联；因此“显式键来自东华 raw 输入并完成 peer 关联”仍未解决。需要明确 Donghua raw sidecar/配方字段或权威 binding 来源契约，并提供对应样本后，才能补生产提取和关联测试。设备卡继续提供 188、214 与东华现有页面/档案或报告入口，新威动作沿用原权限/确认流程；待确认报告仍需用户点击批准后才开始。
