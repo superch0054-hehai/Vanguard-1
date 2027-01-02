@@ -36,7 +36,7 @@
 
 ## 验证
 
-本轮（item 36）定向验证：`bash scripts/check.sh --only selftest_ui_models.py selftest_ui_routes.py selftest_ui_ai.py selftest_write_auth.py`：4/4 套件通过，0 skip；`git diff --check` 通过。覆盖显式键关联/未关联、设备运行/完成/告警、现有设备数据/报告路由及待确认报告定位。matplotlib、私有东华数据、numpy/scipy 与真实浏览器引擎未验证，不计为通过。
+item 36 定向验证：`bash scripts/check.sh --only selftest_ui_models.py selftest_ui_routes.py selftest_ui_ai.py selftest_write_auth.py`：4/4 套件通过，0 skip；`git diff --check` 通过。item 37 同样运行这 4 套，覆盖生产 `_manifest_row`→`rebuild_manifest`→`list_experiments`→`_donghua_peers` 的显式键关联/缺键未关联，以及 `grid_live.status_view` 的真实输出到运行/完成/告警映射、设备入口和待确认定位。matplotlib、私有东华数据、numpy/scipy 与真实浏览器引擎未验证，不计为通过。
 
 - 定向：`bash scripts/check.sh --only selftest_ui_ai.py selftest_ui_routes.py selftest_ui_models.py selftest_ui_layout.py selftest_write_auth.py`：5/5 套件通过，0 skip。模型测试覆盖 88 通道总数、缺失 214 快照告警和 188/214 数据入口。
 - 全量：`PATH=/tmp/item35-bin:$PATH bash scripts/check.sh`：76 套，70 PASS、6 FAIL；13 条 SKIP 记录分布在 9 套。没有套件以 137 退出。该次运行包含最新 overview alert 排序与稀疏快照回归。
@@ -54,4 +54,4 @@
 最终只读 PR 复审检查 `b0d9bc8`，报告上述路径无具体剩余问题。复审方没有重跑测试；作者在复审前已完成定向及全量运行。本机没有 Chromium/Playwright，真实浏览器引擎验证未完成。作者未自行判定评审合格。
 
 
-本轮（item 36）修复：最近样品新增电芯循环及东华 EIS/CV 同行信息；只使用两侧相同的 `sample_id`、`barcode` 或 `batch_id` 显式键关联，关联实验可打开既有东华分析页，缺键时明确显示未关联并保留档案入口。生产解析默认不生成新威可共用的样品键；本机以临时真实 manifest 行验证透传与点击路由，私有东华目录/数据未验证。设备卡展示运行、完成、告警/暂无快照状态；已接入的 188、214 与东华设备均提供各自既有页面/档案或报告入口，新威动作继续经原设备页和权限/确认流程。待确认报告入口仍跳 `/neware/ai?pending=1`，必须由用户在确认区点击后才启动。
+item 36 修复：最近样品新增电芯循环及东华 EIS/CV 同行信息；只使用两侧相同的 `sample_id`、`barcode` 或 `batch_id` 显式键关联，关联实验可打开既有东华分析页，缺键时明确显示未关联并保留档案入口。item 37 修复：东华 `_manifest_row`/重建链路透传已有显式关联键，不从实验名或路径推导；设备快照按 `status_view` 实际值分类，`running` 为运行，`warn`+`deviceStatus=finish/stop` 为完成，其余 `warn`、`error`、`offline` 为告警；东华 health online 显示正常。模型/路由使用临时 manifest 和 `status_view` 输出验证；私有东华目录/数据未验证。设备卡继续提供 188、214 与东华现有页面/档案或报告入口，新威动作沿用原权限/确认流程；待确认报告仍需用户点击批准后才开始。

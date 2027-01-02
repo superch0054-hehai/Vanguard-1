@@ -344,6 +344,32 @@ def _donghua_peers(root: Path, neware: dict) -> list[dict]:
     return peers
 
 
+def _device_snapshot_state(rows: list[dict]) -> tuple[str, str, int, int, int]:
+    """Map grid_live's real status_view outputs plus deviceStatus to overview states.
+
+    `finish` and `stop` arrive as status=warn from status_view, so retain the raw
+    deviceStatus distinction: terminal channels count as completed, other warn/error/
+    offline rows remain alerts.
+    """
+    running = sum(row.get("status") == "running" for row in rows)
+    completed = sum(row.get("status") == "warn" and
+                    str(row.get("deviceStatus") or "").lower() in ("finish", "stop")
+                    for row in rows)
+    alert = sum(row.get("status") in ("offline", "error") or
+                (row.get("status") == "warn" and
+                 str(row.get("deviceStatus") or "").lower() not in ("finish", "stop"))
+                for row in rows)
+    if alert:
+        state, tone = "告警", "bad"
+    elif running:
+        state, tone = "运行", "run"
+    elif completed:
+        state, tone = "完成", "ok"
+    else:
+        state, tone = "暂无快照", "muted"
+    return state, tone, running, completed, alert
+
+
 def device_cards(root: Path, donghua=None) -> list[dict]:
     """主页设备卡从注册表和已存在的东华入口生成，链接沿用页面权限边界。"""
     cards = []
@@ -362,18 +388,9 @@ def device_cards(root: Path, donghua=None) -> list[dict]:
             continue
         page_href, archive_href = hrefs[spec.instrument_id]
         rows = snapshots(root, spec.instrument_id)
-        running = sum(row.get("status") == "running" for row in rows)
-        offline = sum(row.get("status") == "offline" for row in rows)
-        warn = sum(row.get("status") in ("warn", "error") for row in rows)
-        if offline or warn:
-            state, tone = "告警", "bad"
-        elif running:
-            state, tone = "运行", "run"
-        elif rows:
-            state, tone = "完成", "ok"
-        else:
-            state, tone = "暂无快照", "muted"
-        stat = f"{running} 运行 · {offline + warn} 告警" if rows else "暂无实时快照"
+        state, tone, running, completed, alert = _device_snapshot_state(rows)
+        stat = (f"{running} 运行 · {completed} 完成 · {alert} 告警"
+                if rows else "暂无实时快照")
         cards.append({"name": spec.label, "kind": "新威", "href": page_href,
                       "stat": stat, "state": state, "tone": tone, "enabled": True,
                       "shortcuts": [{"label": "设备页", "href": page_href},
@@ -383,7 +400,7 @@ def device_cards(root: Path, donghua=None) -> list[dict]:
     dh_stat = (f"{int(dh.get('roots') or 0)} 个实验目录" if online else "服务未启动")
     cards.append({"name": "东华 DH7006B", "kind": "电化学表征",
                   "href": "/neware/datasets/donghua", "stat": dh_stat,
-                  "state": "完成" if online else "告警", "tone": "ok" if online else "bad",
+                  "state": "正常" if online else "告警", "tone": "ok" if online else "bad",
                   "enabled": True, "shortcuts": [
                       {"label": "数据档案", "href": "/neware/datasets/donghua"},
                       {"label": "报告", "href": "/neware/reports/donghua"}]})

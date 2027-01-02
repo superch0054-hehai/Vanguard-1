@@ -104,27 +104,38 @@ def main() -> int:
     check(len(today["devices"]) == 3
           and all(device.get("shortcuts") for device in today["devices"]),
           "已登记设备卡均提供实际页面与档案/报告快捷入口")
-    check({device.get("state") for device in today["devices"]} <= {"运行", "完成", "告警", "暂无快照"},
-          "设备卡提供运行/完成/告警状态")
-    original_snapshots = vm.snapshots
-    try:
-        vm.snapshots = lambda _root, inst=None: ([{"status": "running"}]
-            if inst == "neware_bts_188" else ([{"status": "complete"}]
-            if inst == "neware_bts_214" else []))
-        states = {device["name"]: device["state"]
-                  for device in vm.device_cards(root, {"online": True, "roots": 1})}
-        check(states.get("新威 BTS 8 通道") == "运行"
-              and states.get("新威 214 80 通道") == "完成",
-              "设备卡区分运行与完成")
-        vm.snapshots = lambda _root, inst=None: ([{"status": "offline"}]
-            if inst == "neware_bts_188" else [])
-        states = {device["name"]: device["state"]
-                  for device in vm.device_cards(root, {"online": False})}
-        check(states.get("新威 BTS 8 通道") == "告警"
-              and states.get("东华 DH7006B") == "告警",
-              "设备卡将离线和服务不可用标为告警")
-    finally:
-        vm.snapshots = original_snapshots
+    check({device.get("state") for device in today["devices"]}
+          <= {"运行", "完成", "告警", "正常", "暂无快照"},
+          "设备卡提供基于实际状态的分类")
+    import grid_live
+    production = {raw: grid_live.status_view(raw) for raw in
+                  ("working", "finish", "stop", "pause", "protect", "waittimeout", "unknown")}
+    check(production == {"working": "running", "finish": "warn", "stop": "warn",
+                         "pause": "warn", "protect": "error", "waittimeout": "error",
+                         "unknown": "offline"},
+          "设备模型测试使用 status_view 真实生产输出")
+    states = {
+        "running": vm._device_snapshot_state([{"status": production["working"],
+                                                "deviceStatus": "working"}])[0],
+        "completed_finish": vm._device_snapshot_state([{"status": production["finish"],
+                                                         "deviceStatus": "finish"}])[0],
+        "completed_stop": vm._device_snapshot_state([{"status": production["stop"],
+                                                       "deviceStatus": "stop"}])[0],
+        "alert_pause": vm._device_snapshot_state([{"status": production["pause"],
+                                                    "deviceStatus": "pause"}])[0],
+        "alert_protect": vm._device_snapshot_state([{"status": production["protect"],
+                                                      "deviceStatus": "protect"}])[0],
+        "alert_offline": vm._device_snapshot_state([{"status": production["unknown"],
+                                                      "deviceStatus": "unknown"}])[0],
+    }
+    check(states == {"running": "运行", "completed_finish": "完成",
+                     "completed_stop": "完成", "alert_pause": "告警",
+                     "alert_protect": "告警", "alert_offline": "告警"},
+          "实际 working/finish/pause/protect/unknown 值映射为运行/完成/告警")
+    states = {device["name"]: device["state"]
+              for device in vm.device_cards(root, {"online": True, "roots": 1})}
+    check(states.get("东华 DH7006B") == "正常",
+          "东华 online 显示正常，不冒充测试完成")
     page = today_page.render(root, share, {"online": True, "roots": 2}).decode("utf-8")
     check(page.count('class="device-card') == 3
           and "最近样品" in page and "待处理异常" in page and "快捷操作" in page,
@@ -288,29 +299,44 @@ def main() -> int:
         shutil.rmtree(empty)
     empty.mkdir(parents=True)
     check(vm.derive_experiments(empty) == [], "空目录不抛异常")
-    import donghua_store
+    import donghua_parse
     original_manifest = vm.manifest
     linked_rec = {"channel": "27-188-10-1", "testid": "x", "sample_id": "S-1",
                   "collected_at": "2027-01-01T10:00:00", "upload_complete": True}
     dh_root = empty / "donghua"
-    dh_root.mkdir()
-    (dh_root / "manifest.jsonl").write_text(json.dumps({
-        "experiment_id": "DH-47a99787", "label": "EIS exp", "types": ["EIS"],
-        "status": "ready", "sample_id": "S-1", "data_streams": [],
-    }) + "\n", encoding="utf-8")
+    for exp_id, rev_id, extra in (
+        ("DH-47a99787", "r-123456789abc", {"sample_id": "S-1", "barcode": "BC-1", "batch_id": "LOT-1"}),
+        ("DH-deadbeef", "r-abcdef123456", {}),
+    ):
+        revision = dh_root / "parsed" / exp_id / rev_id
+        revision.mkdir(parents=True)
+        exp = {"experiment_id": exp_id, "revision_id": rev_id, "label": "EIS exp",
+               "types": ["EIS"], "status": "ready", "data_streams": [], **extra}
+        (revision / "experiment.json").write_text(json.dumps(exp), encoding="utf-8")
+        pointer = dh_root / "current" / (exp_id + ".json")
+        pointer.parent.mkdir(parents=True, exist_ok=True)
+        pointer.write_text(json.dumps({"revision_id": rev_id}), encoding="utf-8")
+    rebuilt = donghua_parse.rebuild_manifest(empty)
+    rows_by_id = {row["experiment_id"]: row for row in rebuilt}
+    check(rows_by_id["DH-47a99787"].get("sample_id") == "S-1"
+          and rows_by_id["DH-47a99787"].get("barcode") == "BC-1"
+          and rows_by_id["DH-47a99787"].get("batch_id") == "LOT-1",
+          "生产 _manifest_row/rebuild_manifest 透传明确样品及批次键")
+    check(not any(rows_by_id["DH-deadbeef"].get(key)
+                  for key in ("sample_id", "barcode", "batch_id")),
+          "生产重建对缺键实验保留空关联状态")
     vm.manifest = lambda _root: [linked_rec]
     try:
         linked = vm.today(empty, None)
         peer = linked["recent"][0]["donghua_peers"]
         check(len(peer) == 1 and peer[0]["types"] == ["EIS"]
               and peer[0]["href"] == "/neware/analysis/donghua?exp=DH-47a99787",
-              "真实 donghua manifest 行的显式键进入同行模型与可用分析路由")
+              "parse→rebuild→view_models 通过共同显式键关联到有效实验路由")
         linked_html = today_page._row(linked["recent"][0])
-        check('href="/neware/analysis/donghua?exp=DH-47a99787"' in linked_html
-              and "CV other" not in linked_html,
-              "已关联东华 EIS/CV 行可点击打开对应分析页")
-        check(vm._donghua_peers(empty, {"barcode": "solo"}) == [],
-              "样品键缺失或不匹配时不猜配")
+        check('href="/neware/analysis/donghua?exp=DH-47a99787"' in linked_html,
+              "已关联东华实验可点击打开对应分析页")
+        check(vm._donghua_peers(empty, {"barcode": "NO-MATCH"}) == [],
+              "缺少共同显式键时不按名称猜配")
     finally:
         vm.manifest = original_manifest
     check(vm.today(empty, None)["datasets"] == 0, "空目录今天页可读")

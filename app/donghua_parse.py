@@ -638,6 +638,11 @@ def _manifest_row(exp: dict) -> dict:
         "channel": channel,
         "synced_at": exp.get("synced_at"),
         "content_sha1": exp.get("content_sha1"),
+        # Cross-instrument joins may use only identifiers already present in source metadata.
+        # Never derive these from experiment labels or paths.
+        "sample_id": exp.get("sample_id"),
+        "barcode": exp.get("barcode"),
+        "batch_id": exp.get("batch_id"),
     }
 
 
