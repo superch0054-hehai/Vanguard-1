@@ -4,7 +4,8 @@
 工作区：`feat/agent-design`
 远端基线：`upstream/main` / `FETCH_HEAD` = `1794a05a3228fb3d7bbfc1fa1a47923b57ac2b95`（本次 `git fetch upstream main` 成功，远端与缓存一致）
 修复前 HEAD：`36a793d1a38546ef7704572c1af2bcba03b2298a`
-实现提交：`d73dfe8`（`fix(ui): preserve AI prefills and complete overview data`）
+实现提交：`d73dfe8`（`fix(ui): preserve AI prefills and complete overview data`）<br>
+复审修复提交：`0b7ca17`（214 快照聚合、东华卡片目标、展开后定位）
 
 ## 修改内容
 
@@ -43,4 +44,4 @@
 
 ## PR 复审
 
-本报告随实现提交供 PR 评审 bot 独立复审。评审结论以 bot 回复为准；作者未自行判定评审合格。
+首轮 PR 评审 bot 指出 3 项问题：总览未聚合 214 快照、东华设备卡落到旧重定向入口、确认区在填充内容前滚动。修复与回归已并入 `0b7ca17`；该 bot 已收到最终修复后的提交和本报告进行第二轮只读复审。最终评审结论以 bot 回复为准；作者未自行判定评审合格。
