@@ -40,7 +40,9 @@ def _row(rec: dict) -> str:
     ret_html = c.esc(_pct(retention)) + ((" " + c.tag(note)) if note else "")
     peers = rec.get("donghua_peers") or []
     if peers:
-        cross = "；".join(f'{peer["label"]}（{"/".join(peer["types"])}）' for peer in peers)
+        cross = "；".join(
+            f'<a href="{c.esc(peer["href"])}">{c.esc(peer["label"])}'
+            f'（{c.esc("/".join(peer["types"]))}）</a>' for peer in peers)
     else:
         cross = "东华 EIS/CV 未关联（缺少共同样品/批次键）"
     return (
@@ -50,7 +52,7 @@ def _row(rec: dict) -> str:
         f"<td>{status}</td>"
         f'<td class="num">{c.esc(_cycles(rec))}</td>'
         f'<td class="num">{ret_html}</td>'
-        f'<td>{c.esc(cross)}</td>'
+        f'<td>{cross}</td>'
         f'<td class="mono">{c.esc(vm.human_ts(rec.get("collected_at")))}</td></tr>'
     )
 

@@ -305,6 +305,10 @@ def main() -> int:
               and "dh-eis-1" in peer[0]["href"]
               and peer[0]["href"].startswith("/neware/analysis/donghua?exp="),
               "最近样品只按完全相同显式键展示东华 EIS/CV")
+        linked_html = today_page._row(linked["recent"][0])
+        check('href="/neware/analysis/donghua?exp=dh-eis-1"' in linked_html
+              and "CV other" not in linked_html,
+              "已关联东华 EIS/CV 行可点击打开对应分析页")
         check(vm._donghua_peers(empty, {"barcode": "solo"}) == [],
               "样品键缺失或不匹配时不猜配")
     finally:
