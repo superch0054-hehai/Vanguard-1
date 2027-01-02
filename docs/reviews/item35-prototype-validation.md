@@ -6,12 +6,14 @@
 修复前 HEAD：`36a793d1a38546ef7704572c1af2bcba03b2298a`
 实现提交：`d73dfe8`（`fix(ui): preserve AI prefills and complete overview data`）<br>
 复审修复提交：`0b7ca17`（214 快照聚合、东华卡片目标、展开后定位）
+本轮待提交修复：总通道数、214 无快照告警、双设备数据入口
 
 ## 修改内容
 
 - AI 路由预填在 HTML 中只进入经 `html.escape` 转义的 textarea value，并由 `data-route-prefill` 标记。JS 在异步会话列表返回前就锁定新会话状态；历史存在时不打开、不回放旧会话，预填不自动发送。用户手动发送仍走既有 `/ai/ask` 流程。
 - 总览最近样品取 manifest 的真实记录；设备卡从设备 registry、逐设备 Neware 实时快照和东华 health/catalog 汇总；214 的异常按其 80 个注册通道独立统计。超声设备没有 registry 或数据接口，显示为禁用的“未接入数据服务”；未加入任何原型样例数据。
-- 总览增加设备异常区、快捷入口和独立 AI 助手入口。离线/暂停通道仍链接到对应设备页；没有待确认报告时显示空状态。
+- 总览增加设备异常区、快捷入口和独立 AI 助手入口。通道总数按 registry 汇总 188 与 214 的 88 个已登记通道；已注册设备完全缺少快照时明确显示“暂无实时快照”警告。最近样品旁的 188 和 214 数据集入口分别指向各自列表。
+- 离线/暂停通道仍链接到对应设备页；没有待确认报告时显示空状态。
 - 待确认报告入口改为 `/neware/ai?pending=1`；AI 页立即读取既有 `/ai/pending`，在确认区展开后再定位可操作内容。开始生成仍须用户点击既有确认按钮，服务端沿用原校验及报告启动流程。
 - 未改变新威设备控制 API、Agent 工具权限或报告确认服务端契约。
 
@@ -34,7 +36,7 @@
 
 ## 验证
 
-- 定向：`bash scripts/check.sh --only selftest_ui_ai.py selftest_ui_routes.py selftest_ui_models.py selftest_ui_layout.py selftest_write_auth.py`：5/5 套件通过，0 skip。
+- 定向：`bash scripts/check.sh --only selftest_ui_ai.py selftest_ui_routes.py selftest_ui_models.py selftest_ui_layout.py selftest_write_auth.py`：5/5 套件通过，0 skip。模型测试覆盖 88 通道总数、缺失 214 快照告警和 188/214 数据入口。
 - 全量：`PATH=/tmp/item35-bin:$PATH bash scripts/check.sh`：76 套，70 PASS、6 FAIL；13 条 SKIP 记录分布在 9 套。没有套件以 137 退出。
 - 6 个全量失败套件均由环境缺少 matplotlib 引起：`selftest_analysis_pipeline.py`、`selftest_console_snapshot.py`、`selftest_figures_mpl.py`、`selftest_report.py`、`selftest_report_mass.py`、`selftest_source_binding.py`。`console_snapshot` 的 17 项 SVG/渲染断言都因该导入失败。
 - 首次全量运行还暴露本机没有 `python` 命令，导致 `selftest_deploy.py` 的临时假 SSH 脚本无法启动。使用 `/tmp/item35-bin/python -> /usr/bin/python3` 兼容入口重跑后 `selftest_deploy.py` 通过；没有修改项目部署脚本、SSH 配置或安装依赖。
@@ -44,4 +46,5 @@
 
 ## PR 复审
 
-首轮 PR 评审 bot 指出 3 项问题：总览未聚合 214 快照、东华设备卡落到旧重定向入口、确认区在填充内容前滚动。修复与回归已并入 `0b7ca17`；该 bot 已收到最终修复后的提交和本报告进行第二轮只读复审。最终评审结论以 bot 回复为准；作者未自行判定评审合格。
+首轮 PR 评审 bot 指出 3 项问题：总览未聚合 214 快照、东华设备卡落到旧重定向入口、确认区在填充内容前滚动。修复与回归已并入 `0b7ca17`。
+第二轮 bot 复审确认上述修复，并指出三项总览遗漏：总通道数仍硬编码为 8、缺少 214 快照时未告警、所有数据集入口只到 188 列表。本轮已修复并补充对应测试；提交与最终 PR 复审仍待完成。作者未自行判定评审合格。

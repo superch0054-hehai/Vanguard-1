@@ -72,10 +72,11 @@ def render(root: Path, share_dir=None, donghua=None) -> bytes:
     d = data.get("donghua") or {}
     date = datetime.now().strftime("%m 月 %d 日")
     actions = (f'<span class="today-date">{c.esc(date)}</span>'
-               + c.btn("全部数据集", "/neware/datasets/neware"))
+               + c.btn("188 数据集", "/neware/datasets/neware")
+               + c.btn("214 数据集", "/neware/datasets/neware214"))
 
     metrics = (f'<div class="metric-grid today-metrics">'
-               + c.metric("通道", "8", "路")
+               + c.metric("通道", str(data["channels"]), "路")
                + c.metric("运行", str(data["running"]), "路", "brand" if data["running"] else "")
                + c.metric("离线 / 过期", str(data["offline"]), "路", "bad" if data["offline"] else "")
                + c.metric("数据集", str(data["datasets"]), "个")
@@ -97,7 +98,8 @@ def render(root: Path, share_dir=None, donghua=None) -> bytes:
         recent = c.table(["样品 / 数据集", "通道", "状态", "圈数", "保持率", "采集时间"], rows)
     else:
         recent = c.empty("还没有样品数据", "采集器写入第一条 manifest 后，这里会出现。",
-                         action=c.btn("查看数据集", "/neware/datasets/neware"), icon_name="folder")
+                         action=(c.btn("188 数据集", "/neware/datasets/neware")
+                                 + c.btn("214 数据集", "/neware/datasets/neware214")), icon_name="folder")
 
     device_cards = []
     for device in data.get("devices") or []:
@@ -161,7 +163,8 @@ def render(root: Path, share_dir=None, donghua=None) -> bytes:
 <section class="block">
   <div class="section-head"><h2>最近样品</h2>
     <div class="section-tail"><span class="count">最近 {len(data["recent"])} 条</span>
-      <a class="btn ghost" href="/neware/datasets/neware">全部</a></div>
+      <a class="btn ghost" href="/neware/datasets/neware">188 数据集</a>
+      <a class="btn ghost" href="/neware/datasets/neware214">214 数据集</a></div>
   </div>
   {recent}
 </section>"""

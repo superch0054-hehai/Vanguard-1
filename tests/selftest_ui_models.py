@@ -93,6 +93,7 @@ def main() -> int:
     check(today["datasets"] == 3, "数据集数量")
     check(today["running"] == 2, "运行通道数量")
     check(today["offline"] >= 1, "离线通道计入")
+    check(today["channels"] == 88, "总览通道总数覆盖已注册的 188 与 214")
     titles = [i["title"] for i in today["items"]]
     check(any("离线" in item["title"] for item in today["alerts"]),
           "设备快照异常单独进入异常区")
@@ -112,6 +113,9 @@ def main() -> int:
           "工作台快捷入口直达独立问答/工步/报告页")
     check('href="/neware/datasets/donghua"' in page,
           "东华设备卡直接进入现存数据页（避免旧设备地址重定向）")
+    check('<b class="metric-v">88<span class="unit">路</span></b>' in page and 'href="/neware/datasets/neware214"' in page
+          and 'href="/neware/datasets/neware">188 数据集</a>' in page,
+          "总览显示完整通道数并提供 188/214 独立数据入口")
     import grid_live
     stamp = datetime.now().astimezone().isoformat(timespec="seconds")
     rows_214 = []
@@ -134,6 +138,17 @@ def main() -> int:
     check(overview_214["offline"] >= 80 and alert_214.get("href") == "/neware/devices/bts214"
           and "没有实时快照" in alert_214.get("title", ""),
           "总览按 registry 汇总 214 的 80 个真实快照并显示整机异常", str(alert_214))
+    (root / "grid_live.json").write_text(json.dumps({
+        "schema_version": 2, "updated_at": stamp, "stale_after_s": 30,
+        "instruments": [{"instrument_id": "neware_bts_214", "connected": False,
+                         "rows": 0}], "channels": [],
+    }), encoding="utf-8")
+    missing_rows = vm.today(root, share)
+    missing_alert = next((item for item in missing_rows["alerts"]
+                          if item["href"] == "/neware/devices/bts214"), {})
+    check("暂无实时快照" in missing_alert.get("title", "")
+          and missing_alert.get("tone") == "warn",
+          "214 注册但没有任何快照时明确告警，避免显示无异常")
     rows_214[0].update(status="offline", deviceStatus="unknown")
     rows_214[1].update(status="warn", deviceStatus="pause", testId="214-2")
     for row in rows_214[2:]:
