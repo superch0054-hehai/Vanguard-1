@@ -1,0 +1,46 @@
+# Item 35：原型对齐修复与验证报告
+
+日期：2027-01-02
+工作区：`feat/agent-design`
+远端基线：`upstream/main` / `FETCH_HEAD` = `1794a05a3228fb3d7bbfc1fa1a47923b57ac2b95`（本次 `git fetch upstream main` 成功，远端与缓存一致）
+修复前 HEAD：`36a793d1a38546ef7704572c1af2bcba03b2298a`
+实现提交：`d73dfe8`（`fix(ui): preserve AI prefills and complete overview data`）
+
+## 修改内容
+
+- AI 路由预填在 HTML 中只进入经 `html.escape` 转义的 textarea value，并由 `data-route-prefill` 标记。JS 在异步会话列表返回前就锁定新会话状态；历史存在时不打开、不回放旧会话，预填不自动发送。用户手动发送仍走既有 `/ai/ask` 流程。
+- 总览最近样品取 manifest 的真实记录；设备卡从设备 registry、Neware 实时快照和东华 health/catalog 汇总。超声设备没有 registry 或数据接口，显示为禁用的“未接入数据服务”；未加入任何原型样例数据。
+- 总览增加设备异常区、快捷入口和独立 AI 助手入口。离线/暂停通道仍链接到对应设备页；没有待确认报告时显示空状态。
+- 待确认报告入口改为 `/neware/ai?pending=1`；AI 页立即读取既有 `/ai/pending` 并定位确认区。开始生成仍须用户点击既有确认按钮，服务端沿用原校验及报告启动流程。
+- 未改变新威设备控制 API、Agent 工具权限或报告确认服务端契约。
+
+## 原型页面映射
+
+原型共有 18 个 `page-*` 页面。新版总览 `page-accueil2` 对应 `/today`；旧版 `page-accueil` 是同一路由的早期原型，不另建生产页面。当前 `/neware` 保留为既有独立 AI 助手入口。工作台 `/today` 对应真实 manifest、快照、东华状态、报告状态和待处理请求，不呈现原型中的演示样品或虚构告警。
+
+| 原型页 | 当前入口 / 处理 | 数据与交互 |
+|---|---|---|
+| `page-accueil2`, `page-accueil` | 新版 `/today`；`page-accueil` 为旧原型，`/neware` 保持既有 AI 助手入口 | manifest 最近样品、Neware snapshots、东华 health/catalog；四设备卡、异常区、快捷入口、空状态 |
+| `page-ia` | `/neware/ai` | `/ai/sessions`、`/ai/sessions/messages`、`/ai/ask` SSE、`/ai/agent/health`、`/ai/pending`；预填不自动发送 |
+| `page-steps`, `page-steps-complet`, `page-steps-source`, `page-steps-lib`, `page-steps-recent` | `/neware/steps` 的模板、来源/保护、计算、预览和导出流程 | `/neware/steps/api/catalog`、`analyze`、`compute`、`revise`、`export`、`xml` |
+| `page-bts`, `page-bts214`, `page-dh` | `/neware/devices/bts`、`/neware/devices/bts214`、`/neware/devices/dh` | 新威通道实时快照；东华 health/frame；保持只读展示及原设备权限边界 |
+| `page-data`, `page-data214`, `page-datadh` | `/neware/datasets/neware`、`neware214`、`donghua` | 新威归档 manifest/bucket 与东华 catalog；空数据仍使用现有空状态 |
+| `page-rnew`, `page-rbts` | `/neware/reports/new`（含 `instrument` 参数） | 既有设备和真实数据集选择、报告草稿/预览流程 |
+| `page-reports`, `page-rdh` | `/neware/reports`、`/neware/reports/donghua` | 既有 Neware 报告历史及东华表征报告流程 |
+| `page-analyse` | `/neware/analysis` | 现有数据集选择和分析 API |
+
+原型中的固定样品编号、样品关联、保存/导出演示结果及虚构告警均未接入运行页面。
+
+## 验证
+
+- 定向：`bash scripts/check.sh --only selftest_ui_ai.py selftest_ui_routes.py selftest_ui_models.py selftest_ui_layout.py selftest_write_auth.py`：5/5 套件通过，0 skip。
+- 全量：`PATH=/tmp/item35-bin:$PATH bash scripts/check.sh`：76 套，70 PASS、6 FAIL；13 条 SKIP 记录分布在 9 套。没有套件以 137 退出。
+- 6 个全量失败套件均由环境缺少 matplotlib 引起：`selftest_analysis_pipeline.py`、`selftest_console_snapshot.py`、`selftest_figures_mpl.py`、`selftest_report.py`、`selftest_report_mass.py`、`selftest_source_binding.py`。`console_snapshot` 的 17 项 SVG/渲染断言都因该导入失败。
+- 首次全量运行还暴露本机没有 `python` 命令，导致 `selftest_deploy.py` 的临时假 SSH 脚本无法启动。使用 `/tmp/item35-bin/python -> /usr/bin/python3` 兼容入口重跑后 `selftest_deploy.py` 通过；没有修改项目部署脚本、SSH 配置或安装依赖。
+- `vendor/dh_pkgs` 不存在，系统 Python 3.12.3 无 matplotlib；项目已有 `scripts/dh_setup.sh` 要求的离线包也不在工作区，故未更改依赖或部署环境。
+- SKIP 来自缺少本机东华样本目录，以及报告级测试缺少 numpy/scipy。Node 22.23.3 的 DOM/VM 行为测试、真实控制台 HTTP 路由冒烟、模型/快照测试和写权限测试均通过；本机没有 Chromium/Playwright 等浏览器运行时，因此未声称完成真实浏览器引擎截图验收。
+- `python3 -m compileall -q app/ui tests/selftest_ui_ai.py tests/selftest_ui_models.py tests/selftest_ui_routes.py` 与 `git diff --check` 通过。
+
+## PR 复审
+
+本报告随实现提交供 PR 评审 bot 独立复审。评审结论以 bot 回复为准；作者未自行判定评审合格。
