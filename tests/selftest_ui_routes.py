@@ -118,6 +118,7 @@ def main() -> int:
             ("/neware/datasets/neware214", "新威 214"),
             ("/neware/datasets/neware214", "本期没有数据集"),
             ("/neware/datasets/donghua", "数据集 · 东华"),
+            ("/neware/analysis/donghua?exp=DH-47a99787", "电化学分析"),
             ("/ui-preview", "UI 预览"),
         ]
         bodies = {}

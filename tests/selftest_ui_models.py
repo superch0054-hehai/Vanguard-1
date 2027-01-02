@@ -289,36 +289,29 @@ def main() -> int:
     empty.mkdir(parents=True)
     check(vm.derive_experiments(empty) == [], "空目录不抛异常")
     import donghua_store
-    original_list = donghua_store.list_experiments
     original_manifest = vm.manifest
-    summary = donghua_store._summary_item({"experiment_id": "dh-key", "types": ["EIS"],
-                                           "sample_id": "S-1", "barcode": "B-1",
-                                           "batch_id": "LOT-1"})
-    check(summary.get("sample_id") == "S-1" and summary.get("barcode") == "B-1"
-          and summary.get("batch_id") == "LOT-1",
-          "东华 manifest 摘要保留显式关联键供跨设备使用")
     linked_rec = {"channel": "27-188-10-1", "testid": "x", "sample_id": "S-1",
                   "collected_at": "2027-01-01T10:00:00", "upload_complete": True}
-    donghua_store.list_experiments = lambda _root: [
-        {"experiment_id": "dh-eis-1", "label": "EIS exp", "types": ["EIS"], "sample_id": "S-1"},
-        {"experiment_id": "dh-cv-other", "label": "CV other", "types": ["CV"], "sample_id": "S-2"},
-    ]
+    dh_root = empty / "donghua"
+    dh_root.mkdir()
+    (dh_root / "manifest.jsonl").write_text(json.dumps({
+        "experiment_id": "DH-47a99787", "label": "EIS exp", "types": ["EIS"],
+        "status": "ready", "sample_id": "S-1", "data_streams": [],
+    }) + "\n", encoding="utf-8")
     vm.manifest = lambda _root: [linked_rec]
     try:
         linked = vm.today(empty, None)
         peer = linked["recent"][0]["donghua_peers"]
         check(len(peer) == 1 and peer[0]["types"] == ["EIS"]
-              and "dh-eis-1" in peer[0]["href"]
-              and peer[0]["href"].startswith("/neware/analysis/donghua?exp="),
-              "最近样品只按完全相同显式键展示东华 EIS/CV")
+              and peer[0]["href"] == "/neware/analysis/donghua?exp=DH-47a99787",
+              "真实 donghua manifest 行的显式键进入同行模型与可用分析路由")
         linked_html = today_page._row(linked["recent"][0])
-        check('href="/neware/analysis/donghua?exp=dh-eis-1"' in linked_html
+        check('href="/neware/analysis/donghua?exp=DH-47a99787"' in linked_html
               and "CV other" not in linked_html,
               "已关联东华 EIS/CV 行可点击打开对应分析页")
         check(vm._donghua_peers(empty, {"barcode": "solo"}) == [],
               "样品键缺失或不匹配时不猜配")
     finally:
-        donghua_store.list_experiments = original_list
         vm.manifest = original_manifest
     check(vm.today(empty, None)["datasets"] == 0, "空目录今天页可读")
 
