@@ -1,0 +1,36 @@
+[server]
+host = "0.0.0.0"
+port = 8443
+tls_cert = ""
+tls_key = ""
+max_upload_bytes = 268435456
+allowed_source_groups = [
+    "Data_Original_800mAh",
+    "Data_Original_1000mAh",
+]
+
+[paths]
+state_dir = "/var/lib/metal-importer"
+staging_dir = "/var/lib/metal-importer/staging"
+archive_dir = "/var/lib/metal-importer/archive"
+ledger_db = "/var/lib/metal-importer/ledger.sqlite3"
+lock_file = "/var/lib/metal-importer/worker.lock"
+
+[tdengine]
+ws_url = "ws://127.0.0.1:6041"
+database = "cycle_data"
+stable = "detail_point_v1"
+username_env = "TDENGINE_USERNAME"
+password_env = "TDENGINE_PASSWORD"
+max_retries = 5
+connect_retries = 5
+read_timeout_seconds = 300
+batch_size = 2000
+
+[worker]
+poll_interval_seconds = 2
+max_time_span_days = 3660
+
+[logging]
+level = "INFO"
+

@@ -1,0 +1,12 @@
+# 本地配置与凭据
+deploy/*.env
+local_sender/config.toml
+metal_importer/config.toml
+
+# 发送端运行台账
+local_sender/state/
+*.sqlite3
+*.sqlite3-*
+
+# 导入运行产物
+*.log
