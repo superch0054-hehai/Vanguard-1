@@ -363,20 +363,25 @@ def today(root: Path, share_dir=None, donghua=None) -> dict:
     offline = [s for s in snaps if s.get("status") == "offline"]
     running = [s for s in snaps if s.get("status") == "running"]
     alerts: list[dict] = []
+    # 214 通道告警优先展示，避免 188 的逐通道异常占满总览前六项。
     for instrument_id, label, href in (
-            ("neware_bts_188", "常温测试柜", "/neware/devices/bts"),
-            ("neware_bts_214", "高低温测试柜", "/neware/devices/bts214")):
+            ("neware_bts_214", "高低温测试柜", "/neware/devices/bts214"),
+            ("neware_bts_188", "常温测试柜", "/neware/devices/bts")):
         device_rows = [s for s in snaps
                        if instrument_id_of({"channel": s.get("channel"),
                                             "instrument_id": s.get("instrument_id"),
                                             "devid": s.get("devid")}) == instrument_id]
         down = [s for s in device_rows if s.get("status") == "offline"]
         expected = expected_channels.get(instrument_id, 0)
-        if expected and not device_rows:
-            alerts.insert(0, {"tone": "warn", "title": label + "暂无实时快照",
-                             "meta": "尚未收到该设备的通道快照", "href": href,
-                             "action": "查看设备"})
-            continue
+        if expected and len(device_rows) < expected:
+            if device_rows:
+                title = label + "快照不完整"
+                meta = f"收到 {len(device_rows)}/{expected} 个通道快照"
+            else:
+                title = label + "暂无实时快照"
+                meta = "尚未收到该设备的通道快照"
+            alerts.insert(0, {"tone": "warn", "title": title, "meta": meta,
+                             "href": href, "action": "查看设备"})
         if expected and len(down) >= expected:
             msg = (down[0].get("message") or "快照不可用") if down else "快照不可用"
             alert = {"tone": "bad", "title": label + ("快照已过期" if "过期" in msg
@@ -446,6 +451,7 @@ def today(root: Path, share_dir=None, donghua=None) -> dict:
 
     recent = [_with_soh(root, rec)
               for rec in sorted(rows, key=_sort_time, reverse=True)[:7]]
+    alerts.sort(key=lambda item: item["href"] != "/neware/devices/bts214")
     report_items = reports(root, share_dir)
     return {
         "snapshots": snaps,

@@ -164,6 +164,49 @@ def main() -> int:
     check(any("高低温测试柜暂无实时快照" in item["title"]
               for item in mixed_missing["alerts"]),
           "188 通道异常较多时仍优先显示 214 缺失快照告警")
+    row_214_running = grid_live.empty_snapshot("27-214-1-1")
+    row_214_running.update(instrument_id="neware_bts_214", status="running",
+                           deviceStatus="working", snapshotAt=stamp)
+    (root / "grid_live.json").write_text(json.dumps({
+        "schema_version": 2, "updated_at": stamp, "stale_after_s": 30,
+        "instruments": [{"instrument_id": "neware_bts_214", "connected": True,
+                         "rows": 1}], "channels": [row_214_running],
+    }), encoding="utf-8")
+    sparse_running_214 = vm.today(root, share)
+    sparse_running_alert = next((item for item in sparse_running_214["alerts"]
+                                 if item["href"] == "/neware/devices/bts214"), {})
+    check("快照不完整" in sparse_running_alert.get("title", "")
+          and "1/80" in sparse_running_alert.get("meta", ""),
+          "214 只有一条运行快照时仍提示其余已注册通道缺失",
+          str(sparse_running_alert))
+    rows_188_paused = []
+    for channel in range(1, 9):
+        row = grid_live.empty_snapshot(f"27-188-10-{channel}")
+        row.update(status="warn", deviceStatus="pause", snapshotAt=stamp,
+                   testId=f"188-{channel}")
+        rows_188_paused.append(row)
+    row_214_offline = grid_live.empty_snapshot("27-214-1-1")
+    row_214_offline.update(instrument_id="neware_bts_214", status="offline",
+                           deviceStatus="unknown", snapshotAt=stamp,
+                           message="214 通道离线")
+    row_214_paused = grid_live.empty_snapshot("27-214-1-2")
+    row_214_paused.update(instrument_id="neware_bts_214", status="warn",
+                          deviceStatus="pause", snapshotAt=stamp, testId="214-2")
+    (root / "grid_live.json").write_text(json.dumps({
+        "schema_version": 2, "updated_at": stamp, "stale_after_s": 30,
+        "instruments": [{"instrument_id": "neware_bts_188", "connected": True,
+                         "rows": 8},
+                        {"instrument_id": "neware_bts_214", "connected": True,
+                         "rows": 2}],
+        "channels": rows_188_paused + [row_214_offline, row_214_paused],
+    }), encoding="utf-8")
+    noisy_188 = vm.today(root, share)
+    noisy_214_alerts = [item for item in noisy_188["alerts"]
+                        if item["href"] == "/neware/devices/bts214"]
+    check(any("离线" in item["title"] for item in noisy_214_alerts)
+          and any("暂停" in item["title"] for item in noisy_214_alerts),
+          "六条以上 188 暂停告警不遮住 214 的缺失快照和离线告警",
+          str(noisy_188["alerts"]))
     rows_214[0].update(status="offline", deviceStatus="unknown")
     rows_214[1].update(status="warn", deviceStatus="pause", testId="214-2")
     for row in rows_214[2:]:

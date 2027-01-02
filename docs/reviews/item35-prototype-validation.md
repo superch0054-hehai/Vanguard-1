@@ -37,7 +37,7 @@
 ## 验证
 
 - 定向：`bash scripts/check.sh --only selftest_ui_ai.py selftest_ui_routes.py selftest_ui_models.py selftest_ui_layout.py selftest_write_auth.py`：5/5 套件通过，0 skip。模型测试覆盖 88 通道总数、缺失 214 快照告警和 188/214 数据入口。
-- 全量：`PATH=/tmp/item35-bin:$PATH bash scripts/check.sh`：76 套，70 PASS、6 FAIL；13 条 SKIP 记录分布在 9 套。没有套件以 137 退出。
+- 全量：`PATH=/tmp/item35-bin:$PATH bash scripts/check.sh`：76 套，70 PASS、6 FAIL；13 条 SKIP 记录分布在 9 套。没有套件以 137 退出。该次运行包含最新 overview alert 排序与稀疏快照回归。
 - 6 个全量失败套件均由环境缺少 matplotlib 引起：`selftest_analysis_pipeline.py`、`selftest_console_snapshot.py`、`selftest_figures_mpl.py`、`selftest_report.py`、`selftest_report_mass.py`、`selftest_source_binding.py`。`console_snapshot` 的 17 项 SVG/渲染断言都因该导入失败。
 - 首次全量运行还暴露本机没有 `python` 命令，导致 `selftest_deploy.py` 的临时假 SSH 脚本无法启动。使用 `/tmp/item35-bin/python -> /usr/bin/python3` 兼容入口重跑后 `selftest_deploy.py` 通过；没有修改项目部署脚本、SSH 配置或安装依赖。
 - `vendor/dh_pkgs` 不存在，系统 Python 3.12.3 无 matplotlib；项目已有 `scripts/dh_setup.sh` 要求的离线包也不在工作区，故未更改依赖或部署环境。
@@ -48,4 +48,4 @@
 
 首轮 PR 评审 bot 指出 3 项问题：总览未聚合 214 快照、东华设备卡落到旧重定向入口、确认区在填充内容前滚动。修复与回归已并入 `0b7ca17`。
 第二轮 bot 复审确认上述修复，并指出三项总览遗漏：总通道数仍硬编码为 8、缺少 214 快照时未告警、所有数据集入口只到 188 列表。本轮已修复并补充对应测试。
-第三轮 bot 复审指出：大量 188 单通道异常可能挤掉 214 缺失快照警告；也要求覆盖部分 214 快照。已将设备级快照异常置于逐通道告警之前，并补上 188/214 混合异常与 214 部分快照测试。新代码在 `e30f27a` 之后有未提交修复，定向测试 5/5 通过；全量重跑及最终复审尚待完成。作者未自行判定评审合格。
+第三轮 bot 复审指出：大量 188 单通道异常可能挤掉 214 缺失快照警告，且只收到一条运行快照时未提示其他通道缺失。第四轮复审又指出 188 暂停告警可能遮住 214 的部分通道故障。现已针对登记通道少于预期的情况显示快照不完整提示，并在裁剪前将 214 异常排在 188 之前；模型测试覆盖稀疏运行快照、混合设备故障和 214 部分快照。定向测试 5/5 通过、0 skip；全量重跑正在进行，最终 PR 复审待完成。作者未自行判定评审合格。
