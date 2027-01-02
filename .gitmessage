@@ -1,0 +1,14 @@
+# <type>(<scope>): <subject>  ← 祈使句，≤50 字符，结尾无句号
+# type: feat | fix | docs | style | refactor | test | perf | chore | revert
+#
+# 为什么：
+# -
+#
+# 改了什么：
+# -
+#
+# 手工验证：（可选，仅 CI 覆盖不到的验证）
+# -
+#
+# Fixes #<issue>            （如有）
+# BREAKING CHANGE: <说明>   （如有契约变更，且标题 type 后加 !）
