@@ -1,0 +1,32 @@
+[data]
+root = "D:/温大数据"
+source_groups = [
+    "Data_Original_800mAh",
+    "Data_Original_1000mAh",
+]
+use_ready_marker = true
+stability_checks = 2
+stability_interval_seconds = 5
+min_stable_seconds = 30
+verify_zip = true
+
+[server]
+base_url = "https://10.208.17.75:8443"
+token_env = "METAL_IMPORTER_TOKEN"
+verify_tls = true
+ca_cert = "metal-importer.crt"
+client_cert = ""
+client_key = ""
+timeout_seconds = 120
+max_retries = 5
+retry_base_seconds = 0.5
+poll_interval_seconds = 2
+
+[state]
+db_path = "state/local_sender.sqlite3"
+lock_path = "state/local_sender.lock"
+scan_interval_seconds = 30
+
+[logging]
+level = "INFO"
+
