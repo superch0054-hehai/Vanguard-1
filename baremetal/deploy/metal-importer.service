@@ -1,0 +1,31 @@
+[Unit]
+Description=TDengine Detail dataset receiver API
+After=network-online.target taosadapter.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=metal-importer
+Group=metal-importer
+WorkingDirectory=/opt/metal-importer
+Environment=PYTHONPATH=/opt/metal-importer/vendor:/opt/metal-importer
+EnvironmentFile=/etc/metal-importer/env
+ExecStart=/usr/bin/python3 -m metal_importer.server --config /etc/metal-importer/config.toml
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=30
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+UMask=0027
+ReadWritePaths=/var/lib/metal-importer
+
+[Install]
+WantedBy=multi-user.target
+
