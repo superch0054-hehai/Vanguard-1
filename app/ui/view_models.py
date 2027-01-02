@@ -336,7 +336,7 @@ def device_cards(root: Path, donghua=None) -> list[dict]:
     online = bool(dh.get("online"))
     dh_stat = (f"{int(dh.get('roots') or 0)} 个实验目录" if online else "服务未启动")
     cards.append({"name": "东华 DH7006B", "kind": "电化学表征",
-                  "href": "/neware/devices/dh", "stat": dh_stat, "enabled": True})
+                  "href": "/neware/datasets/donghua", "stat": dh_stat, "enabled": True})
     # 原型中的超声检测仪没有平台注册或数据接口，明确显示未接入并禁用。
     cards.append({"name": "超声检测仪", "kind": "未接入数据服务",
                   "href": "", "stat": "暂不可用", "enabled": False})
@@ -344,7 +344,18 @@ def device_cards(root: Path, donghua=None) -> list[dict]:
 
 def today(root: Path, share_dir=None, donghua=None) -> dict:
     """今天页需要的全部真实数据。"""
-    snaps = snapshots(root)
+    try:
+        import instruments
+        import paths
+        registry = instruments.load_registry(Path(paths.CONFIG_DIR) / "devices.json")
+    except Exception:
+        registry = []
+    if registry:
+        snaps = [snap for spec in registry for snap in snapshots(root, spec.instrument_id)]
+        expected_channels = {spec.instrument_id: len(spec.channels) for spec in registry}
+    else:
+        snaps = snapshots(root)
+        expected_channels = {"neware_bts_188": len(LIVE_CHANNELS)}
     rows = manifest(root)
     st = status(root)
     items: list[dict] = []
@@ -352,13 +363,6 @@ def today(root: Path, share_dir=None, donghua=None) -> dict:
     offline = [s for s in snaps if s.get("status") == "offline"]
     running = [s for s in snaps if s.get("status") == "running"]
     alerts: list[dict] = []
-    try:
-        import instruments
-        import paths
-        registry = instruments.load_registry(Path(paths.CONFIG_DIR) / "devices.json")
-        expected_channels = {spec.instrument_id: len(spec.channels) for spec in registry}
-    except Exception:
-        expected_channels = {"neware_bts_188": len(LIVE_CHANNELS)}
     for instrument_id, label, href in (
             ("neware_bts_188", "常温测试柜", "/neware/devices/bts"),
             ("neware_bts_214", "高低温测试柜", "/neware/devices/bts214")):

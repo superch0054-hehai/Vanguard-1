@@ -3334,7 +3334,8 @@ function boot(frames, opts) {
     const el = {
       id: id || '', tagName: 'DIV', children: [], className: '', style: {},
       scrollHeight: 0, scrollTop: 0,       /* 输入框自适应高度 / 会话区滚动用 */
-      scrollIntoView: (options) => { scrolls.push({ id: id || '', options: options || {} }); },
+      scrollIntoView: (options) => { scrolls.push({ id: id || '', options: options || {},
+        visible: !el.hidden, html: el.innerHTML || '' }); },
       appendChild: (c) => { try { c.parentNode = el; } catch (e) {}
                             el.children.push(c); return c; },
       _attrs: {},
@@ -4070,6 +4071,8 @@ def test_home_js_ask_behaviour() -> int:
          "★★ 有历史会话时不自动打开/回放旧会话，草稿不串入历史 sid",
          json.dumps(_ph, ensure_ascii=False))
     c.ok(_ph.get("pending_visible") is True and len(_ph.get("scrolls") or []) == 1
+         and _ph["scrolls"][0].get("visible") is True
+         and "开始生成" in _ph["scrolls"][0].get("html", "")
          and o.get("prefill_history_confirm") == ["/ai/report-approve"],
          "★ pending=1 初始化立即定位待确认报告；确认动作仍需用户点击",
          json.dumps({"pending": _ph.get("pending_visible"), "scrolls": _ph.get("scrolls"),

@@ -9,9 +9,9 @@
 ## 修改内容
 
 - AI 路由预填在 HTML 中只进入经 `html.escape` 转义的 textarea value，并由 `data-route-prefill` 标记。JS 在异步会话列表返回前就锁定新会话状态；历史存在时不打开、不回放旧会话，预填不自动发送。用户手动发送仍走既有 `/ai/ask` 流程。
-- 总览最近样品取 manifest 的真实记录；设备卡从设备 registry、Neware 实时快照和东华 health/catalog 汇总。超声设备没有 registry 或数据接口，显示为禁用的“未接入数据服务”；未加入任何原型样例数据。
+- 总览最近样品取 manifest 的真实记录；设备卡从设备 registry、逐设备 Neware 实时快照和东华 health/catalog 汇总；214 的异常按其 80 个注册通道独立统计。超声设备没有 registry 或数据接口，显示为禁用的“未接入数据服务”；未加入任何原型样例数据。
 - 总览增加设备异常区、快捷入口和独立 AI 助手入口。离线/暂停通道仍链接到对应设备页；没有待确认报告时显示空状态。
-- 待确认报告入口改为 `/neware/ai?pending=1`；AI 页立即读取既有 `/ai/pending` 并定位确认区。开始生成仍须用户点击既有确认按钮，服务端沿用原校验及报告启动流程。
+- 待确认报告入口改为 `/neware/ai?pending=1`；AI 页立即读取既有 `/ai/pending`，在确认区展开后再定位可操作内容。开始生成仍须用户点击既有确认按钮，服务端沿用原校验及报告启动流程。
 - 未改变新威设备控制 API、Agent 工具权限或报告确认服务端契约。
 
 ## 原型页面映射
@@ -23,7 +23,7 @@
 | `page-accueil2`, `page-accueil` | 新版 `/today`；`page-accueil` 为旧原型，`/neware` 保持既有 AI 助手入口 | manifest 最近样品、Neware snapshots、东华 health/catalog；四设备卡、异常区、快捷入口、空状态 |
 | `page-ia` | `/neware/ai` | `/ai/sessions`、`/ai/sessions/messages`、`/ai/ask` SSE、`/ai/agent/health`、`/ai/pending`；预填不自动发送 |
 | `page-steps`, `page-steps-complet`, `page-steps-source`, `page-steps-lib`, `page-steps-recent` | `/neware/steps` 的模板、来源/保护、计算、预览和导出流程 | `/neware/steps/api/catalog`、`analyze`、`compute`、`revise`、`export`、`xml` |
-| `page-bts`, `page-bts214`, `page-dh` | `/neware/devices/bts`、`/neware/devices/bts214`、`/neware/devices/dh` | 新威通道实时快照；东华 health/frame；保持只读展示及原设备权限边界 |
+| `page-bts`, `page-bts214`, `page-dh` | `/neware/devices/bts`、`/neware/devices/bts214`、`/neware/datasets/donghua`（旧 `/neware/devices/dh` 会重定向至此） | 新威通道实时快照；东华 catalog；保持只读展示及原设备权限边界 |
 | `page-data`, `page-data214`, `page-datadh` | `/neware/datasets/neware`、`neware214`、`donghua` | 新威归档 manifest/bucket 与东华 catalog；空数据仍使用现有空状态 |
 | `page-rnew`, `page-rbts` | `/neware/reports/new`（含 `instrument` 参数） | 既有设备和真实数据集选择、报告草稿/预览流程 |
 | `page-reports`, `page-rdh` | `/neware/reports`、`/neware/reports/donghua` | 既有 Neware 报告历史及东华表征报告流程 |

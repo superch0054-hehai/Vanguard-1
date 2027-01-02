@@ -110,6 +110,45 @@ def main() -> int:
     check('href="/neware/ai"' in page and 'href="/neware/steps"' in page
           and 'href="/neware/reports/new"' in page,
           "工作台快捷入口直达独立问答/工步/报告页")
+    check('href="/neware/datasets/donghua"' in page,
+          "东华设备卡直接进入现存数据页（避免旧设备地址重定向）")
+    import grid_live
+    stamp = datetime.now().astimezone().isoformat(timespec="seconds")
+    rows_214 = []
+    for unit in range(1, 11):
+        for channel in range(1, 9):
+            key = f"27-214-{unit}-{channel}"
+            row = grid_live.empty_snapshot(key)
+            row.update(instrument_id="neware_bts_214", status="offline",
+                       deviceStatus="unknown", snapshotAt=stamp,
+                       message="设备未连接；最后快照在刚刚")
+            rows_214.append(row)
+    (root / "grid_live.json").write_text(json.dumps({
+        "schema_version": 2, "updated_at": stamp, "stale_after_s": 30,
+        "instruments": [{"instrument_id": "neware_bts_214", "connected": False,
+                         "rows": 80}], "channels": rows_214,
+    }), encoding="utf-8")
+    overview_214 = vm.today(root, share, {"online": True, "roots": 2})
+    alert_214 = next((item for item in overview_214["alerts"]
+                      if "高低温测试柜" in item["title"]), {})
+    check(overview_214["offline"] >= 80 and alert_214.get("href") == "/neware/devices/bts214"
+          and "没有实时快照" in alert_214.get("title", ""),
+          "总览按 registry 汇总 214 的 80 个真实快照并显示整机异常", str(alert_214))
+    rows_214[0].update(status="offline", deviceStatus="unknown")
+    rows_214[1].update(status="warn", deviceStatus="pause", testId="214-2")
+    for row in rows_214[2:]:
+        row.update(status="running", deviceStatus="working")
+    (root / "grid_live.json").write_text(json.dumps({
+        "schema_version": 2, "updated_at": stamp, "stale_after_s": 30,
+        "instruments": [{"instrument_id": "neware_bts_214", "connected": True,
+                         "rows": 80}], "channels": rows_214,
+    }), encoding="utf-8")
+    partial_214 = vm.today(root, share)
+    alerts_214 = [item for item in partial_214["alerts"]
+                  if item["href"] == "/neware/devices/bts214"]
+    check(any("离线" in item["title"] for item in alerts_214)
+          and any("暂停" in item["title"] for item in alerts_214),
+          "214 的逐通道离线和暂停异常均进入待处理区", str(alerts_214))
     import mcp_actions
     original_pending = mcp_actions.read_pending
     try:

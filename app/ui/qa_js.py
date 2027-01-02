@@ -139,10 +139,6 @@ function aiConfirmRender(p, running){
   AIC_SIG = sig;
   if (!sig){ el.hidden = true; el.innerHTML = ""; return; }
   el.hidden = false;
-  if (AIC_FOCUS && el.scrollIntoView){
-    el.scrollIntoView({block: 'center'});
-    AIC_FOCUS = false;
-  }
   var na = aiEsc(p.names_a || p.ds_a), nb = aiEsc(p.names_b || p.ds_b);
   var nc = aiEsc(p.names_c || p.ds_c || ""), nd = aiEsc(p.names_d || p.ds_d || "");
   var pairs = "长循环 <b>" + na + " vs " + nb + "</b>";
@@ -156,6 +152,10 @@ function aiConfirmRender(p, running){
                + "</div><div class='btns'>"
                + "<button type='button' id='aicgo'" + (running ? " disabled" : "") + ">开始生成</button>"
                + "<button type='button' class='ghost' id='aicno'>先不用</button></div>";
+  if (AIC_FOCUS && el.scrollIntoView){
+    el.scrollIntoView({block: 'center'}); /* 在内容展开后定位，避免只滚到旧的空壳高度。 */
+    AIC_FOCUS = false;
+  }
   var go = document.getElementById('aicgo'), no = document.getElementById('aicno');
   var needConfirm = !!(p.unfinished && p.unfinished.length);
   var confirmed = false;
