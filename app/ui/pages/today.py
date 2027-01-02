@@ -54,7 +54,7 @@ def render(root: Path, share_dir=None, donghua=None) -> bytes:
     date = datetime.now().strftime("%m 月 %d 日")
     actions = (f'<span class="today-date">{c.esc(date)}</span>'
                + c.btn("全部数据集", "/neware/datasets/neware")
-               + c.btn("去设备", "/neware/devices/bts", "primary"))
+               + c.btn("AI 助手", "/neware", "primary"))
 
     metrics = (f'<div class="metric-grid today-metrics">'
                + c.metric("通道", "8", "路")
@@ -84,6 +84,13 @@ def render(root: Path, share_dir=None, donghua=None) -> bytes:
     bts_meta = f'{data["running"]} 运行 · {data["offline"]} 离线'
     dh_online = bool(d.get("online"))
     dh_meta = (f'{int(d.get("roots") or 0)} 个实验目录' if dh_online else "服务未启动")
+    live214 = vm.snapshots(root, "neware_bts_214")
+    if live214:
+        run214 = sum(row.get("status") == "running" for row in live214)
+        offline214 = sum(row.get("status") == "offline" for row in live214)
+        bts214_meta = f'{run214} 运行 · {offline214} 离线'
+    else:
+        bts214_meta = "暂无实时快照"
     devices = f"""
 <div class="today-devices">
   <a class="device-card" href="/neware/devices/bts">
@@ -92,7 +99,13 @@ def render(root: Path, share_dir=None, donghua=None) -> bytes:
     <span class="device-stat">{c.esc(bts_meta)}</span>
     <span class="arrow">{c.icon("chevron", 14)}</span>
   </a>
-  <a class="device-card" href="/donghua">
+  <a class="device-card" href="/neware/devices/bts214">
+    <span class="device-ico">{c.icon("device", 18)}</span>
+    <span><span class="device-name">新威 214</span><span class="device-meta">80 通道 · 高低温分区</span></span>
+    <span class="device-stat">{c.esc(bts214_meta)}</span>
+    <span class="arrow">{c.icon("chevron", 14)}</span>
+  </a>
+  <a class="device-card" href="/neware/datasets/donghua">
     <span class="device-ico">{c.icon("flask", 18)}</span>
     <span><span class="device-name">东华 DH7006B</span><span class="device-meta">电化学表征</span></span>
     <span class="device-stat">{c.esc(dh_meta)}</span>
@@ -101,10 +114,10 @@ def render(root: Path, share_dir=None, donghua=None) -> bytes:
 </div>"""
 
     body = f"""
-{c.page_head("今天", "现在要处理的事，和最近的数据", actions)}
+{c.page_head("实验室总览", "设备状态、待处理事项和最近数据集", actions)}
 {metrics}
 <section class="block">
-  <div class="section-head"><h2>设备</h2><span class="count">2 类</span></div>
+  <div class="section-head"><h2>设备</h2><span class="count">3 类</span></div>
   {devices}
 </section>
 <section class="block">

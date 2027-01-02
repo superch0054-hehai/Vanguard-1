@@ -16,8 +16,9 @@ BRAND = "电研智枢"
 BRAND_FULL = "电研智枢—基于多模态数据融合与AI Agent的电池智能平台"
 
 NAV_TREE = [
-    {"key": "qa", "label": "任务列表", "href": "/neware", "icon": "chat"},
-    {"key": "steps", "label": "工步库", "href": "/neware/steps", "icon": "flask"},
+    {"key": "today", "label": "工作台", "href": "/today", "icon": "grid"},
+    {"key": "qa", "label": "AI 助手", "href": "/neware", "icon": "chat"},
+    {"key": "steps", "label": "工步设计", "href": "/neware/steps", "icon": "flask"},
     {"key": "devices", "label": "设备", "icon": "grid", "children": [
         {"label": "新威", "href": "/neware/devices/bts"},
         {"label": "新威 214（80 通道）", "href": "/neware/devices/bts214"},
@@ -150,8 +151,9 @@ def sidebar(active: str, qa_tasks: bool = False) -> str:
 
 def search_dialog() -> str:
     entries = [
-        ("任务列表", "/neware", "查新威和东华的数据与报告"),
-        ("工步库", "/neware/steps", "模板工步匹配、样品电流计算与候选工步导出"),
+        ("工作台", "/today", "设备状态、待处理事项和最近数据集"),
+        ("AI 助手", "/neware", "只读问答、任务与报告请求确认"),
+        ("工步设计", "/neware/steps", "模板工步匹配、样品电流计算与候选工步导出"),
         ("设备 · 新威", "/neware/devices/bts", "BTS 八通道"),
         ("设备 · 新威 214", "/neware/devices/bts214", "BTS 80 通道 · 45 ℃ / 60 ℃ / 低温"),
         ("数据集 · 新威 8 通道", "/neware/datasets/neware", "老设备 27-188-* 的采集数据"),

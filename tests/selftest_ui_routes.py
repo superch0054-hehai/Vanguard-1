@@ -85,10 +85,11 @@ def main() -> int:
             return 1
 
         cases = [
-            ("/", "任务列表"),          # 旧门户口 302 → /neware
-            ("/today", "需要你处理"),
+            ("/", "AI 助手"),          # 旧门户口 302 → /neware
+            ("/today", "实验室总览"),
             ("/today", "最近数据集"),
-            ("/neware", "任务列表"),
+            ("/today", "新威 214"),
+            ("/neware", "AI 助手"),
             ("/neware", "快捷操作"),
             ("/neware/steps", "工步库"),
             ("/neware/steps", "生成工步预览"),
@@ -127,8 +128,8 @@ def main() -> int:
               "/neware 不再有页面内会话面板，保留上下文环")
         check('id="rail-list"' in shell and 'id="rail-new"' in shell,
               "任务页有任务组壳（rail-list/rail-new）")
-        check('data-nav-group="qa"' in shell, "任务列表是可展开组")
-        check('href="/neware/steps"' in shell and ">工步库</span>" in shell, "侧栏有工步库入口")
+        check('data-nav-group="qa"' in shell, "AI 助手的任务是可展开组")
+        check('href="/neware/steps"' in shell and ">工步设计</span>" in shell, "侧栏有工步设计入口")
         check('localStorage.setItem("ui-nav-open", "qa")' in shell,
               "任务页在 app.js 之前预设展开任务组")
         dev = bodies.get("/neware/devices/bts", "")
@@ -139,7 +140,7 @@ def main() -> int:
               and 'id="aictx"' in shell,
               "任务页有标题/空态/上下文环壳")
         check("NCM811 11-05" not in bodies.get("/today", ""),
-              "今天页没有原型假实验名")
+              "工作台没有原型假实验名")
 
         ds_body = bodies.get("/neware/datasets/neware", "")
         check("分析 →" in ds_body and "/neware/analysis?ds=" in ds_body,

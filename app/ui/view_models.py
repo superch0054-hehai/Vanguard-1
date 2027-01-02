@@ -36,10 +36,10 @@ def short_channel(key: str) -> str:
         return str(key or "").split("-")[-1] or "—"
 
 
-def snapshots(root: Path) -> list[dict]:
+def snapshots(root: Path, instrument_id: str | None = None) -> list[dict]:
     try:
         import grid_live
-        rows = grid_live.read_snapshots(Path(root))
+        rows = grid_live.read_snapshots(Path(root), instrument_id=instrument_id)
         return rows if isinstance(rows, list) else []
     except Exception:
         return []
