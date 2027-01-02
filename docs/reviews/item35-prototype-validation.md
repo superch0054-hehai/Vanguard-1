@@ -36,7 +36,7 @@
 
 ## 验证
 
-item 36 定向验证：`bash scripts/check.sh --only selftest_ui_models.py selftest_ui_routes.py selftest_ui_ai.py selftest_write_auth.py`：4/4 套件通过，0 skip；`git diff --check` 通过。item 37 同样运行这 4 套，覆盖生产 `_manifest_row`→`rebuild_manifest`→`list_experiments`→`_donghua_peers` 的显式键关联/缺键未关联，以及 `grid_live.status_view` 的真实输出到运行/完成/告警映射、设备入口和待确认定位。matplotlib、私有东华数据、numpy/scipy 与真实浏览器引擎未验证，不计为通过。
+item 36 定向验证：`bash scripts/check.sh --only selftest_ui_models.py selftest_ui_routes.py selftest_ui_ai.py selftest_write_auth.py`：4/4 套件通过，0 skip；`git diff --check` 通过。item 37 同样运行这 4 套，覆盖生产 `_manifest_row`→`rebuild_manifest`→`list_experiments`→`_donghua_peers` 的显式键关联、Neware 缺键/不匹配时未关联，以及 `grid_live.status_view` 的真实输出到运行/完成/告警映射、设备入口和待确认定位。matplotlib、私有东华数据、numpy/scipy 与真实浏览器引擎未验证，不计为通过。
 
 - 定向：`bash scripts/check.sh --only selftest_ui_ai.py selftest_ui_routes.py selftest_ui_models.py selftest_ui_layout.py selftest_write_auth.py`：5/5 套件通过，0 skip。模型测试覆盖 88 通道总数、缺失 214 快照告警和 188/214 数据入口。
 - 全量：`PATH=/tmp/item35-bin:$PATH bash scripts/check.sh`：76 套，70 PASS、6 FAIL；13 条 SKIP 记录分布在 9 套。没有套件以 137 退出。该次运行包含最新 overview alert 排序与稀疏快照回归。

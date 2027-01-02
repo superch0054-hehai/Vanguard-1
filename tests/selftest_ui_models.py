@@ -336,7 +336,9 @@ def main() -> int:
         check('href="/neware/analysis/donghua?exp=DH-47a99787"' in linked_html,
               "已关联东华实验可点击打开对应分析页")
         check(vm._donghua_peers(empty, {"barcode": "NO-MATCH"}) == [],
-              "缺少共同显式键时不按名称猜配")
+              "显式键不匹配时不按名称猜配")
+        check(vm._donghua_peers(empty, {"label": "EIS exp"}) == [],
+              "Neware 记录缺少显式键时不按名称猜配")
     finally:
         vm.manifest = original_manifest
     check(vm.today(empty, None)["datasets"] == 0, "空目录今天页可读")
