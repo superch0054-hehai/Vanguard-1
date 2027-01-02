@@ -17,7 +17,7 @@ BRAND_FULL = "电研智枢—基于多模态数据融合与AI Agent的电池智�
 
 NAV_TREE = [
     {"key": "today", "label": "工作台", "href": "/today", "icon": "grid"},
-    {"key": "qa", "label": "AI 助手", "href": "/neware", "icon": "chat"},
+    {"key": "qa", "label": "智能问答", "href": "/neware/ai", "icon": "chat"},
     {"key": "steps", "label": "工步设计", "href": "/neware/steps", "icon": "flask"},
     {"key": "devices", "label": "设备", "icon": "grid", "children": [
         {"label": "新威", "href": "/neware/devices/bts"},
@@ -76,7 +76,7 @@ def topbar(active: str, root: Path) -> str:
     time_html = f'<span class="ui-data-time">数据 {c.esc(data_time)}</span>' if data_time else ""
     return f"""
 <header class="ui-topbar">
-  <a class="ui-brand" href="/neware" aria-label="回到 电研智枢 首页" title="{c.esc(BRAND_FULL)}">
+  <a class="ui-brand" href="/today" aria-label="回到 电研智枢 工作台" title="{c.esc(BRAND_FULL)}">
     <span class="ui-mark" aria-hidden="true">电</span>
     <b>{c.esc(BRAND)}</b>
   </a>
@@ -152,7 +152,7 @@ def sidebar(active: str, qa_tasks: bool = False) -> str:
 def search_dialog() -> str:
     entries = [
         ("工作台", "/today", "设备状态、待处理事项和最近数据集"),
-        ("AI 助手", "/neware", "只读问答、任务与报告请求确认"),
+        ("智能问答", "/neware/ai", "只读问答、任务与报告请求确认"),
         ("工步设计", "/neware/steps", "模板工步匹配、样品电流计算与候选工步导出"),
         ("设备 · 新威", "/neware/devices/bts", "BTS 八通道"),
         ("设备 · 新威 214", "/neware/devices/bts214", "BTS 80 通道 · 45 ℃ / 60 ℃ / 低温"),

@@ -85,12 +85,18 @@ def main() -> int:
             return 1
 
         cases = [
-            ("/", "AI 助手"),          # 旧门户口 302 → /neware
+            ("/", "实验室总览"),      # 平台首页 → /today
             ("/today", "实验室总览"),
+            ("/today", "today-question"),
             ("/today", "最近数据集"),
             ("/today", "新威 214"),
-            ("/neware", "AI 助手"),
+            ("/neware", "智能问答"),
             ("/neware", "快捷操作"),
+            ("/neware/ai", "智能问答"),
+            ("/neware/ai?q=%3C%2Ftextarea%3E%3Cscript%3Ealert(1)%3C%2Fscript%3E",
+             "&lt;/textarea&gt;&lt;script&gt;alert(1)&lt;/script&gt;"),
+            ("/neware/ai?q=what+datasets+are+available",
+             ">what datasets are available</textarea>"),
             ("/neware/steps", "工步库"),
             ("/neware/steps", "生成工步预览"),
             ("/neware/experiments", "全部实验"),
@@ -127,8 +133,8 @@ def main() -> int:
         check('id="aisessions"' not in shell and 'id="aictx"' in shell,
               "/neware 不再有页面内会话面板，保留上下文环")
         check('id="rail-list"' in shell and 'id="rail-new"' in shell,
-              "任务页有任务组壳（rail-list/rail-new）")
-        check('data-nav-group="qa"' in shell, "AI 助手的任务是可展开组")
+              "智能问答有任务组壳（rail-list/rail-new）")
+        check('data-nav-group="qa"' in shell, "智能问答的任务是可展开组")
         check('href="/neware/steps"' in shell and ">工步设计</span>" in shell, "侧栏有工步设计入口")
         check('localStorage.setItem("ui-nav-open", "qa")' in shell,
               "任务页在 app.js 之前预设展开任务组")

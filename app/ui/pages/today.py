@@ -48,13 +48,23 @@ def _row(rec: dict) -> str:
     )
 
 
+TODAY_CSS = """
+.today-ask{display:flex;align-items:center;gap:10px;margin:0 0 18px;padding:12px 14px;
+  border:1px solid var(--line);border-radius:12px;background:var(--surface);box-shadow:var(--shadow-sm)}
+.today-ask label{flex:none;color:var(--ink);font-size:13px;font-weight:600}
+.today-ask input{flex:1;min-width:0;height:38px;padding:0 12px;border:1px solid var(--line-2);
+  border-radius:8px;background:var(--surface-2);color:var(--fg);font:inherit}
+.today-ask input:focus{outline:3px solid color-mix(in srgb,var(--brand) 18%,transparent);border-color:var(--brand)}
+@media(max-width:600px){.today-ask{align-items:stretch;flex-wrap:wrap}.today-ask label{flex-basis:100%}.today-ask input{flex-basis:100%}}
+"""
+
+
 def render(root: Path, share_dir=None, donghua=None) -> bytes:
     data = vm.today(root, share_dir, donghua)
     d = data.get("donghua") or {}
     date = datetime.now().strftime("%m 月 %d 日")
     actions = (f'<span class="today-date">{c.esc(date)}</span>'
-               + c.btn("全部数据集", "/neware/datasets/neware")
-               + c.btn("AI 助手", "/neware", "primary"))
+               + c.btn("全部数据集", "/neware/datasets/neware"))
 
     metrics = (f'<div class="metric-grid today-metrics">'
                + c.metric("通道", "8", "路")
@@ -115,6 +125,12 @@ def render(root: Path, share_dir=None, donghua=None) -> bytes:
 
     body = f"""
 {c.page_head("实验室总览", "设备状态、待处理事项和最近数据集", actions)}
+<form class="today-ask" action="/neware/ai" method="get">
+  <label for="today-question">向 AI 助手提问</label>
+  <input id="today-question" name="q" type="text" maxlength="1200" autocomplete="off"
+         placeholder="例如：现在有哪些真实数据集可以分析？">
+  <button class="btn primary" type="submit">继续提问</button>
+</form>
 {metrics}
 <section class="block">
   <div class="section-head"><h2>设备</h2><span class="count">3 类</span></div>
@@ -131,4 +147,4 @@ def render(root: Path, share_dir=None, donghua=None) -> bytes:
   </div>
   {recent}
 </section>"""
-    return layout.page(root, "今天", body, "/today")
+    return layout.page(root, "实验室总览", body, "/today", extra_css=TODAY_CSS)

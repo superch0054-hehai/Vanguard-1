@@ -4563,7 +4563,7 @@ def test_cancel_e2e() -> int:
         if not wait_up(base):
             c.ok(False, "服务起不来"); return c.report()
         # ---- ① 注入钩子观察"到底杀了谁"（在**真有任务在跑**的状态下）----
-        _c, js = post(base + "/ai/run?a=10-1&b=10-2&c=10-3&d=10-4")
+        _c, js = post(base + "/ai/run?ds_a=neware_bts_188:27-188-10-1:247&ds_b=neware_bts_188:27-188-10-2:244&ds_c=neware_bts_188:27-188-10-3:265&ds_d=neware_bts_188:27-188-10-4:266&confirm_unfinished=1")
         c.ok(_json_of(js) is not None and _json_of(js).get("ok") is True, "假任务起来了", js)
         for _ in range(80):                      # 等它真的开始（哨兵出现 = 脚本已执行）
             if SENTINEL.exists():
@@ -4591,7 +4591,7 @@ def test_cancel_e2e() -> int:
             time.sleep(0.1)
         # ---- ② 真走 HTTP /ai/cancel：真实 _verify（读 /proc）+ 真实 _kill（killpg）----
         add_fake_entry(delay=20)
-        _c2, js2 = post(base + "/ai/run?a=10-1&b=10-2&c=10-3&d=10-4")
+        _c2, js2 = post(base + "/ai/run?ds_a=neware_bts_188:27-188-10-1:247&ds_b=neware_bts_188:27-188-10-2:244&ds_c=neware_bts_188:27-188-10-3:265&ds_d=neware_bts_188:27-188-10-4:266&confirm_unfinished=1")
         c.ok(_json_of(js2) is not None and _json_of(js2).get("ok") is True,
              "第二个假任务起来了（前一个已被收掉）", js2)
         for _ in range(80):

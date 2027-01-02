@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from .. import components as c
 from .. import layout
 
 QA_CSS = """
@@ -15,7 +16,7 @@ QA_CSS = """
 """
 
 
-def render(root: Path, share_dir=None) -> bytes:
+def render(root: Path, share_dir=None, initial_question: str = "") -> bytes:
     import ui_ai
 
     import report_datasets
@@ -50,7 +51,7 @@ def render(root: Path, share_dir=None) -> bytes:
         <path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>
     </button>
     <textarea id="aigq" rows="1" autocomplete="off"
-              placeholder="输入问题，Enter 发送 · Shift+Enter 换行"></textarea>
+              placeholder="输入问题，Enter 发送 · Shift+Enter 换行">{c.esc(initial_question)}</textarea>
     <span id="aictx" class="aictx" hidden></span>
     <button id="aisend" type="button" title="发送" onclick="aiAsk()">➤</button>
   </div>
@@ -68,5 +69,5 @@ def render(root: Path, share_dir=None) -> bytes:
 </div>
 <script>try {{ localStorage.setItem("ui-nav-open", "qa"); }} catch (e) {{}}</script>
 <script>{ui_ai.home_js()}</script>"""
-    return layout.page(root, "AI 助手", body, "/neware", qa_tasks=True,
+    return layout.page(root, "AI 助手", body, "/neware/ai", qa_tasks=True,
                        extra_css=ui_ai.HOME_CSS + ui_ai.CHAT_P2_CSS + QA_CSS)

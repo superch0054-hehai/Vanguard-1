@@ -370,7 +370,7 @@ def today(root: Path, share_dir=None, donghua=None) -> dict:
             "tone": "info",
             "title": "有报告请求待确认",
             "meta": "确认后才开始生成",
-            "href": "/neware",
+            "href": "/neware/ai",
             "action": "去问答",
         })
 

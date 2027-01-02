@@ -150,7 +150,7 @@ def test_start_and_naming(c: Checker) -> None:
              and st.get("ch_a") == "10-1",
              "★ 状态保存 dataset_id（并保留短通道展示字段）", str(st)[:140])
         arcs = list((share / "报告任务-正式数据集").glob(
-            "SOH分析报告_188-10-1t447_vs_*_2026*.html"))
+            "SOH分析报告_188-10-1t447_vs_*_[0-9]*.html"))
         c.ok(len(arcs) >= 1
              and any("188-10-3t449" in p.name for p in arcs),
              "★ 归档按带测试号的文件名匹配并保留历史", str([p.name for p in arcs]))
