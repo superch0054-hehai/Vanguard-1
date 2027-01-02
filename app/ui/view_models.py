@@ -373,16 +373,16 @@ def today(root: Path, share_dir=None, donghua=None) -> dict:
         down = [s for s in device_rows if s.get("status") == "offline"]
         expected = expected_channels.get(instrument_id, 0)
         if expected and not device_rows:
-            alerts.append({"tone": "warn", "title": label + "暂无实时快照",
-                           "meta": "尚未收到该设备的通道快照", "href": href,
-                           "action": "查看设备"})
+            alerts.insert(0, {"tone": "warn", "title": label + "暂无实时快照",
+                             "meta": "尚未收到该设备的通道快照", "href": href,
+                             "action": "查看设备"})
             continue
         if expected and len(down) >= expected:
             msg = (down[0].get("message") or "快照不可用") if down else "快照不可用"
             alert = {"tone": "bad", "title": label + ("快照已过期" if "过期" in msg
                      else "没有实时快照"), "meta": msg, "href": href,
                      "action": "查看设备"}
-            alerts.append(alert)
+            alerts.insert(0, alert)
             continue
         for snap in down[:3]:
             alert = {"tone": "bad",

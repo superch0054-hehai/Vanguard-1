@@ -149,6 +149,21 @@ def main() -> int:
     check("暂无实时快照" in missing_alert.get("title", "")
           and missing_alert.get("tone") == "warn",
           "214 注册但没有任何快照时明确告警，避免显示无异常")
+    rows_188_offline = []
+    for channel in range(1, 9):
+        row = grid_live.empty_snapshot(f"27-188-10-{channel}")
+        row.update(status="offline", deviceStatus="unknown", snapshotAt=stamp,
+                   message="188 通道离线")
+        rows_188_offline.append(row)
+    (root / "grid_live.json").write_text(json.dumps({
+        "schema_version": 2, "updated_at": stamp, "stale_after_s": 30,
+        "instruments": [{"instrument_id": "neware_bts_188", "connected": False,
+                         "rows": 8}], "channels": rows_188_offline,
+    }), encoding="utf-8")
+    mixed_missing = vm.today(root, share)
+    check(any("高低温测试柜暂无实时快照" in item["title"]
+              for item in mixed_missing["alerts"]),
+          "188 通道异常较多时仍优先显示 214 缺失快照告警")
     rows_214[0].update(status="offline", deviceStatus="unknown")
     rows_214[1].update(status="warn", deviceStatus="pause", testId="214-2")
     for row in rows_214[2:]:
@@ -164,6 +179,19 @@ def main() -> int:
     check(any("离线" in item["title"] for item in alerts_214)
           and any("暂停" in item["title"] for item in alerts_214),
           "214 的逐通道离线和暂停异常均进入待处理区", str(alerts_214))
+    partial_rows_214 = rows_214[:1]
+    (root / "grid_live.json").write_text(json.dumps({
+        "schema_version": 2, "updated_at": stamp, "stale_after_s": 30,
+        "instruments": [{"instrument_id": "neware_bts_214", "connected": True,
+                         "rows": 1}], "channels": partial_rows_214,
+    }), encoding="utf-8")
+    partial_only_214 = vm.today(root, share)
+    partial_only_alerts = [item for item in partial_only_214["alerts"]
+                           if item["href"] == "/neware/devices/bts214"]
+    check(any("离线" in item["title"] for item in partial_only_alerts)
+          and not any("没有实时快照" in item["title"] for item in partial_only_alerts),
+          "214 只有部分通道快照时按实际行告警，不误报整机无快照",
+          str(partial_only_alerts))
     import mcp_actions
     original_pending = mcp_actions.read_pending
     try:
